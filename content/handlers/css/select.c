@@ -239,9 +239,161 @@ static void nscss_dom_user_data_handler(dom_node_operation operation,
 	}
 }
 
+/** A selector list as the one rule of its own sheet */
+struct nscss_query {
+	css_stylesheet *sheet;
+	nscss_select_ctx ctx;
+};
+
+/**
+ * Tell whether text can only be the selector part of a rule
+ *
+ * The query is parsed as "<text>{...}", so text that closes or opens a
+ * block, ends a statement or starts an at-rule would be read as more than
+ * a selector.
+ */
+static bool nscss_query_is_selector_text(const char *text, size_t len)
+{
+	bool blank = true;
+	char quote = 0;
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		char c = text[i];
+
+		if (c == '\\') {
+			if (++i == len)
+				return false;
+			blank = false;
+		} else if (quote != 0) {
+			if (c == quote)
+				quote = 0;
+		} else if (c == '"' || c == '\'') {
+			quote = c;
+		} else if (c == '{' || c == '}' || c == ';' || c == '@') {
+			return false;
+		} else if (c != ' ' && c != '\t' && c != '\n' &&
+				c != '\r' && c != '\f') {
+			blank = false;
+		}
+	}
+
+	return blank == false && quote == 0;
+}
+
+/* exported interface documented in content/handlers/css/select.h */
+void nscss_query_destroy(nscss_query *query)
+{
+	if (query == NULL)
+		return;
+
+	if (query->ctx.ctx != NULL)
+		css_select_ctx_destroy(query->ctx.ctx);
+	if (query->sheet != NULL)
+		css_stylesheet_destroy(query->sheet);
+	if (query->ctx.universal != NULL)
+		lwc_string_unref(query->ctx.universal);
+	free(query);
+}
+
+/* exported interface documented in content/handlers/css/select.h */
+css_error nscss_query_create(const char *selectors, size_t len,
+		nscss_query **query_out)
+{
+	/* with the space: libcss takes "p >{" for "p{" */
+	static const char block[] = " {color:#000}";
+	css_stylesheet_params params;
+	nscss_query *query;
+	css_error error;
+	uint32_t count;
+
+	if (!nscss_query_is_selector_text(selectors, len))
+		return CSS_INVALID;
+
+	query = calloc(1, sizeof(*query));
+	if (query == NULL)
+		return CSS_NOMEM;
+
+	memset(&params, 0, sizeof(params));
+	params.params_version = CSS_STYLESHEET_PARAMS_VERSION_1;
+	params.level = CSS_LEVEL_DEFAULT;
+	params.charset = "UTF-8";
+	params.url = "about:blank";
+	params.resolve = nscss_resolve_url;
+	params.color = ns_system_colour;
+
+	error = css_stylesheet_create(&params, &query->sheet);
+	if (error != CSS_OK)
+		goto failed;
+
+	error = css_stylesheet_append_data(query->sheet,
+			(const uint8_t *) selectors, len);
+	if (error != CSS_OK && error != CSS_NEEDDATA)
+		goto failed;
+
+	error = css_stylesheet_append_data(query->sheet,
+			(const uint8_t *) block, sizeof(block) - 1);
+	if (error != CSS_OK && error != CSS_NEEDDATA)
+		goto failed;
+
+	error = css_stylesheet_data_done(query->sheet);
+	if (error != CSS_OK)
+		goto failed;
+
+	error = css_stylesheet_count_rules(query->sheet, &count);
+	if (error != CSS_OK)
+		goto failed;
+	if (count != 1) {
+		error = CSS_INVALID;
+		goto failed;
+	}
+
+	error = css_select_ctx_create(&query->ctx.ctx);
+	if (error != CSS_OK)
+		goto failed;
+
+	error = css_select_ctx_append_sheet(query->ctx.ctx, query->sheet,
+			CSS_ORIGIN_AUTHOR, NULL);
+	if (error != CSS_OK)
+		goto failed;
+
+	if (lwc_intern_string("*", 1, &query->ctx.universal) != lwc_error_ok) {
+		error = CSS_NOMEM;
+		goto failed;
+	}
+
+	*query_out = query;
+	return CSS_OK;
+
+failed:
+	nscss_query_destroy(query);
+	return error;
+}
+
+/* Script must not learn from :visited where the user has been */
+static css_error query_node_is_visited(void *pw, void *node, bool *match)
+{
+	*match = false;
+	return CSS_OK;
+}
+
+/* exported interface documented in content/handlers/css/select.h */
+css_error nscss_query_match(nscss_query *query, dom_node *node, bool *match)
+{
+	/* The sheet has no media query and no length in a media query, so
+	 * nothing of these is read beyond the media type. */
+	static const css_media media = { .type = CSS_MEDIA_SCREEN };
+	static const css_unit_ctx unit_ctx;
+	css_select_handler query_handler = selection_handler;
+
+	query_handler.node_is_visited = query_node_is_visited;
+
+	return css_select_matches(query->ctx.ctx, node, &unit_ctx, &media,
+			&query_handler, &query->ctx, match);
+}
+
 /**
  * Get style selection results for an element
- *
  * \param ctx             CSS selection context
  * \param n               Element to select for
  * \param media           Permitted media types
@@ -835,6 +987,139 @@ css_error node_has_attribute(void *pw, void *node,
 	return CSS_OK;
 }
 
+/** The comparisons an attribute selector can ask for */
+enum attribute_test {
+	ATTRIBUTE_EQUAL,
+	ATTRIBUTE_DASHMATCH,
+	ATTRIBUTE_INCLUDES,
+	ATTRIBUTE_PREFIX,
+	ATTRIBUTE_SUFFIX,
+	ATTRIBUTE_SUBSTRING
+};
+
+/**
+ * Tell whether an HTML attribute's value is matched ignoring ASCII case
+ *
+ * All others are case-sensitive. The list is that of the HTML standard,
+ * 4.16.2 "Case-sensitivity of selectors".
+ */
+static bool attribute_value_is_caseless(lwc_string *name)
+{
+	static const char * const names[] = {
+		"accept", "accept-charset", "align", "alink", "axis",
+		"bgcolor", "charset", "checked", "clear", "codetype",
+		"color", "compact", "declare", "defer", "dir", "direction",
+		"disabled", "enctype", "face", "frame", "hreflang",
+		"http-equiv", "lang", "language", "link", "media", "method",
+		"multiple", "nohref", "noresize", "noshade", "nowrap",
+		"readonly", "rel", "rev", "rules", "scope", "scrolling",
+		"selected", "shape", "target", "text", "type", "valign",
+		"valuetype", "vlink"
+	};
+	const size_t len = lwc_string_length(name);
+	size_t i;
+
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		if (strlen(names[i]) == len && strncasecmp(names[i],
+				lwc_string_data(name), len) == 0)
+			return true;
+	}
+
+	return false;
+}
+
+/** Whether c is ASCII whitespace, which separates the words of a value */
+static bool is_word_space(char c)
+{
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+}
+
+/**
+ * Compare an attribute of an element with the value in a selector
+ *
+ * \param node   DOM node
+ * \param qname  Name of the attribute
+ * \param value  Value in the selector
+ * \param test   Comparison to make
+ * \param match  Updated with the result
+ * \return CSS_OK, or CSS_NOMEM on memory exhaustion.
+ */
+static css_error attribute_value_match(dom_node *node, const css_qname *qname,
+		lwc_string *value, enum attribute_test test, bool *match)
+{
+	int (*compare)(const char *, const char *, size_t) =
+			attribute_value_is_caseless(qname->name) ?
+					strncasecmp : strncmp;
+	const char *want = lwc_string_data(value);
+	const size_t wlen = lwc_string_length(value);
+	const char *data;
+	size_t len, i, start;
+	dom_string *name;
+	dom_string *atr_val;
+	dom_exception err;
+
+	*match = false;
+
+	/* An empty value is equal to itself; it is no word or part
+	 * (Selectors 3, 6.3.1 and 6.3.2) */
+	if (wlen == 0 && test != ATTRIBUTE_EQUAL &&
+			test != ATTRIBUTE_DASHMATCH)
+		return CSS_OK;
+
+	err = dom_string_create_interned(
+		(const uint8_t *) lwc_string_data(qname->name),
+		lwc_string_length(qname->name), &name);
+	if (err != DOM_NO_ERR)
+		return CSS_NOMEM;
+
+	err = dom_element_get_attribute(node, name, &atr_val);
+	dom_string_unref(name);
+	if ((err != DOM_NO_ERR) || (atr_val == NULL))
+		return CSS_OK;
+
+	data = (const char *) dom_string_data(atr_val);
+	len = dom_string_byte_length(atr_val);
+
+	switch (test) {
+	case ATTRIBUTE_EQUAL:
+		*match = len == wlen && compare(data, want, wlen) == 0;
+		break;
+
+	case ATTRIBUTE_DASHMATCH:
+		*match = len >= wlen && compare(data, want, wlen) == 0 &&
+				(len == wlen || data[wlen] == '-');
+		break;
+
+	case ATTRIBUTE_PREFIX:
+		*match = len >= wlen && compare(data, want, wlen) == 0;
+		break;
+
+	case ATTRIBUTE_SUFFIX:
+		*match = len >= wlen &&
+				compare(data + len - wlen, want, wlen) == 0;
+		break;
+
+	case ATTRIBUTE_SUBSTRING:
+		for (i = 0; i + wlen <= len && *match == false; i++)
+			*match = compare(data + i, want, wlen) == 0;
+		break;
+
+	case ATTRIBUTE_INCLUDES:
+		for (i = 0, start = 0; i <= len && *match == false; i++) {
+			if (i == len || is_word_space(data[i])) {
+				*match = i - start == wlen && compare(
+						data + start, want, wlen) == 0;
+				start = i + 1;
+			}
+		}
+		break;
+	}
+
+	dom_string_unref(atr_val);
+
+	return CSS_OK;
+}
+
 /**
  * Callback to determine if a node has an attribute with given name and value.
  *
@@ -852,38 +1137,8 @@ css_error node_has_attribute_equal(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
 		bool *match)
 {
-	dom_node *n = node;
-	dom_string *name;
-	dom_string *atr_val;
-	dom_exception err;
-
-	size_t vlen = lwc_string_length(value);
-
-	if (vlen == 0) {
-		*match = false;
-		return CSS_OK;
-	}
-
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
-	if (err != DOM_NO_ERR)
-		return CSS_NOMEM;
-
-	err = dom_element_get_attribute(n, name, &atr_val);
-	if ((err != DOM_NO_ERR) || (atr_val == NULL)) {
-		dom_string_unref(name);
-		*match = false;
-		return CSS_OK;
-	}
-
-	dom_string_unref(name);
-
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
-
-	dom_string_unref(atr_val);
-
-	return CSS_OK;
+	return attribute_value_match(node, qname, value, ATTRIBUTE_EQUAL,
+			match);
 }
 
 /**
@@ -904,51 +1159,8 @@ css_error node_has_attribute_dashmatch(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
 		bool *match)
 {
-	dom_node *n = node;
-	dom_string *name;
-	dom_string *atr_val;
-	dom_exception err;
-
-	size_t vlen = lwc_string_length(value);
-
-	if (vlen == 0) {
-		*match = false;
-		return CSS_OK;
-	}
-
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
-	if (err != DOM_NO_ERR)
-		return CSS_NOMEM;
-
-	err = dom_element_get_attribute(n, name, &atr_val);
-	if ((err != DOM_NO_ERR) || (atr_val == NULL)) {
-		dom_string_unref(name);
-		*match = false;
-		return CSS_OK;
-	}
-
-	dom_string_unref(name);
-
-	/* check for exact match */
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
-
-	/* check for dashmatch */
-	if (*match == false) {
-		const char *vdata = lwc_string_data(value);
-		const char *data = (const char *) dom_string_data(atr_val);
-		size_t len = dom_string_byte_length(atr_val);
-
-		if (len > vlen && data[vlen] == '-' &&
-		    strncasecmp(data, vdata, vlen) == 0) {
-				*match = true;
-		}
-	}
-
-	dom_string_unref(atr_val);
-
-	return CSS_OK;
+	return attribute_value_match(node, qname, value, ATTRIBUTE_DASHMATCH,
+			match);
 }
 
 /**
@@ -969,57 +1181,8 @@ css_error node_has_attribute_includes(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
 		bool *match)
 {
-	dom_node *n = node;
-	dom_string *name;
-	dom_string *atr_val;
-	dom_exception err;
-	size_t vlen = lwc_string_length(value);
-	const char *p;
-	const char *start;
-	const char *end;
-
-	*match = false;
-
-	if (vlen == 0) {
-		return CSS_OK;
-	}
-
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
-	if (err != DOM_NO_ERR)
-		return CSS_NOMEM;
-
-	err = dom_element_get_attribute(n, name, &atr_val);
-	if ((err != DOM_NO_ERR) || (atr_val == NULL)) {
-		dom_string_unref(name);
-		*match = false;
-		return CSS_OK;
-	}
-
-	dom_string_unref(name);
-
-	/* check for match */
-	start = (const char *) dom_string_data(atr_val);
-	end = start + dom_string_byte_length(atr_val);
-
-	for (p = start; p <= end; p++) {
-		if (*p == ' ' || *p == '\0') {
-			if ((size_t) (p - start) == vlen &&
-			    strncasecmp(start,
-					lwc_string_data(value),
-					vlen) == 0) {
-				*match = true;
-				break;
-			}
-
-			start = p + 1;
-		}
-	}
-
-	dom_string_unref(atr_val);
-
-	return CSS_OK;
+	return attribute_value_match(node, qname, value, ATTRIBUTE_INCLUDES,
+			match);
 }
 
 /**
@@ -1040,50 +1203,8 @@ css_error node_has_attribute_prefix(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
 		bool *match)
 {
-	dom_node *n = node;
-	dom_string *name;
-	dom_string *atr_val;
-	dom_exception err;
-
-	size_t vlen = lwc_string_length(value);
-
-	if (vlen == 0) {
-		*match = false;
-		return CSS_OK;
-	}
-
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
-	if (err != DOM_NO_ERR)
-		return CSS_NOMEM;
-
-	err = dom_element_get_attribute(n, name, &atr_val);
-	if ((err != DOM_NO_ERR) || (atr_val == NULL)) {
-		dom_string_unref(name);
-		*match = false;
-		return CSS_OK;
-	}
-
-	dom_string_unref(name);
-
-	/* check for exact match */
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
-
-	/* check for prefix match */
-	if (*match == false) {
-		const char *data = (const char *) dom_string_data(atr_val);
-		size_t len = dom_string_byte_length(atr_val);
-
-		if ((len >= vlen) &&
-		    (strncasecmp(data, lwc_string_data(value), vlen) == 0)) {
-			*match = true;
-		}
-	}
-
-	dom_string_unref(atr_val);
-
-	return CSS_OK;
+	return attribute_value_match(node, qname, value, ATTRIBUTE_PREFIX,
+			match);
 }
 
 /**
@@ -1104,54 +1225,8 @@ css_error node_has_attribute_suffix(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
 		bool *match)
 {
-	dom_node *n = node;
-	dom_string *name;
-	dom_string *atr_val;
-	dom_exception err;
-
-	size_t vlen = lwc_string_length(value);
-
-	if (vlen == 0) {
-		*match = false;
-		return CSS_OK;
-	}
-
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
-	if (err != DOM_NO_ERR)
-		return CSS_NOMEM;
-
-	err = dom_element_get_attribute(n, name, &atr_val);
-	if ((err != DOM_NO_ERR) || (atr_val == NULL)) {
-		dom_string_unref(name);
-		*match = false;
-		return CSS_OK;
-	}
-
-	dom_string_unref(name);
-
-	/* check for exact match */
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
-
-	/* check for prefix match */
-	if (*match == false) {
-		const char *data = (const char *) dom_string_data(atr_val);
-		size_t len = dom_string_byte_length(atr_val);
-
-		const char *start = (char *) data + len - vlen;
-
-		if ((len >= vlen) &&
-		    (strncasecmp(start, lwc_string_data(value), vlen) == 0)) {
-			*match = true;
-		}
-
-
-	}
-
-	dom_string_unref(atr_val);
-
-	return CSS_OK;
+	return attribute_value_match(node, qname, value, ATTRIBUTE_SUFFIX,
+			match);
 }
 
 /**
@@ -1172,59 +1247,8 @@ css_error node_has_attribute_substring(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
 		bool *match)
 {
-	dom_node *n = node;
-	dom_string *name;
-	dom_string *atr_val;
-	dom_exception err;
-
-	size_t vlen = lwc_string_length(value);
-
-	if (vlen == 0) {
-		*match = false;
-		return CSS_OK;
-	}
-
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
-	if (err != DOM_NO_ERR)
-		return CSS_NOMEM;
-
-	err = dom_element_get_attribute(n, name, &atr_val);
-	if ((err != DOM_NO_ERR) || (atr_val == NULL)) {
-		dom_string_unref(name);
-		*match = false;
-		return CSS_OK;
-	}
-
-	dom_string_unref(name);
-
-	/* check for exact match */
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
-
-	/* check for prefix match */
-	if (*match == false) {
-		const char *vdata = lwc_string_data(value);
-		const char *start = (const char *) dom_string_data(atr_val);
-		size_t len = dom_string_byte_length(atr_val);
-		const char *last_start = start + len - vlen;
-
-		if (len >= vlen) {
-			while (start <= last_start) {
-				if (strncasecmp(start, vdata,
-						vlen) == 0) {
-					*match = true;
-					break;
-				}
-
-				start++;
-			}
-		}
-	}
-
-	dom_string_unref(atr_val);
-
-	return CSS_OK;
+	return attribute_value_match(node, qname, value, ATTRIBUTE_SUBSTRING,
+			match);
 }
 
 /**
@@ -1400,9 +1424,18 @@ css_error node_is_empty(void *pw, void *node, bool *match)
 			return CSS_BADPARM;
 		}
 
-		if (ntype == DOM_ELEMENT_NODE ||
-		    ntype == DOM_TEXT_NODE) {
+		if (ntype == DOM_TEXT_NODE || ntype == DOM_CDATA_SECTION_NODE) {
+			uint32_t length = 0;
+
+			/* A node without data does not count */
+			err = dom_characterdata_get_length(
+					(dom_characterdata *) n, &length);
+			*match = err == DOM_NO_ERR && length == 0;
+		} else if (ntype == DOM_ELEMENT_NODE) {
 			*match = false;
+		}
+
+		if (*match == false) {
 			dom_node_unref(n);
 			break;
 		}
@@ -1584,6 +1617,103 @@ css_error node_is_focus(void *pw, void *node, bool *match)
 	return CSS_OK;
 }
 
+static dom_html_element_type element_type(dom_node *node)
+{
+	dom_html_element_type type;
+
+	if (dom_html_element_get_tag_type(node, &type) != DOM_NO_ERR)
+		return DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+
+	return type;
+}
+
+static bool has_disabled_attribute(dom_node *node)
+{
+	dom_string *name;
+	bool has = false;
+
+	if (dom_string_create_interned((const uint8_t *) "disabled", 8,
+			&name) != DOM_NO_ERR)
+		return false;
+
+	if (dom_element_has_attribute(node, name, &has) != DOM_NO_ERR)
+		has = false;
+	dom_string_unref(name);
+
+	return has;
+}
+
+/** Whether node is the first legend among the children of its parent */
+static bool is_first_legend(dom_node *node)
+{
+	dom_node *prev = NULL;
+	bool first = element_type(node) == DOM_HTML_ELEMENT_TYPE_LEGEND;
+
+	sibling_node(NULL, node, (void **) &prev);
+	while (first && prev != NULL) {
+		first = element_type(prev) != DOM_HTML_ELEMENT_TYPE_LEGEND;
+		sibling_node(NULL, prev, (void **) &prev);
+	}
+
+	return first;
+}
+
+/**
+ * Tell whether an element that can be disabled is, or is not, disabled
+ *
+ * HTML 4.16.3: the attribute disables it; so does a disabled optgroup an
+ * option, and a disabled fieldset the controls in it other than those in
+ * its first legend.
+ *
+ * \param node      DOM node
+ * \param disabled  Whether to match the disabled or the enabled ones
+ * \param match     Updated with the result
+ * \return CSS_OK.
+ */
+static css_error form_node_state(dom_node *node, bool disabled, bool *match)
+{
+	const dom_html_element_type type = element_type(node);
+	dom_node *child = node, *parent = NULL;
+	bool is_disabled;
+
+	*match = false;
+
+	switch (type) {
+	case DOM_HTML_ELEMENT_TYPE_BUTTON:
+	case DOM_HTML_ELEMENT_TYPE_INPUT:
+	case DOM_HTML_ELEMENT_TYPE_SELECT:
+	case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
+	case DOM_HTML_ELEMENT_TYPE_OPTGROUP:
+	case DOM_HTML_ELEMENT_TYPE_OPTION:
+	case DOM_HTML_ELEMENT_TYPE_FIELDSET:
+		break;
+	default:
+		return CSS_OK;
+	}
+
+	is_disabled = has_disabled_attribute(node);
+
+	parent_node(NULL, node, (void **) &parent);
+	if (type == DOM_HTML_ELEMENT_TYPE_OPTION) {
+		is_disabled |= parent != NULL && element_type(parent) ==
+				DOM_HTML_ELEMENT_TYPE_OPTGROUP &&
+				has_disabled_attribute(parent);
+	} else if (type != DOM_HTML_ELEMENT_TYPE_OPTGROUP) {
+		while (parent != NULL && is_disabled == false) {
+			is_disabled = element_type(parent) ==
+					DOM_HTML_ELEMENT_TYPE_FIELDSET &&
+					has_disabled_attribute(parent) &&
+					is_first_legend(child) == false;
+			child = parent;
+			parent_node(NULL, child, (void **) &parent);
+		}
+	}
+
+	*match = is_disabled == disabled;
+
+	return CSS_OK;
+}
+
 /**
  * Callback to determine if a node is enabled.
  *
@@ -1596,11 +1726,7 @@ css_error node_is_focus(void *pw, void *node, bool *match)
  */
 css_error node_is_enabled(void *pw, void *node, bool *match)
 {
-	/** \todo Support enabled nodes */
-
-	*match = false;
-
-	return CSS_OK;
+	return form_node_state(node, false, match);
 }
 
 /**
@@ -1615,11 +1741,7 @@ css_error node_is_enabled(void *pw, void *node, bool *match)
  */
 css_error node_is_disabled(void *pw, void *node, bool *match)
 {
-	/** \todo Support disabled nodes */
-
-	*match = false;
-
-	return CSS_OK;
+	return form_node_state(node, true, match);
 }
 
 /**
@@ -1634,11 +1756,35 @@ css_error node_is_disabled(void *pw, void *node, bool *match)
  */
 css_error node_is_checked(void *pw, void *node, bool *match)
 {
-	/** \todo Support checked nodes */
+	dom_html_element_type type = element_type(node);
+	dom_string *input_type = NULL;
+	dom_exception err;
 
 	*match = false;
 
-	return CSS_OK;
+	if (type == DOM_HTML_ELEMENT_TYPE_OPTION) {
+		err = dom_html_option_element_get_selected(
+				(dom_html_option_element *) node, match);
+		return err == DOM_NO_ERR ? CSS_OK : CSS_NOMEM;
+	}
+
+	if (type != DOM_HTML_ELEMENT_TYPE_INPUT)
+		return CSS_OK;
+
+	err = dom_html_input_element_get_type(
+			(dom_html_input_element *) node, &input_type);
+	if (err != DOM_NO_ERR || input_type == NULL)
+		return CSS_OK;
+
+	if (dom_string_caseless_isequal(input_type, corestring_dom_checkbox) ||
+			dom_string_caseless_isequal(input_type,
+					corestring_dom_radio)) {
+		err = dom_html_input_element_get_checked(
+				(dom_html_input_element *) node, match);
+	}
+	dom_string_unref(input_type);
+
+	return err == DOM_NO_ERR ? CSS_OK : CSS_NOMEM;
 }
 
 /**
@@ -1674,9 +1820,46 @@ css_error node_is_target(void *pw, void *node, bool *match)
 css_error node_is_lang(void *pw, void *node,
 		lwc_string *lang, bool *match)
 {
-	/** \todo Support languages */
+	dom_node *n = dom_node_ref(node);
+	const size_t len = lwc_string_length(lang);
+	dom_string *name;
 
 	*match = false;
+
+	if (dom_string_create_interned((const uint8_t *) "lang", 4, &name) !=
+			DOM_NO_ERR) {
+		dom_node_unref(n);
+		return CSS_NOMEM;
+	}
+
+	/* The nearest ancestor-or-self with the attribute decides
+	 * (HTML 3.2.6.2); its value matches a range it begins with, up to
+	 * a '-' (Selectors 3, 6.6.3) */
+	while (n != NULL) {
+		dom_node *parent = NULL;
+		dom_string *value = NULL;
+
+		if (dom_element_get_attribute(n, name, &value) == DOM_NO_ERR &&
+				value != NULL) {
+			const char *data = dom_string_data(value);
+			size_t vlen = dom_string_byte_length(value);
+
+			*match = len > 0 && vlen >= len &&
+					strncasecmp(data, lwc_string_data(lang),
+							len) == 0 &&
+					(vlen == len || data[len] == '-');
+			dom_string_unref(value);
+			break;
+		}
+
+		dom_element_parent_node(n, (struct dom_element **) &parent);
+		dom_node_unref(n);
+		n = parent;
+	}
+
+	if (n != NULL)
+		dom_node_unref(n);
+	dom_string_unref(name);
 
 	return CSS_OK;
 }

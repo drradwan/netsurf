@@ -53,6 +53,33 @@ css_computed_style *nscss_get_blank_style(nscss_select_ctx *ctx,
 		const css_unit_ctx *unit_len_ctx,
 		const css_computed_style *parent);
 
+/** A parsed selector list, for matching elements outside style selection */
+typedef struct nscss_query nscss_query;
+
+/**
+ * Parse a selector list into a query
+ *
+ * \param selectors  the selector list
+ * \param len        its length in bytes
+ * \param query_out  updated with the query on success
+ * \return CSS_OK, CSS_INVALID if the list does not parse, or an
+ *         appropriate error.
+ */
+css_error nscss_query_create(const char *selectors, size_t len,
+		nscss_query **query_out);
+
+/**
+ * Tell whether an element matches a query
+ *
+ * \param query  the query
+ * \param node   the element
+ * \param match  updated with the answer on success
+ * \return CSS_OK or an appropriate error.
+ */
+css_error nscss_query_match(nscss_query *query, dom_node *node, bool *match);
+
+void nscss_query_destroy(nscss_query *query);
+
 
 css_error named_ancestor_node(void *pw, void *node,
 		const css_qname *qname, void **ancestor);
