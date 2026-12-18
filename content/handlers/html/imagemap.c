@@ -309,6 +309,7 @@ imagemap_addtolist(const struct html_content *c,
 	dom_exception exc;
 	dom_string *href = NULL, *target = NULL, *shape = NULL;
 	dom_string *coords = NULL;
+	char *list = NULL;
 	struct mapentry *new_map, *temp;
 	bool ret = true;
 
@@ -393,7 +394,13 @@ imagemap_addtolist(const struct html_content *c,
 		int x, y;
 		float *xcoords, *ycoords;
 		/* coordinates are a comma-separated list of values */
-		char *val = strtok((char *)dom_string_data(coords), ",");
+		char *val;
+
+		/* strtok writes into the list, which is the document's */
+		list = strdup(dom_string_data(coords));
+		if (list == NULL)
+			goto bad_out;
+		val = strtok(list, ",");
 		int num = 1;
 
 		switch (new_map->type) {
@@ -512,6 +519,7 @@ ok_free_map_out:
 		free(new_map);
 	}
 ok_out:
+	free(list);
 	if (href != NULL)
 		dom_string_unref(href);
 	if (target != NULL)
