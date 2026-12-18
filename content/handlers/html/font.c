@@ -23,6 +23,7 @@
  */
 
 #include "utils/nsoption.h"
+#include "netsurf/css.h"
 #include "netsurf/plot_style.h"
 #include "css/utils.h"
 
@@ -162,4 +163,34 @@ void font_plot_style_from_css(
 	css_computed_color(css, &col);
 	fstyle->foreground = nscss_color_to_ns(col);
 	fstyle->background = 0;
+
+	/* CSS text-shadow: the first shadow; its blur radius is parsed
+	 * but not painted. */
+	fstyle->shadow = 0;
+	fstyle->shadow_alpha = 0;
+	fstyle->shadow_x = 0;
+	fstyle->shadow_y = 0;
+	{
+		css_fixed hlen = 0, vlen = 0, blur = 0;
+		css_unit hunit = CSS_UNIT_PX, vunit = CSS_UNIT_PX;
+		css_unit bunit = CSS_UNIT_PX;
+		css_color scol = 0;
+
+		if (css_computed_text_shadow(css, &scol,
+				&hlen, &hunit, &vlen, &vunit,
+				&blur, &bunit) == CSS_TEXT_SHADOW_SET) {
+			fstyle->shadow = nscss_color_to_ns(scol);
+			fstyle->shadow_alpha = (scol >> 24) & 0xff;
+			fstyle->shadow_x = FIXTOINT(FMUL(
+					css_unit_len2device_px(css,
+							unit_len_ctx,
+							hlen, hunit),
+					INTTOFIX(PLOT_STYLE_SCALE)));
+			fstyle->shadow_y = FIXTOINT(FMUL(
+					css_unit_len2device_px(css,
+							unit_len_ctx,
+							vlen, vunit),
+					INTTOFIX(PLOT_STYLE_SCALE)));
+		}
+	}
 }

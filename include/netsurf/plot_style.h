@@ -121,6 +121,12 @@ typedef struct plot_font_style {
 	plot_font_flags_t flags; /**< Font flags */
 	colour background; /**< Background colour to blend to, if appropriate */
 	colour foreground; /**< Colour of text */
+	/** CSS text-shadow: the first shadow's colour (shadow_alpha 0 when
+	 * the text has none) */
+	colour shadow;
+	uint8_t shadow_alpha; /**< Shadow alpha, 0 (nothing shows) to 255 */
+	plot_style_fixed shadow_x; /**< Shadow offset right of the text, in pixels */
+	plot_style_fixed shadow_y; /**< Shadow offset below the text, in pixels */
 } plot_font_style_t;
 
 

@@ -42,6 +42,31 @@
 #include "html/redraw_modules/redraw-text.h"
 
 /**
+ * A CSS text-shadow colour over a background colour
+ *
+ * Plot colours carry no alpha, so the shadow is blended with the colour
+ * behind the text before it is plotted.
+ *
+ * \param shadow text-shadow colour
+ * \param alpha text-shadow alpha, 0 to 255
+ * \param background 0xBBGGRR
+ * \return 0xBBGGRR
+ */
+static colour text_shadow_colour(colour shadow, uint8_t alpha,
+		colour background)
+{
+	uint32_t ia = 255 - alpha;
+	uint32_t c0 = ((shadow & 0xff) * alpha +
+			(background & 0xff) * ia) / 255;
+	uint32_t c1 = (((shadow >> 8) & 0xff) * alpha +
+			((background >> 8) & 0xff) * ia) / 255;
+	uint32_t c2 = (((shadow >> 16) & 0xff) * alpha +
+			((background >> 16) & 0xff) * ia) / 255;
+
+	return c0 | (c1 << 8) | (c2 << 16);
+}
+
+/**
  * Redraw a short text string, complete with highlighting
  * (for selection/search)
  *
@@ -85,6 +110,28 @@ text_redraw(const char *utf8_text,
 
 	/* Need scaled text size to pass to plotters */
 	plot_fstyle.size *= scale;
+
+	/* CSS text-shadow: the same text once in the shadow colour, under
+	 * the text. The blur radius is not painted. */
+	if (fstyle->shadow_alpha != 0) {
+		plot_font_style_t shadow_fstyle = plot_fstyle;
+
+		shadow_fstyle.foreground = text_shadow_colour(
+				fstyle->shadow, fstyle->shadow_alpha,
+				fstyle->background);
+		res = ctx->plot->text(ctx,
+				&shadow_fstyle,
+				x + (int)(plot_style_fixed_to_double(
+						fstyle->shadow_x) * scale),
+				y + (int)(height * 0.75 * scale) +
+					(int)(plot_style_fixed_to_double(
+						fstyle->shadow_y) * scale),
+				utf8_text,
+				utf8_len);
+		if (res != NSERROR_OK) {
+			return false;
+		}
+	}
 
 	/* is this box part of a selection? */
 	if (!excluded && ctx->interactive == true) {
