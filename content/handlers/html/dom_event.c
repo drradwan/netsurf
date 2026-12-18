@@ -44,6 +44,7 @@
 #include "html/box_construct.h"
 #include "html/form_internal.h"
 #include "html/dom_event.h"
+#include "html/image_events.h"
 
 
 /**
@@ -107,46 +108,6 @@ static bool html_process_inserted_base(html_content *htmlc, dom_node *node)
 	return true;
 }
 
-
-
-/**
- * Process img element being inserted into the DOM.
- *
- * \param htmlc The html content containing the DOM
- * \param node The DOM node being inserted
- * \return NSERROR_OK on success else appropriate error code
- */
-static bool html_process_inserted_img(html_content *htmlc, dom_node *node)
-{
-	dom_string *src;
-	nsurl *url;
-	nserror err;
-	dom_exception exc;
-	bool success;
-
-	/* Do nothing if foreground images are disabled */
-	if (nsoption_bool(foreground_images) == false) {
-		return true;
-	}
-
-	exc = dom_element_get_attribute(node, corestring_dom_src, &src);
-	if (exc != DOM_NO_ERR || src == NULL) {
-		return true;
-	}
-
-	err = nsurl_join(htmlc->base_url, dom_string_data(src), &url);
-	if (err != NSERROR_OK) {
-		dom_string_unref(src);
-		return false;
-	}
-	dom_string_unref(src);
-
-	/* Speculatively fetch the image */
-	success = html_fetch_object(htmlc, url, NULL, CONTENT_IMAGE, false);
-	nsurl_unref(url);
-
-	return success;
-}
 
 
 /**
@@ -249,54 +210,21 @@ static bool html_process_inserted_link(html_content *c, dom_node *node)
 }
 
 
-/* handler for a SCRIPT which has been added to a tree */
-static void
-dom_SCRIPT_showed_up(html_content *htmlc, dom_html_script_element *script)
+/* exported interface documented in html/dom_event.h */
+bool html_node_is_in_document(html_content *htmlc, dom_node *node)
 {
-	dom_exception exc;
-	dom_html_script_element_flags flags;
-	dom_hubbub_error res;
-	bool within;
+	dom_node *parent;
 
-	if (!htmlc->enable_scripting) {
-		NSLOG(netsurf, INFO, "Encountered a script, but scripting is off, ignoring");
-		return;
+	dom_node_ref(node);
+	while (node != NULL && node != (dom_node *) htmlc->document) {
+		if (dom_node_get_parent_node(node, &parent) != DOM_NO_ERR)
+			parent = NULL;
+		dom_node_unref(node);
+		node = parent;
 	}
-
-	NSLOG(netsurf, DEEPDEBUG, "Encountered a script, node %p showed up", script);
-
-	exc = dom_html_script_element_get_flags(script, &flags);
-	if (exc != DOM_NO_ERR) {
-		NSLOG(netsurf, DEEPDEBUG, "Unable to retrieve flags, giving up");
-		return;
-	}
-
-	if (flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_PARSER_INSERTED) {
-		NSLOG(netsurf, DEBUG, "Script was parser inserted, skipping");
-		return;
-	}
-
-	exc = dom_node_contains(htmlc->document, script, &within);
-	if (exc != DOM_NO_ERR) {
-		NSLOG(netsurf, DEBUG, "Unable to determine if script was within document, ignoring");
-		return;
-	}
-
-	if (!within) {
-		NSLOG(netsurf, DEBUG, "Script was not within the document, ignoring for now");
-		return;
-	}
-
-	res = html_process_script(htmlc, (dom_node *) script);
-	if (res == DOM_HUBBUB_OK) {
-		NSLOG(netsurf, DEEPDEBUG, "Inserted script has finished running");
-	} else {
-		if (res == (DOM_HUBBUB_HUBBUB_ERR | HUBBUB_PAUSED)) {
-			NSLOG(netsurf, DEEPDEBUG, "Inserted script has launced asynchronously");
-		} else {
-			NSLOG(netsurf, DEEPDEBUG, "Failure starting script");
-		}
-	}
+	if (node != NULL)
+		dom_node_unref(node);
+	return node != NULL;
 }
 
 
@@ -575,6 +503,80 @@ static void html_texty_element_update(html_content *htmlc, dom_node *node)
 
 
 /**
+ * Do what an element does on becoming part of the document
+ *
+ * An element that script made and has not put there does nothing yet.
+ */
+static void html_process_inserted(html_content *htmlc, dom_node *node)
+{
+	dom_html_element_type tag_type;
+
+	if (dom_html_element_get_tag_type(node, &tag_type) != DOM_NO_ERR)
+		return;
+
+	switch (tag_type) {
+	case DOM_HTML_ELEMENT_TYPE_BASE:
+	case DOM_HTML_ELEMENT_TYPE_IMG:
+	case DOM_HTML_ELEMENT_TYPE_LINK:
+	case DOM_HTML_ELEMENT_TYPE_META:
+	case DOM_HTML_ELEMENT_TYPE_STYLE:
+	case DOM_HTML_ELEMENT_TYPE_SCRIPT:
+	case DOM_HTML_ELEMENT_TYPE_TITLE:
+		if (html_node_is_in_document(htmlc, node) == false)
+			return;
+		break;
+	default:
+		return;
+	}
+
+	switch (tag_type) {
+	case DOM_HTML_ELEMENT_TYPE_BASE:
+		html_process_inserted_base(htmlc, node);
+		break;
+
+	case DOM_HTML_ELEMENT_TYPE_IMG:
+		html_image_update(htmlc, node);
+		break;
+
+	case DOM_HTML_ELEMENT_TYPE_LINK:
+		html_process_inserted_link(htmlc, node);
+		break;
+
+	case DOM_HTML_ELEMENT_TYPE_META:
+		html_process_inserted_meta(htmlc, node);
+		break;
+
+	case DOM_HTML_ELEMENT_TYPE_STYLE:
+		if (nsoption_bool(author_level_css)) {
+			bool has_text = false;
+
+			/* The parser adds the text to a style in the document,
+			 * script can insert one with its text */
+			dom_node_has_child_nodes(node, &has_text);
+			if (has_text)
+				html_css_update_style(htmlc, node);
+			html_css_process_style(htmlc, node);
+		}
+		break;
+
+	case DOM_HTML_ELEMENT_TYPE_SCRIPT:
+		html_script_inserted(htmlc, node);
+		break;
+
+	case DOM_HTML_ELEMENT_TYPE_TITLE:
+		if (htmlc->title == NULL) {
+			html_process_inserted_title(htmlc, node);
+			html_process_title(htmlc, node);
+		}
+		break;
+
+	default:
+		break;
+	}
+}
+
+
+/**
  * callback for DOMNodeInserted end type
  */
 static void
@@ -594,48 +596,7 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 	exc = dom_node_get_node_type(node, &type);
 	if ((exc == DOM_NO_ERR) && (type == DOM_ELEMENT_NODE)) {
 		/* an element node has been inserted */
-		dom_html_element_type tag_type;
-
-		exc = dom_html_element_get_tag_type(node, &tag_type);
-		if (exc != DOM_NO_ERR) {
-			tag_type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
-		}
-
-		switch (tag_type) {
-		case DOM_HTML_ELEMENT_TYPE_BASE:
-			html_process_inserted_base(htmlc, (dom_node *)node);
-			break;
-
-		case DOM_HTML_ELEMENT_TYPE_IMG:
-			html_process_inserted_img(htmlc, (dom_node *)node);
-			break;
-
-		case DOM_HTML_ELEMENT_TYPE_LINK:
-			html_process_inserted_link(htmlc, (dom_node *)node);
-			break;
-
-		case DOM_HTML_ELEMENT_TYPE_META:
-			html_process_inserted_meta(htmlc, (dom_node *)node);
-			break;
-
-		case DOM_HTML_ELEMENT_TYPE_STYLE:
-			if (nsoption_bool(author_level_css)) {
-				html_css_process_style(htmlc, (dom_node *)node);
-			}
-			break;
-
-		case DOM_HTML_ELEMENT_TYPE_SCRIPT:
-			dom_SCRIPT_showed_up(htmlc,
-					     (dom_html_script_element *)node);
-			break;
-
-		case DOM_HTML_ELEMENT_TYPE_TITLE:
-			html_process_inserted_title(htmlc, (dom_node *)node);
-			break;
-
-		default:
-			break;
-		}
+		html_process_inserted(htmlc, (dom_node *)node);
 
 		if (htmlc->enable_scripting) {
 			/* ensure javascript context is available */
@@ -663,6 +624,8 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 
 /**
  * callback for DOMNodeInsertedIntoDocument end type
+ *
+ * This tells of the elements below one that was inserted, wherever that is.
  */
 static void
 dom_default_action_DOMNodeInsertedIntoDocument_cb(struct dom_event *evt,
@@ -677,21 +640,7 @@ dom_default_action_DOMNodeInsertedIntoDocument_cb(struct dom_event *evt,
 	if ((exc == DOM_NO_ERR) && (node != NULL)) {
 		exc = dom_node_get_node_type(node, &type);
 		if ((exc == DOM_NO_ERR) && (type == DOM_ELEMENT_NODE)) {
-			/* an element node has been modified */
-			dom_html_element_type tag_type;
-
-			exc = dom_html_element_get_tag_type(node, &tag_type);
-			if (exc != DOM_NO_ERR) {
-				tag_type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
-			}
-
-			switch (tag_type) {
-			case DOM_HTML_ELEMENT_TYPE_SCRIPT:
-				dom_SCRIPT_showed_up(htmlc, (dom_html_script_element *) node);
-				fallthrough;
-			default:
-				break;
-			}
+			html_process_inserted(htmlc, (dom_node *)node);
 		}
 		dom_node_unref(node);
 	}
@@ -708,6 +657,8 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 	dom_node_type type;
 	dom_exception exc;
 	html_content *htmlc = pw;
+
+	html_dom_changed(htmlc);
 
 	exc = dom_event_get_target(evt, &node);
 	if ((exc == DOM_NO_ERR) && (node != NULL)) {
@@ -730,10 +681,27 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 
 			switch (tag_type) {
 			case DOM_HTML_ELEMENT_TYPE_STYLE:
-				if (nsoption_bool(author_level_css)) {
+				if (nsoption_bool(author_level_css) &&
+						html_node_is_in_document(htmlc,
+						(dom_node *)node)) {
 					html_css_update_style(htmlc,
 							(dom_node *)node);
 				}
+				break;
+			case DOM_HTML_ELEMENT_TYPE_IMG:
+				/* The parser sets src before it inserts the
+				 * element, which then starts the fetch */
+				if (htmlc->parse_completed ||
+						htmlc->current_script != NULL)
+					html_image_update(htmlc,
+							(dom_node *)node);
+				break;
+			case DOM_HTML_ELEMENT_TYPE_SCRIPT:
+				/* e.g. its src set after it was inserted */
+				if (html_node_is_in_document(htmlc,
+						(dom_node *)node))
+					html_script_inserted(htmlc,
+							(dom_node *)node);
 				break;
 			case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
 			case DOM_HTML_ELEMENT_TYPE_INPUT:

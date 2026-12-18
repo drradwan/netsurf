@@ -3303,6 +3303,36 @@ char *textarea_get_selection(struct textarea *ta)
 	return ret;
 }
 
+/* exported interface, documented in textarea.h */
+bool textarea_get_range(struct textarea *ta, int *start, int *end)
+{
+	int b_start = ta->sel_start, b_end = ta->sel_end;
+
+	if (b_start == -1) {
+		b_start = b_end = textarea_get_caret(ta);
+		if (b_start == -1)
+			return false;
+	}
+	*start = utf8_bounded_length(ta->show->data, b_start);
+	*end = utf8_bounded_length(ta->show->data, b_end);
+	return true;
+}
+
+
+/* exported interface, documented in textarea.h */
+void textarea_set_range(struct textarea *ta, int start, int end)
+{
+	const size_t len = ta->show->len - 1;
+
+	textarea_clear_selection(ta);
+	textarea_set_caret(ta, end);
+	if (start < end)
+		textarea_select(ta, utf8_bounded_byte_length(ta->show->data,
+				len, start), utf8_bounded_byte_length(
+				ta->show->data, len, end), false);
+}
+
+
 
 /* exported interface, documented in textarea.h */
 void textarea_get_dimensions(struct textarea *ta, int *width, int *height)

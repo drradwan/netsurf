@@ -35,6 +35,7 @@
 #include "html/interaction.h"
 #include "html/box.h"
 #include "html/box_inspect.h"
+#include "html/activation.h"
 #include "html/box_textarea.h"
 #include "html/font.h"
 #include "html/form_internal.h"
@@ -45,7 +46,6 @@ nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
 	struct form_control *gadget = box->gadget;
 	struct textarea *ta = gadget->data.text.ta;
 	struct form* form = box->gadget->form;
-	struct content *c = (struct content *)html;
 	nserror res = NSERROR_OK;
 
 	assert(ta != NULL);
@@ -62,11 +62,9 @@ nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
 	switch (key) {
 	case NS_KEY_NL:
 	case NS_KEY_CR:
+		html_commit_text(gadget);
 		if (form) {
-			res = form_submit(content_get_url(c),
-					  html->bw,
-					  form,
-					  NULL);
+			html_submit(form->node, NULL, true);
 		}
 		break;
 

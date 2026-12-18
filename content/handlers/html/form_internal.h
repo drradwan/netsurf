@@ -92,6 +92,7 @@ struct form_control {
 	unsigned int maxlength;		/**< Maximum characters permitted */
 
 	bool selected;			/**< Whether control is selected */
+	bool edited;			/**< By the user, since the last change event */
 
 	union {
 		struct {

@@ -51,6 +51,7 @@
 #include "javascript/js.h"
 #include "desktop/gui_internal.h"
 
+#include "html/activation.h"
 #include "html/box.h"
 #include "html/box_textarea.h"
 #include "html/box_inspect.h"
@@ -865,20 +866,10 @@ gadget_mouse_action(html_content *html,
 
 	case GADGET_CHECKBOX:
 		mas->result.status = messages_get("FormCheckbox");
-		if (mouse & BROWSER_MOUSE_CLICK_1) {
-			mas->gadget.control->selected = !mas->gadget.control->selected;
-			dom_html_input_element_set_checked(
-				(dom_html_input_element *)(mas->gadget.control->node),
-				mas->gadget.control->selected);
-			html__redraw_a_box(html, mas->gadget.box);
-		}
 		break;
 
 	case GADGET_RADIO:
 		mas->result.status = messages_get("FormRadio");
-		if (mouse & BROWSER_MOUSE_CLICK_1) {
-			form_radio_set(mas->gadget.control);
-		}
 		break;
 
 	case GADGET_IMAGE:
@@ -915,8 +906,8 @@ gadget_mouse_action(html_content *html,
 			mas->result.status = status_buffer;
 			mas->result.pointer = get_pointer_shape(mas->gadget.box,
 								false);
-			if (mouse & (BROWSER_MOUSE_CLICK_1 |
-				     BROWSER_MOUSE_CLICK_2)) {
+			/* html_click() submits it at BROWSER_MOUSE_CLICK_1 */
+			if (mouse & BROWSER_MOUSE_CLICK_2) {
 				mas->result.action = ACTION_SUBMIT;
 			}
 		} else {
@@ -1399,9 +1390,15 @@ mouse_action_drag_none(html_content *html,
 		content_broadcast(c, CONTENT_MSG_POINTER, &msg_data);
 	}
 
-	/* fire dom click event */
-	if (mouse & BROWSER_MOUSE_CLICK_1) {
-		fire_generic_dom_event(corestring_dom_click, mas.node, true, true);
+	/* Tell the page. A handler that prevents the click of a link keeps it
+	 * from being followed. */
+	{
+		bool go_on;
+
+		html_pointer_events(html, mas.node, mouse, x, y, &go_on);
+		if (go_on == false && (mas.result.action == ACTION_NAVIGATE ||
+				mas.result.action == ACTION_JS))
+			mas.result.action = ACTION_NONE;
 	}
 
 	/* deferred actions that can cause this browser_window to be destroyed
@@ -1520,6 +1517,8 @@ html_mouse_action(struct content *c,
 }
 
 
+static bool html_keypress_default(html_content *html, uint32_t key);
+
 /**
  * Handle keypresses.
  *
@@ -1530,7 +1529,8 @@ html_mouse_action(struct content *c,
 bool html_keypress(struct content *c, uint32_t key)
 {
 	html_content *html = (html_content *) c;
-	struct selection *sel = html->sel;
+	dom_node *target = NULL;
+	bool handled;
 
 	/** \todo
 	 * At the moment, the front end interface for keypress only gives
@@ -1563,26 +1563,70 @@ bool html_keypress(struct content *c, uint32_t key)
 	 * `event.preventDefault()` then we won't handle the event when
 	 * we're not supposed to.
 	 */
-	if (html->layout != NULL && html->layout->node != NULL) {
-		fire_dom_keyboard_event(corestring_dom_keydown,
-				html->layout->node, true, true, key);
-	}
+	target = html_focused(html);
+	if (target == NULL && html->layout != NULL)
+		target = html->layout->node;
+
+	if (target == NULL)
+		return html_keypress_default(html, key);
+
+	/* The front ends report a key when it is pressed, not its release, so
+	 * the whole life of a key is told here. A handler of the first events
+	 * can keep the key from doing anything. */
+	dom_node_ref(target);
+	handled = fire_dom_keyboard_event(corestring_dom_keydown, target,
+			true, true, key) == false;
+	if (handled == false && (key == NS_KEY_NL || key == NS_KEY_CR ||
+			(key > 0x1f && key < 0x7f) || key > 0x9f))
+		handled = fire_dom_keyboard_event(corestring_dom_keypress,
+				target, true, true, key) == false;
+	if (handled == false)
+		handled = html_keypress_default(html, key);
+	fire_dom_keyboard_event(corestring_dom_keyup, target, true, true, key);
+	dom_node_unref(target);
+
+	return handled;
+}
+
+
+/**
+ * Do what a key does when the page does not prevent it
+ */
+static bool html_keypress_default(html_content *html, uint32_t key)
+{
+	struct selection *sel = html->sel;
+	struct form_control *control;
+	char *before;
+	bool handled;
 
 	switch (html->focus_type) {
 	case HTML_FOCUS_CONTENT:
 		return content_keypress(html->focus_owner.content->object, key);
 
 	case HTML_FOCUS_TEXTAREA:
-		if (box_textarea_keypress(html, html->focus_owner.textarea, key) == NSERROR_OK) {
-			return true;
-		} else {
-			return false;
+		control = html->focus_owner.textarea->gadget;
+		before = control->value != NULL ? strdup(control->value) : NULL;
+		handled = box_textarea_keypress(html,
+				html->focus_owner.textarea, key) == NSERROR_OK;
+
+		if (control->node != NULL && strcmp(
+				before != NULL ? before : "",
+				control->value != NULL ? control->value : "")
+				!= 0) {
+			control->edited = true;
+			fire_generic_dom_event(corestring_dom_input,
+					control->node, true, false);
 		}
+		free(before);
+		return handled;
 
 	default:
 		/* Deal with it below */
 		break;
 	}
+
+	if (html_key_activates(html, key))
+		return true;
 
 	switch (key) {
 	case NS_KEY_COPY_SELECTION:
@@ -1701,6 +1745,7 @@ void html_set_focus(html_content *html, html_focus_type focus_type,
 	int x_off = 0;
 	int y_off = 0;
 	struct rect cr;
+	struct form_control *left = NULL;
 	bool textarea_lost_focus = html->focus_type == HTML_FOCUS_TEXTAREA &&
 			focus_type != HTML_FOCUS_TEXTAREA;
 
@@ -1722,6 +1767,13 @@ void html_set_focus(html_content *html, html_focus_type focus_type,
 		box_coords(focus_owner.textarea, &x_off, &y_off);
 		break;
 	}
+
+	if (html->focus_type == HTML_FOCUS_TEXTAREA &&
+			html->focus_owner.textarea->gadget != NULL &&
+			(focus_type != HTML_FOCUS_TEXTAREA ||
+			 html->focus_owner.textarea->gadget !=
+					focus_owner.textarea->gadget))
+		left = html->focus_owner.textarea->gadget;
 
 	html->focus_type = focus_type;
 	html->focus_owner = focus_owner;
@@ -1748,6 +1800,17 @@ void html_set_focus(html_content *html, html_focus_type focus_type,
 
 	/* Inform of the content's drag status change */
 	content_broadcast((struct content *)html, CONTENT_MSG_CARET, &msg_data);
+
+	/* Whoever moves the focus tells of it */
+	if (html->focus_moving)
+		return;
+
+	if (focus_type == HTML_FOCUS_TEXTAREA &&
+			focus_owner.textarea->gadget != NULL &&
+			focus_owner.textarea->gadget->node != NULL)
+		html_focus_to(html, focus_owner.textarea->gadget->node);
+	else if (left != NULL)
+		html_focus_to(html, NULL);
 }
 
 /* Documented in html_internal.h */

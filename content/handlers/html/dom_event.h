@@ -40,4 +40,9 @@
  */
 dom_default_action_callback html_dom_event_fetcher(dom_string *type, dom_default_action_phase phase, void **pw);
 
+struct html_content;
+
+/** Whether a node is in the tree of the content's document */
+bool html_node_is_in_document(struct html_content *htmlc, dom_node *node);
+
 #endif

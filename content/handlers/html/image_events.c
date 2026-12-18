@@ -1,0 +1,213 @@
+/*
+ * Copyright 2026 Senfoni Authors
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * NetSurf is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; version 2 of the License.
+ */
+
+#include <stdlib.h>
+
+#include "utils/corestrings.h"
+#include "utils/log.h"
+#include "utils/nsoption.h"
+#include "utils/nsurl.h"
+#include "netsurf/content.h"
+#include "netsurf/misc.h"
+#include "content/content_protected.h"
+#include "content/hlcache.h"
+#include "desktop/gui_internal.h"
+
+#include "html/activation.h"
+#include "html/html.h"
+#include "html/image_events.h"
+#include "html/private.h"
+
+/** The image of one img element */
+struct html_image {
+	struct html_image *next;
+	html_content *html;
+	dom_node *node;
+	nsurl *url;		/**< NULL if the element has none */
+	hlcache_handle *handle;	/**< While it loads */
+	enum { IMAGE_LOADING, IMAGE_LOADED, IMAGE_BROKEN } state;
+	bool told;		/**< Whether load or error was fired */
+	int width;
+	int height;
+};
+
+static void tell(void *pw);
+
+static void release(struct html_image *image)
+{
+	guit->misc->schedule(-1, tell, image);
+	if (image->handle != NULL) {
+		hlcache_handle_abort(image->handle);
+		hlcache_handle_release(image->handle);
+		image->handle = NULL;
+	}
+	if (image->url != NULL) {
+		nsurl_unref(image->url);
+		image->url = NULL;
+	}
+}
+
+/** Fire the event of an image that arrived or did not (scheduled) */
+static void tell(void *pw)
+{
+	struct html_image *image = pw;
+	dom_node *node = image->node;
+
+	if (image->handle != NULL) {
+		hlcache_handle_release(image->handle);
+		image->handle = NULL;
+	}
+	if (image->told)
+		return;
+	image->told = true;
+
+	/* A handler can set another src, or have the whole page replaced */
+	dom_node_ref(node);
+	fire_generic_dom_event(image->state == IMAGE_LOADED ?
+			corestring_dom_load : corestring_dom_error, node,
+			false, false);
+	dom_node_unref(node);
+}
+
+static nserror image_callback(hlcache_handle *handle,
+		const hlcache_event *event, void *pw)
+{
+	struct html_image *image = pw;
+
+	switch (event->type) {
+	case CONTENT_MSG_DONE:
+		image->state = IMAGE_LOADED;
+		image->width = content_get_width(handle);
+		image->height = content_get_height(handle);
+		guit->misc->schedule(0, tell, image);
+		break;
+
+	case CONTENT_MSG_ERROR:
+		image->state = IMAGE_BROKEN;
+		guit->misc->schedule(0, tell, image);
+		break;
+
+	case CONTENT_MSG_GETTHREAD:
+		*(event->data.jsthread) = NULL;
+		break;
+
+	case CONTENT_MSG_GETDIMS:
+		*(event->data.getdims.viewport_width) =
+				content__get_width(&image->html->base);
+		*(event->data.getdims.viewport_height) =
+				content__get_height(&image->html->base);
+		break;
+
+	default:
+		break;
+	}
+	return NSERROR_OK;
+}
+
+static struct html_image *image_of(html_content *html, dom_node *img)
+{
+	struct html_image *image;
+
+	for (image = html->images; image != NULL; image = image->next) {
+		if (image->node == img)
+			return image;
+	}
+	return NULL;
+}
+
+/* exported interface documented in html/image_events.h */
+void html_image_update(html_content *html, dom_node *img)
+{
+	struct html_image *image = image_of(html, img);
+	hlcache_child_context child;
+	dom_string *src = NULL;
+	nsurl *url = NULL;
+
+	if (dom_element_get_attribute(img, corestring_dom_src, &src) ==
+			DOM_NO_ERR && src != NULL) {
+		if (dom_string_byte_length(src) > 0 &&
+				nsurl_join(html->base_url,
+				dom_string_data(src), &url) != NSERROR_OK)
+			url = NULL;
+		dom_string_unref(src);
+	} else if (image == NULL) {
+		return;		/* nothing yet */
+	}
+
+	if (image != NULL && url != NULL && image->url != NULL &&
+			nsurl_compare(url, image->url, NSURL_COMPLETE)) {
+		nsurl_unref(url);
+		return;
+	}
+
+	if (image == NULL) {
+		image = calloc(1, sizeof(*image));
+		if (image == NULL) {
+			if (url != NULL)
+				nsurl_unref(url);
+			return;
+		}
+		image->html = html;
+		image->node = dom_node_ref(img);
+		image->next = html->images;
+		html->images = image;
+	}
+
+	release(image);
+	image->url = url;
+	image->width = image->height = 0;
+	image->told = src == NULL;	/* taken away: that is no error */
+	image->state = IMAGE_BROKEN;
+	if (src == NULL)
+		return;
+
+	if (url != NULL && nsoption_bool(foreground_images)) {
+		child.charset = html->encoding;
+		child.quirks = html->base.quirks;
+		if (hlcache_handle_retrieve(url, HLCACHE_RETRIEVE_SNIFF_TYPE,
+				content_get_url(&html->base), NULL,
+				image_callback, image, &child, CONTENT_IMAGE,
+				&image->handle) == NSERROR_OK) {
+			image->state = IMAGE_LOADING;
+			return;
+		}
+		image->handle = NULL;
+	}
+	guit->misc->schedule(0, tell, image);
+}
+
+/* exported interface documented in html/image_events.h */
+bool html_image_state(dom_node *img, int *width, int *height)
+{
+	html_content *html = html_content_of_node(img);
+	struct html_image *image = html != NULL ? image_of(html, img) : NULL;
+
+	*width = *height = 0;
+	if (image == NULL)
+		return true;
+	if (image->state == IMAGE_LOADED) {
+		*width = image->width;
+		*height = image->height;
+	}
+	return image->state != IMAGE_LOADING;
+}
+
+/* exported interface documented in html/image_events.h */
+void html_images_free(html_content *html)
+{
+	while (html->images != NULL) {
+		struct html_image *image = html->images;
+
+		html->images = image->next;
+		release(image);
+		dom_node_unref(image->node);
+		free(image);
+	}
+}

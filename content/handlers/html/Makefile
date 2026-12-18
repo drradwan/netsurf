@@ -1,6 +1,7 @@
 # HTML content handler sources
 
-S_HTML := box_construct.c	\
+S_HTML := activation.c	\
+	box_construct.c	\
 	box_inspect.c		\
 	box_manipulate.c	\
 	box_normalise.c		\
@@ -13,6 +14,7 @@ S_HTML := box_construct.c	\
 	form.c			\
 	forms.c			\
 	html.c			\
+	image_events.c		\
 	imagemap.c		\
 	interaction.c		\
 	layout.c		\

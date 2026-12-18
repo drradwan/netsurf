@@ -566,8 +566,6 @@ layout_minmax_line(struct box *first,
 			if (min < b->min_width)
 				min = b->min_width;
 			max += b->max_width;
-			NSLOG(netsurf, WARNING, "MMFLOAT|b=%p|type=%d|b_min=%d|b_max=%d|min=%d|max=%d",
-				b, b->type, b->min_width, b->max_width, min, max);
 			continue;
 		}
 
@@ -624,8 +622,6 @@ layout_minmax_line(struct box *first,
 				}
 				max += b->space;
 			}
-			NSLOG(netsurf, WARNING, "MMINLINE_END|b=%p|inline_start=%p|fixed=%d|space=%d|max_before=%d|max=%d",
-				b, b->inline_end, fixed, b->space, max_before, max);
 
 			*line_has_height = true;
 			continue;
@@ -788,8 +784,6 @@ layout_minmax_line(struct box *first,
 						true, true, true,
 						&fixed, &frac);
 			}
-			if (b->object && fixed != 0) {
-			}
 			if (0 < width + fixed)
 				width += fixed;
 		} else if (b->flags & IFRAME) {
@@ -853,8 +847,6 @@ layout_minmax_line(struct box *first,
 		/* todo: handle text-indent interaction with floats */
 		int text_indent = layout_text_indent(&content->unit_len_ctx,
 				first->parent->parent->style, 100);
-		if (text_indent != 0) {
-		}
 		min = (min + text_indent < 0) ? 0 : min + text_indent;
 		max = (max + text_indent < 0) ? 0 : max + text_indent;
 	}
@@ -862,8 +854,6 @@ layout_minmax_line(struct box *first,
 	*line_min = min;
 	*line_max = max;
 
-	if (max > 100) {
-	}
 	NSLOG(layout, DEBUG,  "line_min %i, line_max %i", min, max);
 
 	assert(b != first);
@@ -1094,10 +1084,6 @@ static void layout_minmax_block(
 					max = child->max_width;
 			}
 
-			if (child->max_width > 190 || max > 190) {
-				NSLOG(netsurf, WARNING, "MINMAX_CHILD|block=%p|child=%p|child_type=%d|child_min=%d|child_max=%d|running_min=%d|running_max=%d",
-					block, child, child->type, child->min_width, child->max_width, min, max);
-			}
 
 			if (child_has_height)
 				block->flags |= HAS_HEIGHT;
@@ -1201,10 +1187,6 @@ static void layout_minmax_block(
 
 	assert(0 <= block->min_width);
 	assert(block->min_width <= block->max_width);
-	if (block->min_width > 180 || block->max_width > 200) {
-		NSLOG(netsurf, WARNING, "MINMAX_RESULT|block=%p|min_w=%d|max_w=%d|extra_fixed=%d",
-			block, block->min_width, block->max_width, extra_fixed);
-	}
 }
 
 
@@ -2850,8 +2832,6 @@ layout_line(struct box *first,
 	x0 -= cx;
 	x1 -= cx;
 
-	if (first->object || (first->next && first->next->object)) {
-	}
 
 	if (indent)
 		x0 += layout_text_indent(&content->unit_len_ctx,
@@ -3104,8 +3084,6 @@ layout_line(struct box *first,
 	x0 -= cx;
 	x1 -= cx;
 
-	if (*width < 200 && x1 < 200) {
-	}
 
 	if (indent)
 		x0 += layout_text_indent(&content->unit_len_ctx,
@@ -3484,11 +3462,6 @@ layout_line(struct box *first,
 				d->type == BOX_TEXT ||
 				d->type == BOX_INLINE_END) {
 			/* regular (non-replaced) inlines */
-			if (d->border[RIGHT].width > 0 || d->padding[LEFT] > 0 || d->padding[RIGHT] > 0) {
-				NSLOG(netsurf, WARNING,
-				    "PASS2NR type=%d obj=%p d_x=%d x0=%d x1=%d w=%d br=%d",
-				    (int)d->type, d->object, d->x, x0, x1, *width, d->border[RIGHT].width);
-			}
 			d->x += x0;
 			d->y = *y - d->padding[TOP];
 
@@ -3499,9 +3472,6 @@ layout_line(struct box *first,
 		} else if ((d->type == BOX_INLINE) ||
 				d->type == BOX_INLINE_BLOCK) {
 			/* replaced inlines and inline-blocks */
-			NSLOG(netsurf, WARNING,
-			    "PASS2 type=%d obj=%p d_x=%d x0=%d x1=%d w=%d",
-			    (int)d->type, d->object, d->x, x0, x1, *width);
 			d->x += x0;
 			d->y = *y + d->border[TOP].width + d->margin[TOP];
 			h = d->margin[TOP] + d->border[TOP].width +
@@ -3605,8 +3575,6 @@ static bool layout_inline_container(struct box *inline_container, int width,
 		struct box *cont, int cx, int cy, html_content *content)
 {
 	bool first_line = true;
-	if (width < 200) {
-	}
 	bool has_text_children;
 	struct box *c, *next;
 	int y = 0;

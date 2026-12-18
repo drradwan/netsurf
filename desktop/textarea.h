@@ -272,6 +272,25 @@ textarea_mouse_status textarea_mouse_action(struct textarea *ta,
 
 
 /**
+ * Get the selection, or the caret as an empty one
+ *
+ * \param ta	 Text area
+ * \param start	 updated to the character index it starts at
+ * \param end	 updated to the character index it ends before
+ * \return false if there is neither a selection nor a caret
+ */
+bool textarea_get_range(struct textarea *ta, int *start, int *end);
+
+/**
+ * Select characters, or put the caret somewhere if start and end are equal
+ *
+ * \param ta	 Text area
+ * \param start	 character index; past the end of the text means the end
+ * \param end	 character index
+ */
+void textarea_set_range(struct textarea *ta, int start, int end);
+
+/**
  * Clear any selection in the textarea.
  *
  * \param ta textarea widget

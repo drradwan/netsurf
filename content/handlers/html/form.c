@@ -55,6 +55,7 @@
 #include "html/html.h"
 #include "html/private.h"
 #include "html/layout.h"
+#include "html/activation.h"
 #include "html/box.h"
 #include "html/box_inspect.h"
 #include "html/font.h"
@@ -1423,6 +1424,8 @@ static void form_select_menu_clicked(struct form_control *control, int x, int y)
 
 	if (option != NULL) {
 		form__select_process_selection(html, control, i);
+		if (control->node != NULL)
+			html_fire_input_change(control->node);
 	}
 
 	menu->callback(menu->client_data, 0, 0, menu->width, menu->height);
@@ -1835,7 +1838,13 @@ nserror form_select_process_selection(struct form_control *control, int item)
 {
 	assert(control != NULL);
 
-	return form__select_process_selection(control->html, control, item);
+	nserror res = form__select_process_selection(control->html, control,
+			item);
+
+	if (control->node != NULL)
+		html_fire_input_change(control->node);
+
+	return res;
 }
 
 
