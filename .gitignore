@@ -25,3 +25,7 @@ NetSurf
 core
 nsfb-*
 build
+
+# installed here by the build that uses this fork
+content/handlers/javascript/quickjs/
+.claude/
