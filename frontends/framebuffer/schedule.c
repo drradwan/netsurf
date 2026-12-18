@@ -49,8 +49,7 @@ struct nscallback
 static nserror schedule_remove(void (*callback)(void *p), void *p)
 {
         struct nscallback *cur_nscb;
-        struct nscallback *prev_nscb;
-        struct nscallback *unlnk_nscb;
+        struct nscallback *prev_nscb;        struct nscallback *unlnk_nscb;
 
 	/* check there is something on the list to remove */
         if (schedule_list == NULL) {
@@ -132,55 +131,63 @@ int schedule_run(void)
 	struct timeval rettime;
         struct nscallback *cur_nscb;
         struct nscallback *prev_nscb;
-        struct nscallback *unlnk_nscb;
 
         if (schedule_list == NULL)
                 return -1;
 
-	/* reset enumeration to the start of the list */
-        cur_nscb = schedule_list;
-        prev_nscb = NULL;
-	nexttime = cur_nscb->tv;
+	while (schedule_list != NULL) {
+		/* The callback whose time has come and is earliest. The list
+		 * is newest first, so taking the first one that is due ran
+		 * several due callbacks newest first whenever the main loop
+		 * polled late; a timer set for later must not run before one
+		 * set for sooner. */
+		struct nscallback *due_nscb = NULL;
+		struct nscallback *due_prev_nscb = NULL;
 
-	gettimeofday(&tv, NULL);
+		gettimeofday(&tv, NULL);
 
-        while (cur_nscb != NULL) {
-                if (timercmp(&tv, &cur_nscb->tv, >)) {
-                        /* scheduled time */
-
-                        /* remove callback */
-                        unlnk_nscb = cur_nscb;
-
-                        if (prev_nscb == NULL) {
-                                schedule_list = unlnk_nscb->next;
-                        } else {
-                                prev_nscb->next = unlnk_nscb->next;
-                        }
-
-                        unlnk_nscb->callback(unlnk_nscb->p);
-
-                        free(unlnk_nscb);
-
-                        /* need to deal with callback modifying the list. */
-			if (schedule_list == NULL)
-				return -1; /* no more callbacks scheduled */
-			
-                        /* reset enumeration to the start of the list */
-                        cur_nscb = schedule_list;
-                        prev_nscb = NULL;
-			nexttime = cur_nscb->tv;
-                } else {
-			/* if the time to the event is sooner than the
-			 * currently recorded soonest event record it 
-			 */
-			if (timercmp(&nexttime, &cur_nscb->tv, >)) {
-				nexttime = cur_nscb->tv;
+		cur_nscb = schedule_list;
+		prev_nscb = NULL;
+		while (cur_nscb != NULL) {
+			if (timercmp(&tv, &cur_nscb->tv, >) &&
+					(due_nscb == NULL ||
+					 timercmp(&cur_nscb->tv,
+						  &due_nscb->tv, <))) {
+				due_nscb = cur_nscb;
+				due_prev_nscb = prev_nscb;
 			}
-                        /* move to next element */
-                        prev_nscb = cur_nscb;
-                        cur_nscb = prev_nscb->next;
-                }
-        }
+			prev_nscb = cur_nscb;
+			cur_nscb = prev_nscb->next;
+		}
+
+		if (due_nscb == NULL) {
+			/* nothing left that is due */
+			break;
+		}
+
+		if (due_prev_nscb == NULL) {
+			schedule_list = due_nscb->next;
+		} else {
+			due_prev_nscb->next = due_nscb->next;
+		}
+
+		due_nscb->callback(due_nscb->p);
+
+		free(due_nscb);
+	}
+
+	if (schedule_list == NULL) {
+		return -1; /* no more callbacks scheduled */
+	}
+
+	/* the time of the soonest callback left */
+	nexttime = schedule_list->tv;
+	for (cur_nscb = schedule_list->next; cur_nscb != NULL;
+			cur_nscb = cur_nscb->next) {
+		if (timercmp(&nexttime, &cur_nscb->tv, >)) {
+			nexttime = cur_nscb->tv;
+		}
+	}
 
 	/* make rettime relative to now */
 	timersub(&nexttime, &tv, &rettime);
