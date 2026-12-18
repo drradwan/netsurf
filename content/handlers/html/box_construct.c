@@ -354,7 +354,28 @@ box_construct_generate(dom_node *n,
 		if (gen->type == BOX_INLINE)
 			gen->type = BOX_BLOCK;
 
-		box_add_child(box, gen);
+		if (gen->type == BOX_INLINE_BLOCK && box->type == BOX_BLOCK) {
+			/* On a line, with the text next to it */
+			struct box *line = box->last;
+
+			if (line == NULL ||
+					line->type != BOX_INLINE_CONTAINER) {
+				line = box_create(NULL, NULL, false, NULL,
+						NULL, NULL, NULL,
+						content->bctx);
+				if (line == NULL)
+					return;
+				line->type = BOX_INLINE_CONTAINER;
+				box_add_child(box, line);
+			}
+			box_add_child(line, gen);
+		} else {
+			/* A flex item is a block (CSS Flexbox 1, 4). Layout
+			 * gives up on the document at any other type. */
+			if (gen->type == BOX_INLINE_BLOCK)
+				gen->type = BOX_BLOCK;
+			box_add_child(box, gen);
+		}
 
 		/* Populate generated box with content items */
 		while (c_item->type != CSS_COMPUTED_CONTENT_NONE) {
