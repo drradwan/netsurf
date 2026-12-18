@@ -967,6 +967,68 @@ static nserror knockout_plot_group_end(const struct redraw_context *ctx)
 	return NSERROR_OK;
 }
 
+
+/**
+ * Start a group of objects painted as a whole with an opacity.
+ *
+ * The knockout implementation cannot queue this: the real plotter
+ * changes the target for everything plotted until the group ends, so
+ * the queue is emptied first and the operation passed on.
+ *
+ * \param ctx The current redraw context.
+ * \param area The rectangle of the target the group may alter.
+ * \param opacity of the group, 0 (nothing shows) to 255 (opaque).
+ * \return NSERROR_OK if the group was started, else an error: no
+ *         group was started and the group is plotted opaque.
+ */
+static nserror
+knockout_plot_group_opacity_start(const struct redraw_context *ctx,
+		const struct rect *area,
+		unsigned int opacity)
+{
+	nserror res;
+	nserror ffres;
+
+	if (real_plot.group_opacity_start == NULL) {
+		return NSERROR_NOT_IMPLEMENTED;
+	}
+
+	ffres = knockout_plot_flush(ctx);
+	res = real_plot.group_opacity_start(ctx, area, opacity);
+
+	/* return the first error */
+	if ((res != NSERROR_OK) && (ffres == NSERROR_OK)) {
+		ffres = res;
+	}
+	return ffres;
+}
+
+
+/**
+ * End the most recently started opacity group.
+ *
+ * Everything queued belongs to the group, so it is plotted before the
+ * group is ended.
+ *
+ * \param ctx The current redraw context.
+ * \return NSERROR_OK on success else error code.
+ */
+static nserror
+knockout_plot_group_opacity_end(const struct redraw_context *ctx)
+{
+	nserror res;
+	nserror ffres;
+
+	ffres = knockout_plot_flush(ctx);
+	res = real_plot.group_opacity_end(ctx);
+
+	/* return the first error */
+	if ((res != NSERROR_OK) && (ffres == NSERROR_OK)) {
+		ffres = res;
+	}
+	return ffres;
+}
+
 /* exported functions documented in desktop/knockout.h */
 bool knockout_plot_start(const struct redraw_context *ctx,
 			 struct redraw_context *knk_ctx)
@@ -1020,6 +1082,8 @@ const struct plotter_table knockout_plotters = {
 	.bitmap = knockout_plot_bitmap,
 	.group_start = knockout_plot_group_start,
 	.group_end = knockout_plot_group_end,
+	.group_opacity_start = knockout_plot_group_opacity_start,
+	.group_opacity_end = knockout_plot_group_opacity_end,
 	.flush = knockout_plot_flush,
 	.path = knockout_plot_path,
 	.option_knockout = true,

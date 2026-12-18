@@ -320,6 +320,39 @@ struct plotter_table {
 			const struct redraw_context *ctx);
 
 	/**
+	 * Start of a group of objects painted as a whole with an opacity.
+	 *
+	 * optional, may be NULL. Everything plotted until the matching
+	 * group_opacity_end() is one group: the plotter must paint the
+	 * group, as a whole, with \a opacity over what is already on the
+	 * target, so that no part of the group shows through another
+	 * (CSS opacity). \a area bounds, with the current clip, where the
+	 * group can alter the target.
+	 *
+	 * \param ctx The current redraw context.
+	 * \param area The rectangle of the target the group may alter.
+	 * \param opacity of the group, 0 (nothing shows) to 255 (opaque).
+	 * \return NSERROR_OK if the group was started, else an error: no
+	 *         group was started, group_opacity_end() must not be
+	 *         called and the group is plotted opaque.
+	 */
+	nserror (*group_opacity_start)(
+			const struct redraw_context *ctx,
+			const struct rect *area,
+			unsigned int opacity);
+
+	/**
+	 * End of the most recently started opacity group.
+	 *
+	 * optional, may be NULL
+	 *
+	 * \param ctx The current redraw context.
+	 * \return NSERROR_OK on success else error code.
+	 */
+	nserror (*group_opacity_end)(
+			const struct redraw_context *ctx);
+
+	/**
 	 * Only used internally by the knockout code. Must be NULL in
 	 * any front end display plotters or export plotters.
 	 *

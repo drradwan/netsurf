@@ -41,6 +41,10 @@
 
 #include "html/redraw_modules/redraw-box.h"
 
+/* the box whose opacity group is being plotted: the box is plotted a
+ * second time, into its group, and that pass must not open one again */
+static struct box *opacity_group_box = NULL;
+
 /**
  * Draw the various children of a box.
  *
@@ -371,6 +375,63 @@ bool html_redraw_box(const html_content *html, struct box *box,
 			}
 		}
 		else box->flags |= PRINTED; /*it won't be printed anymore*/
+	}
+
+	/* CSS opacity: the box and everything in it is painted as a whole
+	 * with the computed opacity. Opacity 0 paints nothing, not even
+	 * borders. A plotter that cannot paint such a group (printing,
+	 * export) paints the box opaque. Only elements have an opacity of
+	 * their own: text, marker and anonymous boxes borrow a style. */
+	if (box->style != NULL && box->node != NULL &&
+	    box != opacity_group_box) {
+		css_fixed opacity;
+		struct rect area;
+		struct box *enclosing_group;
+		bool plotted;
+
+		css_computed_opacity(box->style, &opacity);
+		if (opacity <= 0) {
+			return true;
+		}
+		if (opacity < INTTOFIX(1) &&
+		    ctx->plot->group_opacity_start != NULL &&
+		    ctx->plot->group_opacity_end != NULL) {
+			/* The group covers what the box and its descendants
+			 * can paint, within the clip. Only the types whose
+			 * contents are clipped to their own rectangle below
+			 * are bounded by it; the others (inlines, tables,
+			 * floats) are bounded by the clip alone. */
+			if (box->type == BOX_BLOCK ||
+			    box->type == BOX_INLINE_BLOCK ||
+			    box->type == BOX_TABLE_CELL || box->object) {
+				area = r;
+				if (area.x0 < clip->x0) area.x0 = clip->x0;
+				if (area.y0 < clip->y0) area.y0 = clip->y0;
+				if (clip->x1 < area.x1) area.x1 = clip->x1;
+				if (clip->y1 < area.y1) area.y1 = clip->y1;
+			} else {
+				area = *clip;
+			}
+
+			if (ctx->plot->group_opacity_start(ctx, &area,
+					FIXTOINT(opacity * 255 +
+						INTTOFIX(1) / 2)) ==
+					NSERROR_OK) {
+				enclosing_group = opacity_group_box;
+				opacity_group_box = box;
+				plotted = html_redraw_box(html, box, x_parent,
+						y_parent, clip, scale,
+						current_background_color, ctx);
+				opacity_group_box = enclosing_group;
+
+				if (ctx->plot->group_opacity_end(ctx) !=
+						NSERROR_OK) {
+					plotted = false;
+				}
+				return plotted;
+			}
+			/* not started: the box is painted opaque below */
+		}
 	}
 
 	/* if visibility is hidden render children only */

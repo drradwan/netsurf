@@ -20,6 +20,7 @@
 
 #include <stdio.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -44,6 +45,87 @@
 /* netsurf framebuffer library handle */
 static nsfb_t *nsfb;
 
+/* The opacity group blend below reads XRGB8888 pixels as little endian
+ * 0x00RRGGBB, the layout libnsfb writes on a little endian target;
+ * elsewhere no group is started and groups are plotted opaque. */
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__)
+#define FB_GROUP_UNBLENDED
+#endif
+
+
+/**
+ * A group of objects painted as a whole with an opacity (CSS opacity).
+ *
+ * The plotters draw the group onto a copy of the backdrop held in a
+ * RAM surface of the target's format, and the group is blended onto
+ * the target once, at group end. With the backdrop copied in, every
+ * plot composites against what it would have composited against on the
+ * target (libnsfb blends against the destination pixel and has no
+ * group opacity of its own), so the group's contents overlap each other
+ * as if opaque, and the result is then faded as a whole. Pixels are
+ * straight (not premultiplied) 0x00RRGGBB; the layer is XRGB8888.
+ */
+struct fb_group {
+	nsfb_t *target;		/* surface the group is blended onto */
+	nsfb_t *layer;		/* RAM surface the group is drawn on */
+	int x0;			/* layer origin, in its target's coordinates */
+	int y0;
+	int width;		/* layer size in pixels */
+	int height;
+	unsigned int opacity;	/* 0 (nothing shows) to 255 (opaque) */
+	int tx0;		/* layer origin in the framebuffer's coordinates:
+				 * the target's own tx0, ty0 plus x0, y0 */
+	int ty0;
+};
+
+/* Safety limit; nesting depth of opacity groups, a layer is allocated
+ * per level for as long as it is drawn; source: unmeasured, the memory
+ * budget in the prototype PLAN (under 50 MB) against a viewport-sized
+ * layer (8.3 MB at 1920x1080); larger: a hostile page holds that much
+ * more memory per extra level while it redraws; smaller: groups nested
+ * deeper are painted opaque inside their parent group.
+ * fb_groups_refused counts the groups it bound. */
+#define FB_GROUPS_MAX 4
+
+static struct fb_group fb_groups[FB_GROUPS_MAX];
+static int fb_group_depth = 0;
+static unsigned int fb_groups_refused = 0;
+
+
+/**
+ * Move a rectangle from target coordinates to the current group's layer.
+ *
+ * \param box rectangle to move
+ */
+static inline void group_move_bbox(nsfb_bbox_t *box)
+{
+	if (fb_group_depth > 0) {
+		const struct fb_group *group = &fb_groups[fb_group_depth - 1];
+
+		box->x0 -= group->tx0;
+		box->y0 -= group->ty0;
+		box->x1 -= group->tx0;
+		box->y1 -= group->ty0;
+	}
+}
+
+
+/**
+ * Move a point from target coordinates to the current group's layer.
+ *
+ * \param x horizontal coordinate to move
+ * \param y vertical coordinate to move
+ */
+static inline void group_move_point(int *x, int *y)
+{
+	if (fb_group_depth > 0) {
+		const struct fb_group *group = &fb_groups[fb_group_depth - 1];
+
+		*x -= group->tx0;
+		*y -= group->ty0;
+	}
+}
+
 
 /**
  * \brief Sets a clip rectangle for subsequent plot operations.
@@ -61,6 +143,7 @@ framebuffer_plot_clip(const struct redraw_context *ctx, const struct rect *clip)
 	nsfb_clip.y0 = clip->y0;
 	nsfb_clip.x1 = clip->x1;
 	nsfb_clip.y1 = clip->y1;
+	group_move_bbox(&nsfb_clip);
 
 	if (!nsfb_plot_set_clip(nsfb, &nsfb_clip)) {
 		return NSERROR_INVALID;
@@ -90,6 +173,8 @@ framebuffer_plot_arc(const struct redraw_context *ctx,
 	       const plot_style_t *style,
 	       int x, int y, int radius, int angle1, int angle2)
 {
+	group_move_point(&x, &y);
+
 	if (!nsfb_plot_arc(nsfb, x, y, radius, angle1, angle2, style->fill_colour)) {
 		return NSERROR_INVALID;
 	}
@@ -119,6 +204,7 @@ framebuffer_plot_disc(const struct redraw_context *ctx,
 	ellipse.y0 = y - radius;
 	ellipse.x1 = x + radius;
 	ellipse.y1 = y + radius;
+	group_move_bbox(&ellipse);
 
 	if (style->fill_type != PLOT_OP_TYPE_NONE) {
 		nsfb_plot_ellipse_fill(nsfb, &ellipse, style->fill_colour);
@@ -154,6 +240,7 @@ framebuffer_plot_line(const struct redraw_context *ctx,
 	rect.y0 = line->y0;
 	rect.x1 = line->x1;
 	rect.y1 = line->y1;
+	group_move_bbox(&rect);
 
 	if (style->stroke_type != PLOT_OP_TYPE_NONE) {
 
@@ -202,6 +289,7 @@ framebuffer_plot_rectangle(const struct redraw_context *ctx,
 	rect.y0 = nsrect->y0;
 	rect.x1 = nsrect->x1;
 	rect.y1 = nsrect->y1;
+	group_move_bbox(&rect);
 
 	if (style->fill_type != PLOT_OP_TYPE_NONE) {
 		nsfb_plot_rectangle_fill(nsfb, &rect, style->fill_colour);
@@ -244,7 +332,29 @@ framebuffer_plot_polygon(const struct redraw_context *ctx,
 		   const int *p,
 		   unsigned int n)
 {
-	if (!nsfb_plot_polygon(nsfb, p, n, style->fill_colour)) {
+	const int *points = p;
+	int *moved = NULL;
+	bool plotted;
+
+	if (fb_group_depth > 0) {
+		const struct fb_group *group = &fb_groups[fb_group_depth - 1];
+		unsigned int i;
+
+		moved = malloc(n * 2 * sizeof(int));
+		if (moved == NULL) {
+			return NSERROR_NOMEM;
+		}
+		for (i = 0; i < n; i++) {
+			moved[i * 2] = p[i * 2] - group->tx0;
+			moved[i * 2 + 1] = p[i * 2 + 1] - group->ty0;
+		}
+		points = moved;
+	}
+
+	plotted = nsfb_plot_polygon(nsfb, points, n, style->fill_colour);
+	free(moved);
+
+	if (!plotted) {
 		return NSERROR_INVALID;
 	}
 	return NSERROR_OK;
@@ -319,6 +429,8 @@ framebuffer_plot_bitmap(const struct redraw_context *ctx,
 	enum nsfb_format_e bmformat;
 	unsigned char *bmptr;
 	nsfb_t *bm = (nsfb_t *)bitmap;
+
+	group_move_point(&x, &y);
 
 	/* x and y define coordinate of top left of of the initial explicitly
 	 * placed tile. The width and height are the image scaling and the
@@ -439,6 +551,8 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 	FT_BitmapGlyph bglyph;
 	nsfb_bbox_t loc;
 
+	group_move_point(&x, &y);
+
 	while (nxtchr < length) {
 		ucs4 = utf8_to_ucs4(text + nxtchr, length - nxtchr);
 		nxtchr = utf8_next(text, length, nxtchr);
@@ -508,6 +622,8 @@ framebuffer_plot_text(const struct redraw_context *ctx,
     int w = FB_FONT_WIDTH * size;
     int h = FB_FONT_HEIGHT * size;
 
+    group_move_point(&x, &y);
+
     y -= ((h * 3) / 4);
     /* the coord is the bottom-left of the pixels offset by 1 to make
      * it work since fb coords are the top-left of pixels */
@@ -537,6 +653,209 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 #endif
 
 
+#ifndef FB_GROUP_UNBLENDED
+/**
+ * Blend a group's layer onto its target with the group's opacity.
+ *
+ * Each layer pixel is the group's colour over the backdrop copy; it
+ * takes the place of the target pixel (the backdrop) to the extent of
+ * the opacity. Pixels are XRGB8888, little endian 0x00RRGGBB.
+ *
+ * \param group the group to blend
+ */
+static void
+fb_group_blend(struct fb_group *group)
+{
+	uint32_t layer_weight = group->opacity;		/* 0 to 255 */
+	uint32_t target_weight = 256 - group->opacity;	/* 256 to 1 */
+	uint8_t *layer_ptr;
+	uint8_t *target_ptr;
+	int layer_linelen;
+	int target_linelen;
+	int x;
+	int y;
+
+	nsfb_get_buffer(group->layer, &layer_ptr, &layer_linelen);
+	nsfb_get_buffer(group->target, &target_ptr, &target_linelen);
+
+	for (y = 0; y < group->height; y++) {
+		const uint32_t *layer =
+			(const uint32_t *)(layer_ptr + y * layer_linelen);
+		uint32_t *target = (uint32_t *)(target_ptr +
+				(group->y0 + y) * target_linelen +
+				group->x0 * (int)sizeof(uint32_t));
+
+		for (x = 0; x < group->width; x++) {
+			uint32_t l = layer[x];
+			uint32_t t = target[x];
+
+			target[x] =
+				((((l & 0xff00ff) * layer_weight +
+				   (t & 0xff00ff) * target_weight) >> 8) &
+				 0xff00ff) |
+				((((l & 0x00ff00) * layer_weight +
+				   (t & 0x00ff00) * target_weight) >> 8) &
+				 0x00ff00);
+		}
+	}
+}
+#endif
+
+
+/**
+ * Start a group of objects painted as a whole with an opacity.
+ *
+ * The plotters are switched to a RAM layer holding a copy of the
+ * group's backdrop; see struct fb_group.
+ *
+ * \param ctx The current redraw context.
+ * \param area The rectangle of the target the group may alter.
+ * \param opacity of the group, 0 (nothing shows) to 255 (opaque).
+ * \return NSERROR_OK if the group was started, else an error: no
+ *         group was started and the group is plotted opaque.
+ */
+static nserror
+framebuffer_plot_group_opacity_start(const struct redraw_context *ctx,
+		const struct rect *area,
+		unsigned int opacity)
+{
+#ifdef FB_GROUP_UNBLENDED
+	return NSERROR_NOT_IMPLEMENTED;
+#else
+	enum nsfb_format_e format;
+	nsfb_bbox_t clip;
+	nsfb_bbox_t layer_clip;
+	struct rect moved;
+	struct fb_group *group;
+	nsfb_t *layer;
+	uint8_t *target_ptr;
+	uint8_t *layer_ptr;
+	int target_linelen;
+	int layer_linelen;
+	int x0;
+	int y0;
+	int x1;
+	int y1;
+	int y;
+
+	if (fb_group_depth >= FB_GROUPS_MAX) {
+		if (fb_groups_refused++ == 0) {
+			NSLOG(netsurf, WARNING,
+			      "opacity groups nested deeper than %d are painted opaque",
+			      FB_GROUPS_MAX);
+		}
+		return NSERROR_NOMEM;
+	}
+
+	/* Only a 32bpp XRGB8888 target can be blended onto, and the layer
+	 * needs only the part of the area within the current clip.  The
+	 * current surface is the enclosing group's layer when the group is
+	 * nested: its clip is in that layer's coordinates, so the area
+	 * (which arrives in target coordinates) is moved the same way the
+	 * plotters move what they draw. */
+	nsfb_get_geometry(nsfb, NULL, NULL, &format);
+	if (format != NSFB_FMT_XRGB8888) {
+		return NSERROR_NOT_IMPLEMENTED;
+	}
+	if (fb_group_depth > 0) {
+		const struct fb_group *enclosing =
+			&fb_groups[fb_group_depth - 1];
+
+		moved.x0 = area->x0 - enclosing->tx0;
+		moved.y0 = area->y0 - enclosing->ty0;
+		moved.x1 = area->x1 - enclosing->tx0;
+		moved.y1 = area->y1 - enclosing->ty0;
+		area = &moved;
+	}
+	nsfb_plot_get_clip(nsfb, &clip);
+	x0 = area->x0 > clip.x0 ? area->x0 : clip.x0;
+	y0 = area->y0 > clip.y0 ? area->y0 : clip.y0;
+	x1 = area->x1 < clip.x1 ? area->x1 : clip.x1;
+	y1 = area->y1 < clip.y1 ? area->y1 : clip.y1;
+	if (x0 >= x1 || y0 >= y1) {
+		return NSERROR_INVALID;
+	}
+
+	layer = nsfb_new(NSFB_SURFACE_RAM);
+	if (layer == NULL) {
+		return NSERROR_NOMEM;
+	}
+	if ((nsfb_set_geometry(layer, x1 - x0, y1 - y0, NSFB_FMT_XRGB8888) == -1) ||
+	    (nsfb_init(layer) == -1)) {
+		nsfb_free(layer);
+		return NSERROR_NOMEM;
+	}
+
+	group = &fb_groups[fb_group_depth];
+	group->target = nsfb;
+	group->layer = layer;
+	group->x0 = x0;
+	group->y0 = y0;
+	group->width = x1 - x0;
+	group->height = y1 - y0;
+	group->opacity = opacity;
+	if (fb_group_depth > 0) {
+		group->tx0 = fb_groups[fb_group_depth - 1].tx0 + x0;
+		group->ty0 = fb_groups[fb_group_depth - 1].ty0 + y0;
+	} else {
+		group->tx0 = x0;
+		group->ty0 = y0;
+	}
+
+	/* the group is drawn over a copy of its backdrop */
+	nsfb_get_buffer(nsfb, &target_ptr, &target_linelen);
+	nsfb_get_buffer(layer, &layer_ptr, &layer_linelen);
+	for (y = 0; y < group->height; y++) {
+		memcpy(layer_ptr + y * layer_linelen,
+				target_ptr + (y0 + y) * target_linelen +
+					x0 * (int)sizeof(uint32_t),
+				(size_t)group->width * sizeof(uint32_t));
+	}
+
+	nsfb = layer;
+	fb_group_depth++;
+
+	layer_clip.x0 = 0;
+	layer_clip.y0 = 0;
+	layer_clip.x1 = group->width;
+	layer_clip.y1 = group->height;
+	nsfb_plot_set_clip(nsfb, &layer_clip);
+
+	return NSERROR_OK;
+#endif
+}
+
+
+/**
+ * End the most recently started opacity group: blend it onto its
+ * target.
+ *
+ * \param ctx The current redraw context.
+ * \return NSERROR_OK on success else error code.
+ */
+static nserror
+framebuffer_plot_group_opacity_end(const struct redraw_context *ctx)
+{
+#ifdef FB_GROUP_UNBLENDED
+	return NSERROR_OK;
+#else
+	struct fb_group *group;
+
+	if (fb_group_depth == 0) {
+		return NSERROR_INVALID;
+	}
+
+	fb_group_depth--;
+	group = &fb_groups[fb_group_depth];
+	nsfb = group->target;
+	fb_group_blend(group);
+	nsfb_free(group->layer);
+
+	return NSERROR_OK;
+#endif
+}
+
+
 /** framebuffer plot operation table */
 const struct plotter_table fb_plotters = {
 	.clip = framebuffer_plot_clip,
@@ -548,6 +867,8 @@ const struct plotter_table fb_plotters = {
 	.path = framebuffer_plot_path,
 	.bitmap = framebuffer_plot_bitmap,
 	.text = framebuffer_plot_text,
+	.group_opacity_start = framebuffer_plot_group_opacity_start,
+	.group_opacity_end = framebuffer_plot_group_opacity_end,
 	.option_knockout = true,
 };
 
