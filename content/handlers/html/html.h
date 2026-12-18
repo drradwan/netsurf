@@ -76,6 +76,7 @@ struct html_script {
 		struct hlcache_handle *handle;
 		struct dom_string *string;
 	} data;	/**< Script data */
+	struct dom_node *node; /**< The element, for its load or error event */
 	struct dom_string *mimetype;
 	struct dom_string *encoding;
 	bool already_started;
@@ -99,6 +100,11 @@ struct content_html_object {
 	/** Bitmap of acceptable content types */
 	content_type permitted_types;
 	bool background;  /**< This object is a background image. */
+	bool active; /**< Counted in the parent's active fetches. */
+	bool loading; /**< Has yet to arrive. */
+	struct nsurl *url; /**< What was asked for. */
+	bool retired; /**< Its box tree was replaced; see
+			   html_object_retire_objects(). */
 };
 
 

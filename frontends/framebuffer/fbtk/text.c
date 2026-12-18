@@ -57,6 +57,11 @@ static inline void
 fb_text_font_style(fbtk_widget_t *widget, int *font_height, int *padding,
 		plot_font_style_t *font_style)
 {
+	/* every field is defined: the callers pass a stack variable, and the
+	 * layout and text plotters read the fields this does not set
+	 * (families, text-shadow) */
+	memset(font_style, 0, sizeof(*font_style));
+
 	if (widget->u.text.outline)
 		*padding = 1;
 	else

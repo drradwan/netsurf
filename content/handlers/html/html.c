@@ -23,6 +23,7 @@
  */
 
 #include <assert.h>
+#include <limits.h>
 #include <stdint.h>
 #include <string.h>
 #include <strings.h>
@@ -60,6 +61,8 @@
 
 #include "html/html.h"
 #include "html/private.h"
+#include "html/activation.h"
+#include "html/image_events.h"
 #include "html/dom_event.h"
 #include "html/css.h"
 #include "html/object.h"
@@ -103,7 +106,7 @@ static bool fire_dom_event(dom_event *event, dom_node *target)
 
 	exc = dom_event_target_dispatch_event(target, event, &result);
 	if (exc != DOM_NO_ERR) {
-		return false;
+		return true;
 	}
 
 	return result;
@@ -118,11 +121,11 @@ bool fire_generic_dom_event(dom_string *type, dom_node *target,
 	bool result;
 
 	exc = dom_event_create(&evt);
-	if (exc != DOM_NO_ERR) return false;
+	if (exc != DOM_NO_ERR) return true;
 	exc = dom_event_init(evt, type, bubbles, cancelable);
 	if (exc != DOM_NO_ERR) {
 		dom_event_unref(evt);
-		return false;
+		return true;
 	}
 	NSLOG(netsurf, INFO, "Dispatching '%*s' against %p",
 	      (int)dom_string_length(type), dom_string_data(type), target);
@@ -136,6 +139,7 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 		bool bubbles, bool cancelable, uint32_t key)
 {
 	bool is_special = key <= 0x001F || (0x007F <= key && key <= 0x009F);
+	const char *name = "Unidentified";
 	dom_string *dom_key = NULL;
 	dom_keyboard_event *evt;
 	dom_exception exc;
@@ -170,10 +174,27 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 		case NS_KEY_TEXT_END:
 			dom_key = dom_string_ref(corestring_dom_End);
 			break;
+		case NS_KEY_NL:
+		case NS_KEY_CR:
+			name = "Enter";
+			break;
+		case NS_KEY_DELETE_LEFT:
+			name = "Backspace";
+			break;
+		case NS_KEY_DELETE_RIGHT:
+			name = "Delete";
+			break;
+		case NS_KEY_TAB:
+		case NS_KEY_SHIFT_TAB:
+			name = "Tab";
+			break;
 		default:
-			dom_key = NULL;
 			break;
 		}
+		if (dom_key == NULL && dom_string_create_interned(
+				(const uint8_t *) name, strlen(name),
+				&dom_key) != DOM_NO_ERR)
+			return true;
 	} else {
 		char utf8[6];
 		size_t length = utf8_from_ucs4(key, utf8);
@@ -182,14 +203,14 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 		exc = dom_string_create((const uint8_t *)utf8, strlen(utf8),
 				&dom_key);
 		if (exc != DOM_NO_ERR) {
-			return exc;
+			return true;
 		}
 	}
 
 	exc = dom_keyboard_event_create(&evt);
 	if (exc != DOM_NO_ERR) {
 		dom_string_unref(dom_key);
-		return false;
+		return true;
 	}
 
 	exc = dom_keyboard_event_init(evt, type, bubbles, cancelable, NULL,
@@ -198,7 +219,7 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 	dom_string_unref(dom_key);
 	if (exc != DOM_NO_ERR) {
 		dom_event_unref(evt);
-		return false;
+		return true;
 	}
 
 	NSLOG(netsurf, INFO, "Dispatching '%*s' against %p",
@@ -279,6 +300,10 @@ static void html_box_convert_done(html_content *c, bool success)
 
 	html_proceed_to_done(c);
 
+	/* Timers may have changed the document during the conversion */
+	if (c->dom_changed)
+		html_dom_changed(c);
+
 	dom_node_unref(html);
 }
 
@@ -305,6 +330,32 @@ html_proceed_to_done(html_content *html)
 }
 
 
+/** Rebuild the boxes of a changed document (scheduled callback) */
+static void html_rebuild(void *pw)
+{
+	html_content *htmlc = pw;
+
+	if (htmlc->dom_changed)
+		html_js_reflow(htmlc);
+}
+
+/* exported function documented in html/private.h */
+void html_dom_changed(html_content *htmlc)
+{
+	/* The first boxes are yet to be made, or are being made */
+	if (htmlc->select_ctx == NULL || htmlc->reflowing)
+		return;
+
+	if (htmlc->dom_changed && (htmlc->base.status == CONTENT_STATUS_READY ||
+			htmlc->base.status == CONTENT_STATUS_DONE) == false)
+		return;
+
+	htmlc->dom_changed = true;
+	if (htmlc->base.status == CONTENT_STATUS_READY ||
+			htmlc->base.status == CONTENT_STATUS_DONE)
+		guit->misc->schedule(0, html_rebuild, htmlc);
+}
+
 /* exported function documented in html/private.h */
 nserror
 html_js_reflow(html_content *htmlc)
@@ -313,8 +364,32 @@ html_js_reflow(html_content *htmlc)
 	dom_exception exc;
 	nserror error;
 
-	if (htmlc->base.status != CONTENT_STATUS_DONE)
+	struct form_control *focused = NULL;
+	int caret_start = 0, caret_end = 0;
+
+	if (htmlc->base.status != CONTENT_STATUS_READY &&
+			htmlc->base.status != CONTENT_STATUS_DONE)
 		return NSERROR_OK;
+
+	htmlc->dom_changed = false;
+	guit->misc->schedule(-1, html_rebuild, htmlc);
+
+	/* These refer to boxes that are about to go */
+	if (htmlc->focus_type == HTML_FOCUS_TEXTAREA) {
+		focused = htmlc->focus_owner.textarea->gadget;
+		if (focused->data.text.ta == NULL || textarea_get_range(
+				focused->data.text.ta, &caret_start,
+				&caret_end) == false)
+			caret_start = caret_end = INT_MAX;
+	}
+	if (htmlc->selection_type != HTML_SELECTION_NONE) {
+		htmlc->selection_type = HTML_SELECTION_NONE;
+		htmlc->selection_owner.none = true;
+	}
+	if (htmlc->drag_type != HTML_DRAG_NONE) {
+		htmlc->drag_type = HTML_DRAG_NONE;
+		htmlc->drag_owner.no_owner = true;
+	}
 
 	/* Cancel any pending async box conversion */
 	if (htmlc->box_conversion_context != NULL) {
@@ -334,6 +409,8 @@ html_js_reflow(html_content *htmlc)
 		return error;
 	}
 
+	html_object_retire_objects(htmlc);
+
 	/* Discard old box tree (intentional leak: box nodes reference
 	 * the old CSS selection context which was just destroyed) */
 	htmlc->layout = NULL;
@@ -347,8 +424,12 @@ html_js_reflow(html_content *htmlc)
 		return NSERROR_DOM;
 	}
 
-	/* Synchronous DOM to box tree rebuild */
+	/* Synchronous DOM to box tree rebuild. Making the boxes reads controls
+	 * back into the document, which is no change to it. */
+	htmlc->reflowing = true;
 	error = dom_to_box_sync(html, htmlc);
+	htmlc->reflowing = false;
+	htmlc->dom_changed = false;
 	dom_node_unref(html);
 	if (error != NSERROR_OK) {
 		NSLOG(netsurf, WARNING, "JS reflow: box rebuild failed: %d",
@@ -356,11 +437,29 @@ html_js_reflow(html_content *htmlc)
 		return error;
 	}
 
-	/* Layout the new box tree */
-	if (htmlc->layout != NULL) {
-		layout_document(htmlc, htmlc->base.available_width,
+	html_object_show_kept(htmlc);
+
+	/* Layout the new box tree, and tell the window */
+	if (htmlc->layout != NULL && htmlc->had_initial_layout) {
+		content__reformat(&htmlc->base, false,
+				htmlc->base.available_width,
 				htmlc->base.available_height);
 	}
+
+	htmlc->focus_moving = true;
+	if (focused != NULL) {
+		if (focused->box != NULL && focused->data.text.ta != NULL) {
+			htmlc->focus_owner.textarea = focused->box;
+			textarea_set_range(focused->data.text.ta,
+					caret_start, caret_end);
+		} else {
+			htmlc->focus_type = HTML_FOCUS_SELF;
+			htmlc->focus_owner.self = true;
+		}
+	}
+
+	htmlc->focus_moving = false;
+	html_focus_show(htmlc);
 
 	/* Dynamic iframe loading deferred — cannot distinguish new iframes
 	 * from existing ones after reflow (all boxes are new, all have
@@ -369,12 +468,9 @@ html_js_reflow(html_content *htmlc)
 	 * Needs DOM node user data tracking to identify which iframes
 	 * already have browser_windows. */
 
-	/* Trigger redraw via CONTENT_MSG_REFORMAT */
-	{
-		union content_msg_data data;
-		data.background = false;
-		content_broadcast(&htmlc->base, CONTENT_MSG_REFORMAT, &data);
-	}
+	/* The objects that were awaited may be gone */
+	html_proceed_to_done(htmlc);
+
 	return NSERROR_OK;
 }
 
@@ -384,8 +480,8 @@ static void html_get_dimensions(html_content *htmlc)
 	css_fixed device_dpi = nscss_screen_dpi;
 	unsigned f_size;
 	unsigned f_min;
-	unsigned w;
-	unsigned h;
+	unsigned w = 0;
+	unsigned h = 0;
 	union content_msg_data msg_data = {
 		.getdims = {
 			.viewport_width = &w,
@@ -411,6 +507,20 @@ static void html_get_dimensions(html_content *htmlc)
 
 	htmlc->unit_len_ctx.font_size_default = f_size;
 	htmlc->unit_len_ctx.font_size_minimum = f_min;
+}
+
+/* exported function documented in html/private.h */
+bool html_media_matches(html_content *htmlc, const char *query, size_t len)
+{
+	bool match = false;
+
+	/* Asked by a script before the first layout */
+	if (htmlc->media.width == 0)
+		html_get_dimensions(htmlc);
+
+	css_media_query_matches(query, len, &htmlc->unit_len_ctx,
+			&htmlc->media, &match);
+	return match;
 }
 
 /* exported function documented in html/html_internal.h */
@@ -458,6 +568,8 @@ void html_finish_conversion(html_content *htmlc)
 	 * the currentTarget set to the Window object)
 	 */
 	if (htmlc->jsthread != NULL) {
+		fire_generic_dom_event(corestring_dom_readystatechange,
+				(dom_node *) htmlc->document, false, false);
 		js_fire_event(htmlc->jsthread, "load", htmlc->document, NULL);
 	}
 
@@ -908,6 +1020,8 @@ bool html_can_begin_conversion(html_content *htmlc)
 bool
 html_begin_conversion(html_content *htmlc)
 {
+	bool first;
+	dom_string *loaded;
 	dom_node *html;
 	nserror ns_error;
 	struct form *f;
@@ -964,8 +1078,16 @@ html_begin_conversion(html_content *htmlc)
 		return false;
 	}
 
-	/* Conversion begins proper at this point */
+	/* Conversion begins proper at this point. It can come here again, for
+	 * what the scripts below had fetched. */
+	first = htmlc->conversion_begun == false;
 	htmlc->conversion_begun = true;
+
+	if (first && htmlc->jsthread != NULL) {
+		/* the document is now "interactive" */
+		fire_generic_dom_event(corestring_dom_readystatechange,
+				(dom_node *) htmlc->document, false, false);
+	}
 
 	/* complete script execution, including deferred scripts */
 	html_script_exec(htmlc, true);
@@ -973,6 +1095,14 @@ html_begin_conversion(html_content *htmlc)
 	/* fire a simple event that bubbles named DOMContentLoaded at
 	 * the Document.
 	 */
+	if (first && htmlc->jsthread != NULL &&
+			dom_string_create_interned(
+				(const uint8_t *) "DOMContentLoaded", 16,
+				&loaded) == DOM_NO_ERR) {
+		fire_generic_dom_event(loaded, (dom_node *) htmlc->document,
+				true, false);
+		dom_string_unref(loaded);
+	}
 
 	/* get encoding */
 	if (htmlc->encoding == NULL) {
@@ -1164,7 +1294,10 @@ static void html_reformat(struct content *c, int width, int height)
 	selection_reinit(htmlc->sel);
 
 	htmlc->reflowing = false;
-	htmlc->had_initial_layout = true;
+	if (htmlc->had_initial_layout == false) {
+		htmlc->had_initial_layout = true;
+		html_focus_show(htmlc);
+	}
 
 	/* calculate next reflow time at three times what it took to reflow */
 	nsu_getmonotonic_ms(&ms_after);
@@ -1329,6 +1462,18 @@ static void html_destroy(struct content *c)
 		html->title = NULL;
 	}
 
+	html_images_free(html);
+	if (html->focus_node != NULL) {
+		dom_node_unref(html->focus_node);
+		html->focus_node = NULL;
+	}
+
+	guit->misc->schedule(-1, html_rebuild, html);
+	if (html->pointer_node != NULL) {
+		dom_node_unref(html->pointer_node);
+		html->pointer_node = NULL;
+	}
+
 	/* Free encoding */
 	if (html->encoding != NULL) {
 		free(html->encoding);
@@ -1365,6 +1510,9 @@ static void html_destroy(struct content *c)
 
 	lwc_string_unref(html->media.prefers_color_scheme);
 	html->media.prefers_color_scheme = NULL;
+
+	/* Stop the web fonts still being fetched */
+	html_css_free_font_fetches(html);
 
 	/* Free stylesheets */
 	html_css_free_stylesheets(html);

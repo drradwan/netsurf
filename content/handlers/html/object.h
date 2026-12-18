@@ -46,6 +46,26 @@ struct nsurl;
 bool html_fetch_object(struct html_content *c, struct nsurl *url, struct box *box, content_type permitted_types, bool background);
 
 /**
+ * Detach all objects from a box tree that is about to be replaced
+ *
+ * Script can have the boxes rebuilt while objects are still arriving. The
+ * events of the objects must no longer reach the old boxes.
+ * html_fetch_object() gives a retired object to the first new box that asks
+ * for the same; those nobody asked for are released once control is back in
+ * the main loop.
+ *
+ * \param html The html content whose box tree is to be replaced.
+ */
+void html_object_retire_objects(struct html_content *html);
+
+/**
+ * Put the objects that had arrived before into the boxes they were given to
+ *
+ * \param html The html content whose box tree was replaced.
+ */
+void html_object_show_kept(struct html_content *html);
+
+/**
  * release memory of content objects associated with a HTML content
  *
  * The content objects contents should have been previously closed

@@ -32,6 +32,8 @@
 #ifndef _NETSURF_LAYOUT_H_
 #define _NETSURF_LAYOUT_H_
 
+#include <stdint.h>
+
 struct plot_font_style;
 
 struct gui_layout_table
@@ -86,6 +88,21 @@ struct gui_layout_table
 	 * Returning char_offset == length means no split possible
 	 */
 	nserror (*split)(const struct plot_font_style *fstyle, const char *string, size_t length, int x, size_t *char_offset, int *actual_x);
+
+	/**
+	 * Make a web font available to text layout (CSS @font-face).
+	 *
+	 * optional, may be NULL: web fonts are then ignored.
+	 *
+	 * The font is used for a plot font style whose font-family lists
+	 * \a name. The implementation takes its own copy of the font file.
+	 *
+	 * \param[in] name family name the style's font-family lists
+	 * \param[in] data font file
+	 * \param[in] length byte length of data
+	 * \return NSERROR_OK when the font can be used, else an error
+	 */
+	nserror (*add_font)(const char *name, const uint8_t *data, size_t length);
 };
 
 #endif

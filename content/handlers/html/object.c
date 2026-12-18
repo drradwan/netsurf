@@ -175,6 +175,36 @@ html_object_nobox_callback(hlcache_handle *object,
 }
 
 
+/** Lay the document out with the objects that arrived (scheduled callback) */
+static void html_object_layout(void *pw)
+{
+	html_content *c = pw;
+
+	if (c->base.status == CONTENT_STATUS_READY ||
+	    c->base.status == CONTENT_STATUS_DONE)
+		content__reformat(&c->base, false, c->base.available_width,
+				c->base.available_height);
+}
+
+/**
+ * Have the document laid out once for all the objects that arrive about now
+ *
+ * The content allows itself the next layout a multiple of the time after the
+ * last that the last one took (see html_reformat), so that layout cannot
+ * crowd out everything else however many objects there are.
+ */
+static void html_object_layout_soon(html_content *c)
+{
+	uint64_t now;
+	int wait = 0;
+
+	nsu_getmonotonic_ms(&now);
+	if (c->base.reformat_time > now)
+		wait = c->base.reformat_time - now;
+	guit->misc->schedule(wait, html_object_layout, c);
+}
+
+
 /**
  * Callback for hlcache_handle_retrieve() for objects with a box.
  */
@@ -189,6 +219,25 @@ html_object_callback(hlcache_handle *object,
 	struct box *box;
 
 	box = o->box;
+
+	if (o->retired) {
+		/* Waits to be released: only answer what must be answered */
+		if (event->type == CONTENT_MSG_GETTHREAD) {
+			*(event->data.jsthread) = NULL;
+		} else if (event->type == CONTENT_MSG_GETDIMS) {
+			*(event->data.getdims.viewport_width) =
+					content__get_width(&c->base);
+			*(event->data.getdims.viewport_height) =
+					content__get_height(&c->base);
+		} else if (event->type == CONTENT_MSG_DONE) {
+			o->loading = false;
+		} else if (event->type == CONTENT_MSG_ERROR) {
+			hlcache_handle_release(object);
+			o->content = NULL;
+			o->loading = false;
+		}
+		return NSERROR_OK;
+	}
 
 	switch (event->type) {
 	case CONTENT_MSG_LOADING:
@@ -218,6 +267,8 @@ html_object_callback(hlcache_handle *object,
 		break;
 
 	case CONTENT_MSG_DONE:
+		o->active = false;
+		o->loading = false;
 		c->base.active--;
 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
 
@@ -249,9 +300,7 @@ html_object_callback(hlcache_handle *object,
 			 * without explicit width/height) need a reformat
 			 * so the layout picks up intrinsic dimensions from
 			 * the now-loaded content. */
-			content__reformat(&c->base, false,
-					c->base.available_width,
-					c->base.available_height);
+			html_object_layout_soon(c);
 		}
 		break;
 
@@ -260,6 +309,8 @@ html_object_callback(hlcache_handle *object,
 
 		o->content = NULL;
 
+		o->active = false;
+		o->loading = false;
 		c->base.active--;
 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
 
@@ -680,6 +731,7 @@ nserror html_object_abort_objects(html_content *htmlc)
 			hlcache_handle_release(object->content);
 			object->content = NULL;
 			if (object->box != NULL) {
+				object->active = false;
 				htmlc->base.active--;
 				NSLOG(netsurf, INFO, "%d fetches active",
 				      htmlc->base.active);
@@ -717,9 +769,120 @@ nserror html_object_close_objects(html_content *html)
 }
 
 
+/** Release the retired objects of a html content (scheduled callback) */
+static void html_object_free_retired(void *pw)
+{
+	html_content *html = pw;
+	struct content_html_object **link = &html->object_list;
+
+	while (*link != NULL) {
+		struct content_html_object *victim = *link;
+
+		if (victim->retired == false) {
+			link = &victim->next;
+			continue;
+		}
+
+		*link = victim->next;
+		html->num_objects--;
+
+		if (victim->content != NULL) {
+			if (content_get_type(victim->content) != CONTENT_NONE) {
+				content_close(victim->content);
+			}
+			hlcache_handle_release(victim->content);
+		}
+		nsurl_unref(victim->url);
+		free(victim);
+	}
+}
+
+
+/* exported interface documented in html/object.h */
+void html_object_retire_objects(html_content *html)
+{
+	struct content_html_object *object;
+
+	for (object = html->object_list;
+	     object != NULL;
+	     object = object->next) {
+		if (object->box == NULL)
+			continue; /* fetched for no box, or retired before */
+
+		if (object->active) {
+			object->active = false;
+			html->base.active--;
+		}
+		guit->misc->schedule(-1, html_object_refresh, object);
+		object->box = NULL;
+		object->retired = true;
+	}
+
+	guit->misc->schedule(0, html_object_free_retired, html);
+}
+
+
+/* exported interface documented in html/object.h */
+void html_object_show_kept(html_content *html)
+{
+	struct content_html_object *object;
+
+	for (object = html->object_list;
+	     object != NULL;
+	     object = object->next) {
+		if (object->box != NULL && object->content != NULL &&
+				object->loading == false)
+			html_object_done(object->box, object->content,
+					object->background);
+	}
+}
+
+
+/**
+ * Give a new box the object of a replaced one that asked for the same
+ *
+ * Objects that are documents stay behind: they are opened in their box.
+ */
+static bool html_object_keep(html_content *c, nsurl *url, struct box *box,
+		content_type permitted_types, bool background)
+{
+	struct content_html_object **link, *object;
+
+	for (link = &c->object_list; *link != NULL; link = &(*link)->next) {
+		object = *link;
+		if (object->retired && object->content != NULL &&
+				object->permitted_types == permitted_types &&
+				nsurl_compare(object->url, url,
+						NSURL_WITH_FRAGMENT) &&
+				content_get_type(object->content) !=
+						CONTENT_HTML)
+			break;
+	}
+	if (*link == NULL)
+		return false;
+
+	object = *link;
+	*link = object->next;
+	object->next = c->object_list;
+	c->object_list = object;
+
+	object->retired = false;
+	object->box = box;
+	object->background = background;
+	if (object->loading) {
+		object->active = true;
+		c->base.active++;
+	}
+	return true;
+}
+
+
 /* exported interface documented in html/object.h */
 nserror html_object_free_objects(html_content *html)
 {
+	guit->misc->schedule(-1, html_object_free_retired, html);
+	guit->misc->schedule(-1, html_object_layout, html);
+
 	while (html->object_list != NULL) {
 		struct content_html_object *victim = html->object_list;
 
@@ -733,6 +896,7 @@ nserror html_object_free_objects(html_content *html)
 		}
 
 		html->object_list = victim->next;
+		nsurl_unref(victim->url);
 		free(victim);
 	}
 	return NSERROR_OK;
@@ -756,6 +920,10 @@ html_fetch_object(html_content *c,
 	if (c->aborted)
 		return true;
 
+	if (box != NULL && html_object_keep(c, url, box, permitted_types,
+			background))
+		return true;
+
 	child.charset = c->encoding;
 	child.quirks = c->base.quirks;
 
@@ -776,6 +944,8 @@ html_fetch_object(html_content *c,
 	object->box = box;
 	object->permitted_types = permitted_types;
 	object->background = background;
+	object->url = nsurl_ref(url);
+	object->loading = true;
 
 	error = hlcache_handle_retrieve(url,
 					HLCACHE_RETRIEVE_SNIFF_TYPE |
@@ -788,6 +958,7 @@ html_fetch_object(html_content *c,
 					object->permitted_types,
 					&object->content);
 	if (error != NSERROR_OK) {
+		nsurl_unref(object->url);
 		free(object);
 		return error != NSERROR_NOMEM;
 	}
@@ -798,6 +969,7 @@ html_fetch_object(html_content *c,
 
 	c->num_objects++;
 	if (box != NULL) {
+		object->active = true;
 		c->base.active++;
 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
 	}

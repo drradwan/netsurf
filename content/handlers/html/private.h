@@ -124,6 +124,24 @@ typedef struct html_content {
 	/** Whether an initial layout has been done */
 	bool had_initial_layout;
 
+	/** Whether the document changed since the boxes were made from it */
+	bool dom_changed;
+
+	/** The focused element, or NULL for the body */
+	dom_node *focus_node;
+	/** What the focus came from or goes to, while it moves (borrowed) */
+	dom_node *focus_related;
+	/** Whether the caret moves as part of a change of focus */
+	bool focus_moving;
+
+	/** Images script may ask about, see html/image_events.c */
+	struct html_image *images;
+
+	/** Node under the pointer, or NULL, and where it was last */
+	dom_node *pointer_node;
+	int pointer_x;
+	int pointer_y;
+
 	/** Whether scripts are enabled for this content */
 	bool enable_scripting;
 
@@ -153,6 +171,11 @@ typedef struct html_content {
 	unsigned int scripts_count;
 	/** Scripts */
 	struct html_script *scripts;
+	/** Script elements that script put into the document, to be run */
+	unsigned int inserted_scripts_count;
+	dom_node **inserted_scripts;
+	/** Element of the script that runs, or NULL (borrowed) */
+	dom_node *current_script;
 	/** javascript thread in use */
 	struct jsthread *jsthread;
 
@@ -160,6 +183,9 @@ typedef struct html_content {
 	unsigned int stylesheet_count;
 	/** Stylesheets. Each may be NULL. */
 	struct html_stylesheet *stylesheets;
+	/** Web fonts being fetched for the document (CSS @font-face) */
+	unsigned int font_fetch_count;
+	struct html_font_fetch **font_fetches;
 	/**< Style selection context */
 	css_select_ctx *select_ctx;
 	/**< Style selection media specification */
@@ -279,6 +305,26 @@ nserror html_script_exec(html_content *htmlc, bool allow_defer);
 
 
 /**
+ * Have a script element run that was not put there by the parser
+ *
+ * It runs at html_script_run_inserted(), or else once control is back in the
+ * main loop. While the document tells of a change it cannot be changed, so a
+ * script must not run from there.
+ *
+ * \param htmlc html content.
+ * \param node  The script element.
+ */
+void html_script_inserted(html_content *htmlc, dom_node *node);
+
+/**
+ * Run the scripts given to html_script_inserted()
+ *
+ * \param htmlc html content.
+ */
+void html_script_run_inserted(html_content *htmlc);
+
+
+/**
  * Free all script resources and references for a html content.
  *
  * \param htmlc html content.
@@ -297,6 +343,19 @@ bool html_saw_insecure_scripts(html_content *htmlc);
  * Complete the HTML content state machine *iff* all scripts are finished
  */
 nserror html_proceed_to_done(html_content *html);
+
+/**
+ * Have the boxes rebuilt from the document, which changed
+ *
+ * The rebuild is done once when control is back in the main loop, however
+ * many changes a script makes.
+ */
+void html_dom_changed(html_content *htmlc);
+
+/**
+ * Whether a media query list matches the window the page is in
+ */
+bool html_media_matches(html_content *htmlc, const char *query, size_t len);
 
 /**
  * Rebuild box tree from DOM and relayout after JS mutations.

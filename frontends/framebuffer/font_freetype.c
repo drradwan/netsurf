@@ -18,11 +18,15 @@
  */
 
 #include <assert.h>
+#include <stdint.h>
+#include <string.h>
+#include <strings.h>
 
 #include <ft2build.h>
 #include FT_CACHE_H
 
 #include "netsurf/inttypes.h"
+#include "utils/errors.h"
 #include "utils/filepath.h"
 #include "utils/utf8.h"
 #include "utils/log.h"
@@ -50,9 +54,11 @@ int ft_load_type;
 
 /* cache manager faceID data to create freetype faceid on demand */
 typedef struct fb_faceid_s {
-        char *fontfile; /* path to font */
+        char *fontfile; /* path to font, or NULL for a web font */
         int index; /* index of font */
         int cidx; /* character map index for unicode */
+        const uint8_t *data; /* web font file, owned by the web font table */
+        size_t data_len;
 } fb_faceid_t;
 
 
@@ -75,6 +81,47 @@ enum fb_face_e {
 
 static fb_faceid_t *fb_faces[FB_FACE_COUNT];
 
+/* Web fonts (CSS @font-face): the bytes a page downloaded, one face for
+ * each registered family name.  They stay until fb_font_finalise(): the
+ * FreeType cache holds faces that read them. */
+struct fb_web_font {
+	char *name;		/* family name, lower case */
+	uint8_t *data;		/* font file */
+	size_t data_len;
+	fb_faceid_t *face;
+};
+
+static struct fb_web_font *fb_web_fonts = NULL;
+static unsigned int fb_web_font_count = 0;
+
+/**
+ * The web font registered for a CSS font-family name, or NULL
+ *
+ * CSS matches family names case-insensitively.  Of several faces
+ * registered under one name the latest is used.
+ *
+ * \param family family name from a plot font style
+ * \return the face, or NULL when the name is not a web font
+ */
+static fb_faceid_t *
+fb_web_face(lwc_string *family)
+{
+	const char *name = lwc_string_data(family);
+	size_t len = lwc_string_length(family);
+	unsigned int i;
+
+	for (i = fb_web_font_count; i > 0; i--) {
+		const struct fb_web_font *font = &fb_web_fonts[i - 1];
+
+		if (strlen(font->name) == len &&
+				strncasecmp(font->name, name, len) == 0) {
+			return font->face;
+		}
+	}
+
+	return NULL;
+}
+
 /**
  * map cache manager handle to face id
  */
@@ -88,7 +135,14 @@ ft_face_requester(FTC_FaceID face_id,
         fb_faceid_t *fb_face = (fb_faceid_t *)face_id;
         int cidx;
 
-        error = FT_New_Face(library, fb_face->fontfile, fb_face->index, face); 
+        if (fb_face->data != NULL) {
+                error = FT_New_Memory_Face(library, fb_face->data,
+                                (FT_Long)fb_face->data_len,
+                                fb_face->index, face);
+        } else {
+                error = FT_New_Face(library, fb_face->fontfile,
+                                fb_face->index, face);
+        }
         if (error) {
                 NSLOG(netsurf, INFO, "Could not find font (code %d)", error);
         } else {
@@ -106,7 +160,10 @@ ft_face_requester(FTC_FaceID face_id,
                         }
                 }
         }
-        NSLOG(netsurf, INFO, "Loaded face from %s", fb_face->fontfile);
+        if (fb_face->fontfile != NULL) {
+                NSLOG(netsurf, INFO, "Loaded face from %s",
+                      fb_face->fontfile);
+        }
 
         return error;
 }
@@ -336,7 +393,82 @@ bool fb_font_finalise(void)
 		fb_faces[i] = NULL;
 	}
 
+	for (i = 0; i < (int)fb_web_font_count; i++) {
+		free(fb_web_fonts[i].face);
+		free(fb_web_fonts[i].data);
+		free(fb_web_fonts[i].name);
+	}
+	free(fb_web_fonts);
+	fb_web_fonts = NULL;
+	fb_web_font_count = 0;
+
         return true;
+}
+
+/**
+ * fill freetype scalar
+ */
+/* exported interface documented in framebuffer/font_freetype.h */
+nserror
+fb_font_add_web_font(const char *name, const uint8_t *data, size_t data_len)
+{
+	struct fb_web_font *fonts;
+	struct fb_web_font *font;
+	fb_faceid_t *newf;
+	FT_Face aface;
+	FT_Error error;
+	char *lname;
+	size_t i;
+
+	if (name == NULL || data == NULL || data_len == 0) {
+		return NSERROR_BAD_PARAMETER;
+	}
+
+	fonts = realloc(fb_web_fonts,
+			(fb_web_font_count + 1) * sizeof(*fonts));
+	if (fonts == NULL) {
+		return NSERROR_NOMEM;
+	}
+	fb_web_fonts = fonts;
+	font = &fb_web_fonts[fb_web_font_count];
+
+	memset(font, 0, sizeof(*font));
+	newf = calloc(1, sizeof(*newf));
+	font->data = malloc(data_len);
+	lname = strdup(name);
+	if (newf == NULL || font->data == NULL || lname == NULL) {
+		free(newf);
+		free(font->data);
+		free(lname);
+		return NSERROR_NOMEM;
+	}
+	memcpy(font->data, data, data_len);
+	font->data_len = data_len;
+	for (i = 0; lname[i] != '\0'; i++) {
+		if (lname[i] >= 'A' && lname[i] <= 'Z') {
+			lname[i] = lname[i] - 'A' + 'a';
+		}
+	}
+	font->name = lname;
+
+	newf->data = font->data;
+	newf->data_len = data_len;
+
+	/* load it now, so a file that is not a font is refused */
+	error = FTC_Manager_LookupFace(ft_cmanager, (FTC_FaceID)newf, &aface);
+	if (error != 0) {
+		NSLOG(netsurf, INFO, "Could not load web font %s (code %d)",
+		      name, error);
+		free(newf);
+		free(font->data);
+		free(lname);
+		return NSERROR_INVALID;
+	}
+
+	font->face = newf;
+	fb_web_font_count++;
+
+	return NSERROR_OK;
 }
 
 /**
@@ -345,6 +477,21 @@ bool fb_font_finalise(void)
 static void fb_fill_scalar(const plot_font_style_t *fstyle, FTC_Scaler srec)
 {
         int selected_face = FB_FACE_DEFAULT;
+
+	/* A web font the style names in font-family comes before the
+	 * configured faces, in the order the style lists the families. */
+	if (fstyle->families != NULL) {
+		int i;
+
+		for (i = 0; fstyle->families[i] != NULL; i++) {
+			fb_faceid_t *web = fb_web_face(fstyle->families[i]);
+
+			if (web != NULL) {
+				srec->face_id = (FTC_FaceID)web;
+				goto scaled;
+			}
+		}
+	}
 
 	switch (fstyle->family) {
                                 
@@ -392,6 +539,7 @@ static void fb_fill_scalar(const plot_font_style_t *fstyle, FTC_Scaler srec)
 
         srec->face_id = (FTC_FaceID)fb_faces[selected_face];
 
+scaled:
 	srec->width = srec->height = (fstyle->size * 64) / PLOT_STYLE_SCALE;
 	srec->pixel = 0;
 
@@ -557,6 +705,7 @@ static struct gui_layout_table layout_table = {
 	.width = fb_font_width,
 	.position = fb_font_position,
 	.split = fb_font_split,
+	.add_font = fb_font_add_web_font,
 };
 
 struct gui_layout_table *framebuffer_layout_table = &layout_table;

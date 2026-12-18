@@ -62,6 +62,13 @@ nserror html_css_new_stylesheets(struct html_content *c);
 nserror html_css_quirks_stylesheets(struct html_content *c);
 
 /**
+ * Stop the web fonts a document is still fetching (CSS @font-face)
+ *
+ * \param html The document
+ */
+void html_css_free_font_fetches(struct html_content *html);
+
+/**
  * Free all css stylesheets associated with an HTML content. 
  *
  * \param html The HTML content to free stylesheets from.
