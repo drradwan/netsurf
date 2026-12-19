@@ -4054,12 +4054,14 @@ bool urldb_set_cookie(const char *header, nsurl *url, nsurl *referer)
 		}
 
 #ifdef WITH_NSPSL
-		/* check domain is not a public suffix */
+		/* check domain is not a public suffix; a cookie for its host
+		 * only is for nobody else, whatever the name (RFC 6265 5.3) */
 		dot = c->domain;
+		suffix = dot;
 		if (*dot == '.') {
 			dot++;
+			suffix = nspsl_getpublicsuffix(dot);
 		}
-		suffix = nspsl_getpublicsuffix(dot);
 		if (suffix == NULL) {
 			NSLOG(netsurf, INFO,
 			      "domain %s was a public suffix domain", dot);
@@ -4067,8 +4069,10 @@ bool urldb_set_cookie(const char *header, nsurl *url, nsurl *referer)
 			goto error;
 		}
 #else
-		/* 4.3.2:ii Cookie domain must contain embedded dots */
-		dot = strchr(c->domain + 1, '.');
+		/* 4.3.2:ii Cookie domain must contain embedded dots; one for
+		 * its host only may have any name (RFC 6265 5.3) */
+		dot = c->domain[0] == '.' ? strchr(c->domain + 1, '.') :
+				c->domain;
 		if (!dot || *(dot + 1) == '\0') {
 			/* no embedded dots */
 			urldb_free_cookie(c);
@@ -4294,6 +4298,10 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 					 * => ignore */
 					continue;
 
+				if (c->http_only && !include_http_only)
+					/* Ignore HttpOnly */
+					continue;
+
 				matched_cookies[count++] = c;
 
 				GROW_MATCHED_COOKIES;
@@ -4338,6 +4346,10 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 				 * => ignore */
 				continue;
 
+			if (c->http_only && !include_http_only)
+				/* Ignore HttpOnly */
+				continue;
+
 			matched_cookies[count++] = c;
 
 			GROW_MATCHED_COOKIES;
@@ -4370,6 +4382,10 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 							    &match) &&
 			    match == false)
 				/* secure cookie for insecure host. ignore */
+				continue;
+
+			if (c->http_only && !include_http_only)
+				/* Ignore HttpOnly */
 				continue;
 
 			matched_cookies[count++] = c;
