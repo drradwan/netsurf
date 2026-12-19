@@ -32,6 +32,7 @@
 #include "css/hints.h"
 #include "css/select.h"
 #include "html/rebuild.h"
+#include "html/activation.h"
 
 static css_error node_name(void *pw, void *node, css_qname *qname);
 static css_error node_classes(void *pw, void *node,
@@ -192,6 +193,36 @@ css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
 		return NULL;
 	}
 
+	return sheet;
+}
+
+/* exported interface documented in content/handlers/css/select.h */
+css_stylesheet *nscss_create_sheet(const char *text, size_t len,
+		const char *url, bool allow_quirks)
+{
+	css_stylesheet_params params;
+	css_stylesheet *sheet;
+	css_error error;
+
+	memset(&params, 0, sizeof(params));
+	params.params_version = CSS_STYLESHEET_PARAMS_VERSION_1;
+	params.level = CSS_LEVEL_DEFAULT;
+	params.charset = "UTF-8";
+	params.url = url;
+	params.allow_quirks = allow_quirks;
+	params.resolve = nscss_resolve_url;
+	params.color = ns_system_colour;
+
+	if (css_stylesheet_create(&params, &sheet) != CSS_OK)
+		return NULL;
+	error = css_stylesheet_append_data(sheet, (const uint8_t *) text, len);
+	if (error == CSS_OK || error == CSS_NEEDDATA)
+		error = css_stylesheet_data_done(sheet);
+	if (error != CSS_OK) {
+		NSLOG(netsurf, INFO, "failed reading a sheet: %d", error);
+		css_stylesheet_destroy(sheet);
+		return NULL;
+	}
 	return sheet;
 }
 
@@ -393,6 +424,7 @@ css_error nscss_query_match(nscss_query *query, dom_node *node, bool *match)
 	query_handler.node_is_visited = query_node_is_visited;
 	query_handler.node_count_siblings = node_count_siblings;
 	query_handler.node_is_empty = node_is_empty;
+	query->ctx.focus = html_focus_in_document_of(node);
 
 	return css_select_matches(query->ctx.ctx, node, &unit_ctx, &media,
 			&query_handler, &query->ctx, match);
@@ -1683,9 +1715,9 @@ css_error node_is_active(void *pw, void *node, bool *match)
  */
 css_error node_is_focus(void *pw, void *node, bool *match)
 {
-	/** \todo Support focussed nodes */
+	const nscss_select_ctx *ctx = pw;
 
-	*match = false;
+	*match = ctx->focus == node;
 
 	return CSS_OK;
 }

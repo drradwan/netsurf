@@ -175,6 +175,7 @@ static css_select_results *make_style(html_content *c, dom_node *n,
 	ctx.base_url = c->base_url;
 	ctx.universal = c->universal;
 	ctx.root_style = c->unit_len_ctx.root_style;
+	ctx.focus = c->focus_node;
 	ctx.parent_style = parent != NULL ?
 			parent->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL;
 
@@ -236,6 +237,12 @@ css_select_results *html_style_of(html_content *c, dom_node *n,
 		css_select_results_destroy(ns->parent);
 	ns->parent = parent != NULL ? css_select_results_ref(parent) : NULL;
 
+	if (same_styles(ns->styles, styles) == false && ns->changes != 0 &&
+			c->reflowing == false) {
+		/* Script asks while the box is still by the old style; what is
+		 * not listed itself is below or beside something that is */
+		ns->changes |= CHANGED_BOX;
+	}
 	if (same_styles(ns->styles, styles)) {
 		/* The same object, so that it is seen to be the same */
 		css_select_results_destroy(styles);
@@ -622,17 +629,6 @@ static bool renew_select_ctx(html_content *c)
 	return true;
 }
 
-/* exported interface documented in html/rebuild.h */
-void html_sheets_changed(html_content *c)
-{
-	if (c->select_ctx == NULL)
-		return;
-	renew_select_ctx(c);
-	c->style_generation++;
-	c->remake_boxes = true;
-	html_dom_changed(c);
-}
-
 /** Outdate the styles a sheet has a say in, of an element and those below */
 static void outdate_styled_by(html_content *c, nscss_select_ctx *sheet,
 		dom_node *element)
@@ -665,20 +661,17 @@ static void outdate_styled_by(html_content *c, nscss_select_ctx *sheet,
 	}
 }
 
-/* exported interface documented in html/rebuild.h */
-void html_sheet_added(html_content *c, const css_stylesheet *sheet)
+/** Outdate the styles of the elements a sheet has rules for */
+static void outdate_all_styled_by(html_content *c, const css_stylesheet *sheet)
 {
 	nscss_select_ctx ctx;
 	dom_node *root = NULL;
-
-	if (is_followed(c) == false)
-		return;
-	renew_select_ctx(c);
 
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.quirks = (c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
 	ctx.base_url = c->base_url;
 	ctx.universal = c->universal;
+	ctx.focus = c->focus_node;
 	if (css_select_ctx_create(&ctx.ctx) != CSS_OK)
 		return;
 	dom_document_get_document_element(c->document, &root);
@@ -688,6 +681,101 @@ void html_sheet_added(html_content *c, const css_stylesheet *sheet)
 	if (root != NULL)
 		dom_node_unref(root);
 	css_select_ctx_destroy(ctx.ctx);
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_sheet_changed(html_content *c, const css_stylesheet *gone,
+		const css_stylesheet *came)
+{
+	if (is_followed(c) == false || (gone == NULL && came == NULL))
+		return;
+	if (gone != NULL)
+		outdate_all_styled_by(c, gone);
+	if (came != NULL)
+		outdate_all_styled_by(c, came);
+	renew_select_ctx(c);
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_rule_changed(html_content *c, const char *text)
+{
+	size_t len = strlen(text);
+	char *more;
+
+	if (is_followed(c) == false)
+		return;
+	more = realloc(c->changed_rules, c->changed_rules_len + len + 1);
+	if (more == NULL) {
+		c->style_generation++;
+		c->remake_boxes = true;
+	} else {
+		memcpy(more + c->changed_rules_len, text, len + 1);
+		c->changed_rules = more;
+		c->changed_rules_len += len;
+	}
+	html_dom_changed(c);
+}
+
+/**
+ * Look at the rules that came and went since the last time
+ *
+ * That is done for all of them at once, since pages that write their styles by
+ * script insert rules by the hundred.
+ */
+static void look_at_changed_rules(html_content *c)
+{
+	char *text = c->changed_rules;
+	css_stylesheet *sheet;
+
+	html_css_read_styles(c);
+	if (text == NULL || is_followed(c) == false)
+		return;
+	sheet = nscss_create_sheet(text, c->changed_rules_len,
+			nsurl_access(c->base_url), false);
+	c->changed_rules = NULL;
+	c->changed_rules_len = 0;
+	free(text);
+	if (sheet != NULL) {
+		outdate_all_styled_by(c, sheet);
+		css_stylesheet_destroy(sheet);
+	}
+	/* The names in the selectors are others now */
+	renew_select_ctx(c);
+}
+
+/* exported interface documented in html/rebuild.h */
+css_select_results *html_current_style(html_content *c, dom_node *element)
+{
+	css_select_results *parent_style = NULL, *style;
+	dom_node *parent = NULL;
+
+	if (c->reflowing || (c->select_ctx == NULL &&
+			renew_select_ctx(c) == false))
+		return NULL;
+	if (c->style_generation == 0) {
+		/* Nothing was ever styled */
+		c->style_generation++;
+		html_get_dimensions(c);
+	}
+	look_at_changed_rules(c);
+
+	if (dom_node_get_parent_node(element, &parent) != DOM_NO_ERR ||
+			parent == NULL)
+		return NULL;	/* not in the document */
+	if (parent != (dom_node *) c->document) {
+		parent_style = is_element(parent) ? html_current_style(c,
+				parent) : NULL;
+		if (parent_style == NULL) {
+			dom_node_unref(parent);
+			return NULL;
+		}
+	}
+	dom_node_unref(parent);
+
+	style = html_style_of(c, element, parent_style);
+	if (parent_style != NULL)
+		css_select_results_destroy(parent_style);
+	return style;
 }
 
 /* ── Which boxes to make again ────────────────────────────────────────── */
@@ -1011,6 +1099,8 @@ void html_rebuild_free(html_content *c)
 	forget_changes(c);
 	free(c->changed);
 	c->changed = NULL;
+	free(c->changed_rules);
+	c->changed_rules = NULL;
 	free_replaced(c);
 	free(c->replaced_textareas);
 	c->replaced_textareas = NULL;
@@ -1234,12 +1324,14 @@ nserror html_js_reflow(html_content *c)
 	nsu_getmonotonic_ms(&start);
 	guit->misc->schedule(-1, html_rebuild, c);
 
+	look_at_changed_rules(c);
 	if (c->select_ctx == NULL) {
 		if (renew_select_ctx(c) == false)
 			return NSERROR_CSS_BASE;
 		c->style_generation++;
-		c->remake_boxes = true;
 	}
+	if (c->layout == NULL)
+		c->remake_boxes = true;
 	if (html_get_dimensions(c)) {
 		c->style_generation++;
 		c->remake_boxes = true;

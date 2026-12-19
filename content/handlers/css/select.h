@@ -39,10 +39,15 @@ typedef struct nscss_select_ctx
 	lwc_string *universal;
 	const css_computed_style *root_style;
 	const css_computed_style *parent_style;
+	dom_node *focus;	/**< The focused element, or NULL */
 } nscss_select_ctx;
 
 css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
 		const char *charset, const char *url, bool allow_quirks);
+
+/** Read a stylesheet that imports none, or NULL */
+css_stylesheet *nscss_create_sheet(const char *text, size_t len,
+		const char *url, bool allow_quirks);
 
 css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 		const css_media *media,

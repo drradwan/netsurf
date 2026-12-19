@@ -549,14 +549,7 @@ static void html_process_inserted(html_content *htmlc, dom_node *node)
 
 	case DOM_HTML_ELEMENT_TYPE_STYLE:
 		if (nsoption_bool(author_level_css)) {
-			bool has_text = false;
-
-			/* The parser adds the text to a style in the document,
-			 * script can insert one with its text */
-			dom_node_has_child_nodes(node, &has_text);
-			if (has_text)
-				html_css_update_style(htmlc, node);
-			html_css_process_style(htmlc, node);
+			html_css_update_style(htmlc, node);
 		}
 		break;
 
@@ -713,6 +706,12 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 							(dom_node *)node);
 				}
 				break;
+			case DOM_HTML_ELEMENT_TYPE_LINK:
+				if (html_node_is_in_document(htmlc,
+						(dom_node *) node))
+					html_css_process_link(htmlc,
+							(dom_node *) node);
+				break;
 			case DOM_HTML_ELEMENT_TYPE_IMG:
 				/* The parser sets src before it inserts the
 				 * element, which then starts the fetch */
@@ -783,6 +782,15 @@ dom_default_action_DOMCharacterDataModified_cb(struct dom_event *evt, void *pw)
 static void
 dom_default_action_DOMNodeRemoved_cb(struct dom_event *evt, void *pw)
 {
+	dom_event_target *node = NULL;
+	dom_node_type type;
+
+	if (dom_event_get_target(evt, &node) == DOM_NO_ERR && node != NULL) {
+		if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
+				type == DOM_ELEMENT_NODE)
+			html_css_node_removed(pw, (dom_node *) node);
+		dom_node_unref(node);
+	}
 	tell_of_child(pw, evt, false);
 }
 

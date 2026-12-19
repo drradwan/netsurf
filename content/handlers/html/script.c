@@ -154,6 +154,26 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 	return NSERROR_OK;
 }
 
+/* exported internal interface documented in html/private.h */
+unsigned int html_script_count_async(const html_content *c)
+{
+	unsigned int i, count = 0;
+
+	for (i = 0; i < c->scripts_count; i++) {
+		const struct html_script *s = &c->scripts[i];
+
+		if (s->type == HTML_SCRIPT_ASYNC &&
+				s->already_started == false &&
+				s->data.handle != NULL &&
+				content_get_status(s->data.handle) !=
+						CONTENT_STATUS_DONE &&
+				content_get_status(s->data.handle) !=
+						CONTENT_STATUS_ERROR)
+			count++;
+	}
+	return count;
+}
+
 /* create new html script entry */
 static struct html_script *
 html_process_new_script(html_content *c,
@@ -260,6 +280,7 @@ convert_script_async_cb(hlcache_handle *script,
 		html_script_exec(parent, false);
 		html_proceed_to_done(parent);
 	}
+	html_fire_load(parent);
 
 	return NSERROR_OK;
 }

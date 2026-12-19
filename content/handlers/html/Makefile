@@ -7,6 +7,7 @@ S_HTML := activation.c	\
 	box_normalise.c		\
 	box_special.c		\
 	box_textarea.c		\
+	computed.c		\
 	css.c			\
 	css_fetcher.c		\
 	dom_event.c		\

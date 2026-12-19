@@ -57,9 +57,12 @@ struct plot_font_style;
  */
 struct html_stylesheet {
 	struct dom_node *node; /**< dom node associated with sheet */
-	struct hlcache_handle *sheet;
-	bool modified;
-	bool unused;
+	struct hlcache_handle *sheet; /**< fetched, or NULL */
+	struct css_stylesheet *own; /**< from the text of the node, or NULL */
+	bool modified; /**< the text of the node is yet to be read */
+	bool disabled; /**< by script */
+	char *media; /**< media queries of the node, or NULL */
+	uint32_t serial; /**< another one whenever the sheet is another one */
 };
 
 

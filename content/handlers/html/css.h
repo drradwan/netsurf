@@ -94,23 +94,35 @@ bool html_css_saw_insecure_stylesheets(struct html_content *htmlc);
 bool html_css_process_link(struct html_content *htmlc, dom_node *node);
 
 /**
- * process a css style dom node 
+ * Have a style element read again, whose text or media changed
  *
  * \param htmlc The HTML content.
- * \param node the DOM node to process. 
- * \return true on success else false.
- */
-bool html_css_process_style(struct html_content *htmlc, dom_node *node);
-
-/**
- * process a css style dom node update 
- *
- * \param htmlc The HTML content.
- * \param node the DOM node to process. 
+ * \param node the element, which is in the document
  * \return true on success else false.
  */
 bool html_css_update_style(struct html_content *htmlc, dom_node *node);
 
+/** Read the style elements that wait for it now */
+void html_css_read_styles(struct html_content *htmlc);
 
+/** The stylesheet of an entry, or NULL while it is being fetched */
+css_stylesheet *html_css_sheet(const struct html_stylesheet *s);
+
+/**
+ * The stylesheet of an entry, for script to see its rules and change them
+ *
+ * A linked one is shared by all documents that link to it, so this one gets a
+ * copy of its own. It is used as soon as a rule changes; see
+ * html_rule_changed().
+ */
+css_stylesheet *html_css_sheet_to_edit(struct html_content *htmlc,
+		struct html_stylesheet *s);
+
+/** Drop the stylesheets of a node that leaves the document, and of those in it */
+void html_css_node_removed(struct html_content *htmlc, dom_node *node);
+
+/** Have a stylesheet apply or not */
+void html_css_set_disabled(struct html_content *htmlc,
+		struct html_stylesheet *s, bool disabled);
 
 #endif

@@ -150,6 +150,15 @@ static browser_pointer_shape get_pointer_shape(struct box *box, bool imagemap)
 	case CSS_CURSOR_HELP:
 		pointer = BROWSER_POINTER_HELP;
 		break;
+	case CSS_CURSOR_NO_DROP:
+		pointer = BROWSER_POINTER_NO_DROP;
+		break;
+	case CSS_CURSOR_NOT_ALLOWED:
+		pointer = BROWSER_POINTER_NOT_ALLOWED;
+		break;
+	case CSS_CURSOR_CONTEXT_MENU:
+		pointer = BROWSER_POINTER_MENU;
+		break;
 	default:
 		pointer = BROWSER_POINTER_DEFAULT;
 		break;

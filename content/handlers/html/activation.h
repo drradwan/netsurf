@@ -66,6 +66,12 @@ dom_node *html_focused(struct html_content *html);
  */
 void html_focus_to(struct html_content *html, dom_node *node);
 
+/** The focused element of the document a node is in (borrowed), or NULL */
+dom_node *html_focus_in_document_of(dom_node *node);
+
+/** Focus the first element that asks for it by its attribute autofocus */
+void html_autofocus(struct html_content *html);
+
 /** Give the focused text control the caret once it has a box */
 void html_focus_show(struct html_content *html);
 

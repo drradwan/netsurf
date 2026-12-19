@@ -60,11 +60,25 @@ void html_child_changed(struct html_content *c, dom_node *parent,
 /** The text of a text node changed */
 void html_text_changed(struct html_content *c, dom_node *text);
 
-/** The stylesheets changed, and with them any style */
-void html_sheets_changed(struct html_content *c);
+/**
+ * A stylesheet went, or came, or both
+ *
+ * The content's list has it already; both must still be there for the call.
+ */
+void html_sheet_changed(struct html_content *c, const css_stylesheet *gone,
+		const css_stylesheet *came);
 
-/** A stylesheet came to those there are */
-void html_sheet_added(struct html_content *c, const css_stylesheet *sheet);
+/** A rule was put into a stylesheet or is about to be taken out of it */
+void html_rule_changed(struct html_content *c, const char *text);
+
+/**
+ * The computed styles of an element now, whether it is shown or not
+ *
+ * \return the styles, for the caller to destroy, or NULL if it is not in the
+ *         document
+ */
+css_select_results *html_current_style(struct html_content *c,
+		dom_node *element);
 
 /** Note that a rule counted what comes after an element, see node_count_siblings */
 void html_note_counted_after(dom_node *n);

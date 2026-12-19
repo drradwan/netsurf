@@ -39,8 +39,10 @@
 #include "netsurf/misc.h"
 #include "netsurf/content.h"
 #include "content/fetch.h"
+#include "content/content_protected.h"
 #include "content/hlcache.h"
 #include "css/css.h"
+#include "css/select.h"
 #include "desktop/gui_internal.h"
 
 #include "html/html.h"
@@ -349,7 +351,8 @@ html_convert_css_callback(hlcache_handle *css,
 			break;
 	}
 
-	assert(i != parent->stylesheet_count);
+	if (i == parent->stylesheet_count)
+		return NSERROR_OK;	/* it was taken out */
 
 	switch (event->type) {
 
@@ -385,8 +388,8 @@ html_convert_css_callback(hlcache_handle *css,
 		break;
 	}
 
-	if (event->type == CONTENT_MSG_DONE && s->unused == false)
-		html_sheet_added(parent, nscss_get_stylesheet(css));
+	if (event->type == CONTENT_MSG_DONE)
+		html_sheet_changed(parent, NULL, nscss_get_stylesheet(css));
 
 	if (parent->converting == false && html_can_begin_conversion(parent)) {
 		html_begin_conversion(parent);
@@ -396,15 +399,15 @@ html_convert_css_callback(hlcache_handle *css,
 }
 
 
+/**
+ * Fetch a style element's text like a stylesheet, for what it imports
+ */
 static nserror
-html_stylesheet_from_domnode(html_content *c,
-			     dom_node *node,
-			     hlcache_handle **sheet)
+html_stylesheet_from_text(html_content *c, dom_string *style,
+			  hlcache_handle **sheet)
 {
 	hlcache_child_context child;
-	dom_string *style;
 	nsurl *url;
-	dom_exception exc;
 	nserror error;
 	uint32_t key;
 	char urlbuf[64];
@@ -412,19 +415,9 @@ html_stylesheet_from_domnode(html_content *c,
 	child.charset = c->encoding;
 	child.quirks = c->base.quirks;
 
-	exc = dom_node_get_text_content(node, &style);
-	if ((exc != DOM_NO_ERR) || (style == NULL)) {
-		NSLOG(netsurf, INFO, "No text content");
-		return NSERROR_OK;
-	}
-
 	error = html_css_fetcher_add_item(style, c->base_url, &key);
-	if (error != NSERROR_OK) {
-		dom_string_unref(style);
+	if (error != NSERROR_OK)
 		return error;
-	}
-
-	dom_string_unref(style);
 
 	snprintf(urlbuf, sizeof(urlbuf), "x-ns-css:%"PRIu32"", key);
 
@@ -437,12 +430,9 @@ html_stylesheet_from_domnode(html_content *c,
 			content_get_url(&c->base), NULL,
 			html_convert_css_callback, c, &child, CONTENT_CSS,
 			sheet);
-	if (error != NSERROR_OK) {
-		nsurl_unref(url);
-		return error;
-	}
-
 	nsurl_unref(url);
+	if (error != NSERROR_OK)
+		return error;
 
 	c->base.active++;
 	NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
@@ -451,301 +441,388 @@ html_stylesheet_from_domnode(html_content *c,
 }
 
 
-/**
- * Process an inline stylesheet in the document.
- *
- * \param  c      content structure
- * \param  style  xml node of style element
- * \return  true on success, false if an error occurred
- */
-static struct html_stylesheet *
-html_create_style_element(html_content *c, dom_node *style)
+/* exported function documented in html/css.h */
+css_stylesheet *html_css_sheet(const struct html_stylesheet *s)
 {
-	dom_string *val;
-	dom_exception exc;
-	struct html_stylesheet *stylesheets;
+	if (s->own != NULL)
+		return s->own;
+	/* One that is still being read has no place in the cascade */
+	if (s->sheet != NULL && content_get_status(s->sheet) ==
+			CONTENT_STATUS_DONE)
+		return nscss_get_stylesheet(s->sheet);
+	return NULL;
+}
 
-	/* type='text/css', or not present (invalid but common) */
-	exc = dom_element_get_attribute(style, corestring_dom_type, &val);
-	if (exc == DOM_NO_ERR && val != NULL) {
-		if (!dom_string_caseless_lwc_isequal(val,
-				corestring_lwc_text_css)) {
-			dom_string_unref(val);
-			return NULL;
-		}
-		dom_string_unref(val);
+
+/* exported function documented in html/css.h */
+css_stylesheet *html_css_sheet_to_edit(html_content *c,
+		struct html_stylesheet *s)
+{
+	css_stylesheet *shared = html_css_sheet(s);
+	const uint8_t *data;
+	css_rule *rule;
+	uint32_t i;
+	size_t size;
+
+	if (s->own != NULL || shared == NULL)
+		return shared;
+
+	/** \todo what a sheet imports is tied to it, so such a sheet stays the
+	 * shared one */
+	for (i = 0; (rule = css_stylesheet_rule(shared, NULL, i)) != NULL;
+			i++) {
+		if (css_rule_get_kind(rule) == CSS_RULE_KIND_IMPORT)
+			return shared;
 	}
 
-	/* media contains 'screen' or 'all' or not present */
-	exc = dom_element_get_attribute(style, corestring_dom_media, &val);
-	if (exc == DOM_NO_ERR && val != NULL) {
-		if (strcasestr(dom_string_data(val), "screen") == NULL &&
-				strcasestr(dom_string_data(val),
-						"all") == NULL) {
-			dom_string_unref(val);
-			return NULL;
-		}
-		dom_string_unref(val);
+	data = content__get_source_data(hlcache_handle_get_content(s->sheet),
+			&size);
+	if (data == NULL && size != 0)
+		return shared;
+	s->own = nscss_create_sheet(size != 0 ? (const char *) data : "", size,
+			nsurl_access(hlcache_handle_get_url(s->sheet)),
+			c->quirks != DOM_DOCUMENT_QUIRKS_MODE_NONE);
+	return s->own != NULL ? s->own : shared;
+}
+
+
+/** The sheet of an element, or NULL */
+static struct html_stylesheet *sheet_of_node(html_content *c, dom_node *node)
+{
+	unsigned int i;
+
+	for (i = STYLESHEET_START; i < c->stylesheet_count; i++) {
+		if (c->stylesheets[i].node == node)
+			return &c->stylesheets[i];
 	}
+	return NULL;
+}
 
-	/* Extend array */
-	stylesheets = realloc(c->stylesheets,
-			      sizeof(struct html_stylesheet) *
-			      (c->stylesheet_count + 1));
-	if (stylesheets == NULL) {
 
+/** Whether a node is a later sibling of one, or is below such a sibling */
+static bool follows(dom_node *node, dom_node *one)
+{
+	dom_node *n = NULL, *next;
+	bool found = false;
+
+	dom_node_get_next_sibling(one, &n);
+	while (n != NULL && found == false) {
+		dom_node_contains(n, node, &found);
+		next = NULL;
+		if (found == false)
+			dom_node_get_next_sibling(n, &next);
+		dom_node_unref(n);
+		n = next;
+	}
+	return found;
+}
+
+
+/** Whether a node comes before another one of its document */
+static bool comes_before(dom_node *node, dom_node *other)
+{
+	dom_node *n = dom_node_ref(node);
+	bool found = false;
+
+	while (n != NULL && found == false) {
+		dom_node *parent = NULL;
+
+		found = follows(other, n);
+		dom_node_get_parent_node(n, &parent);
+		dom_node_unref(n);
+		n = parent;
+	}
+	if (n != NULL)
+		dom_node_unref(n);
+	return found;
+}
+
+
+/**
+ * Add an entry for an element's sheet, in the order of the document
+ *
+ * This moves the other entries.
+ */
+static struct html_stylesheet *add_sheet(html_content *c, dom_node *node)
+{
+	struct html_stylesheet *s;
+	unsigned int at = c->stylesheet_count;
+
+	s = realloc(c->stylesheets, sizeof(*s) * (at + 1));
+	if (s == NULL) {
 		content_broadcast_error(&c->base, NSERROR_NOMEM, NULL);
-		return false;
-
+		return NULL;
 	}
-	c->stylesheets = stylesheets;
+	c->stylesheets = s;
 
-	c->stylesheets[c->stylesheet_count].node = dom_node_ref(style);
-	c->stylesheets[c->stylesheet_count].sheet = NULL;
-	c->stylesheets[c->stylesheet_count].modified = false;
-	c->stylesheets[c->stylesheet_count].unused = false;
+	while (at > STYLESHEET_START && comes_before(node, s[at - 1].node))
+		at--;
+	memmove(&s[at + 1], &s[at], (c->stylesheet_count - at) * sizeof(*s));
 	c->stylesheet_count++;
 
-	return c->stylesheets + (c->stylesheet_count - 1);
+	memset(&s[at], 0, sizeof(*s));
+	s[at].node = dom_node_ref(node);
+	s[at].serial = ++c->stylesheet_serial;
+	return &s[at];
 }
 
 
-static bool
-html_css_process_modified_style(html_content *c, struct html_stylesheet *s)
+static char *attribute_text(dom_node *node, dom_string *name)
 {
-	hlcache_handle *sheet = NULL;
-	nserror error;
+	dom_string *value = NULL;
+	char *text = NULL;
 
-	error = html_stylesheet_from_domnode(c, s->node, &sheet);
-	if (error != NSERROR_OK) {
-		NSLOG(netsurf, INFO, "Failed to update sheet");
-		content_broadcast_error(&c->base, error, NULL);
-		return false;
+	if (dom_element_get_attribute(node, name, &value) == DOM_NO_ERR &&
+			value != NULL) {
+		text = strndup(dom_string_data(value),
+				dom_string_byte_length(value));
+		dom_string_unref(value);
 	}
+	return text;
+}
 
-	if (sheet != NULL) {
-		NSLOG(netsurf, INFO, "Updating sheet %p with %p", s->sheet,
-		      sheet);
 
-		if (s->sheet != NULL) {
-			switch (content_get_status(s->sheet)) {
-			case CONTENT_STATUS_DONE:
-				break;
-			default:
-				hlcache_handle_abort(s->sheet);
-				c->base.active--;
-				NSLOG(netsurf, INFO, "%d fetches active",
-				      c->base.active);
-			}
-			hlcache_handle_release(s->sheet);
-			s->sheet = sheet;
-			html_sheets_changed(c);
+/** Let go of what a stylesheet was read from */
+static void release_sheet(html_content *c, struct html_stylesheet *s)
+{
+	if (s->sheet != NULL) {
+		if (content_get_status(s->sheet) != CONTENT_STATUS_DONE) {
+			hlcache_handle_abort(s->sheet);
+			c->base.active--;
+			NSLOG(netsurf, INFO, "%d fetches active",
+					c->base.active);
 		}
-		s->sheet = sheet;
+		hlcache_handle_release(s->sheet);
+		s->sheet = NULL;
 	}
+	if (s->own != NULL) {
+		css_stylesheet_destroy(s->own);
+		s->own = NULL;
+	}
+	free(s->media);
+	s->media = NULL;
+}
+
+
+/** Read a style element whose text is another one now */
+static void read_style(html_content *c, struct html_stylesheet *s)
+{
+	struct html_stylesheet before = *s;
+	dom_string *text = NULL;
+	char *type = attribute_text(s->node, corestring_dom_type);
 
 	s->modified = false;
+	s->sheet = NULL;
+	s->own = NULL;
+	s->disabled = false;
+	s->media = attribute_text(s->node, corestring_dom_media);
+	s->serial = ++c->stylesheet_serial;
 
-	return true;
+	if ((type == NULL || type[0] == '\0' ||
+			strcasecmp(type, "text/css") == 0) &&
+			dom_node_get_text_content(s->node, &text) ==
+					DOM_NO_ERR) {
+		/* An empty one has a sheet too, for script to fill */
+		const char *data = text != NULL ? dom_string_data(text) : "";
+
+		if (strcasestr(data, "@import") != NULL) {
+			hlcache_handle *sheet = NULL;
+
+			html_stylesheet_from_text(c, text, &sheet);
+			s->sheet = sheet;
+		} else {
+			s->own = nscss_create_sheet(data, strlen(data),
+					nsurl_access(c->base_url),
+					c->quirks !=
+					DOM_DOCUMENT_QUIRKS_MODE_NONE);
+			if (s->own != NULL)
+				html_css_fetch_font_faces(c, c->base_url,
+						s->own);
+		}
+		if (text != NULL)
+			dom_string_unref(text);
+	}
+	free(type);
+
+	html_sheet_changed(c, html_css_sheet(&before), html_css_sheet(s));
+	release_sheet(c, &before);
 }
 
 
-/**
- * process a stylesheet that has been modified.
- */
+/* exported function documented in html/css.h */
+void html_css_read_styles(html_content *c)
+{
+	unsigned int i;
+
+	for (i = STYLESHEET_START; i < c->stylesheet_count; i++) {
+		if (c->stylesheets[i].modified)
+			read_style(c, &c->stylesheets[i]);
+	}
+}
+
+
+/** Read the changed style elements (scheduled callback) */
 static void html_css_process_modified_styles(void *pw)
 {
 	html_content *c = pw;
-	struct html_stylesheet *s;
-	unsigned int i;
-	bool all_done = true;
 
-	for (i = 0, s = c->stylesheets; i != c->stylesheet_count; i++, s++) {
-		if (c->stylesheets[i].modified) {
-			all_done &= html_css_process_modified_style(c, s);
-		}
-	}
+	html_css_read_styles(c);
 
-	/* If we failed to process any sheet, schedule a retry */
-	if (all_done == false) {
-		guit->misc->schedule(1000, html_css_process_modified_styles, c);
-	}
+	if (c->converting == false && html_can_begin_conversion(c))
+		html_begin_conversion(c);
 }
 
 
 /* exported function documented in html/css.h */
 bool html_css_update_style(html_content *c, dom_node *style)
 {
-	unsigned int i;
-	struct html_stylesheet *s;
+	struct html_stylesheet *s = sheet_of_node(c, style);
 
-	/* Find sheet */
-	for (i = 0, s = c->stylesheets;	i != c->stylesheet_count; i++, s++) {
-		if (s->node == style)
-			break;
-	}
-	if (i == c->stylesheet_count) {
-		s = html_create_style_element(c, style);
-	}
-	if (s == NULL) {
-		NSLOG(netsurf, INFO,
-		      "Could not find or create inline stylesheet for %p",
-		      style);
+	if (s == NULL)
+		s = add_sheet(c, style);
+	if (s == NULL)
 		return false;
-	}
 
 	s->modified = true;
 
+	/* Its text may arrive in pieces; html_css_read_styles() is for what
+	 * cannot wait */
 	guit->misc->schedule(0, html_css_process_modified_styles, c);
 
 	return true;
 }
 
 
-/* exported function documented in html/css.h */
-bool html_css_process_style(html_content *c, dom_node *node)
+/** Take a stylesheet out of the document */
+static void remove_sheet(html_content *c, unsigned int i)
 {
-	unsigned int i;
-	dom_string *val;
-	dom_exception exc;
-	struct html_stylesheet *s;
+	struct html_stylesheet gone = c->stylesheets[i];
 
-	/* Find sheet */
-	for (i = 0, s = c->stylesheets;	i != c->stylesheet_count; i++, s++) {
-		if (s->node == node)
-			break;
-	}
+	c->stylesheet_count--;
+	memmove(&c->stylesheets[i], &c->stylesheets[i + 1],
+			(c->stylesheet_count - i) * sizeof(gone));
 
-		/* Should already exist */
-	if (i == c->stylesheet_count) {
-		return false;
-	}
+	html_sheet_changed(c, gone.disabled ? NULL : html_css_sheet(&gone),
+			NULL);
+	release_sheet(c, &gone);
+	dom_node_unref(gone.node);
 
-	exc = dom_element_get_attribute(node, corestring_dom_media, &val);
-	if (exc == DOM_NO_ERR && val != NULL) {
-		if (strcasestr(dom_string_data(val), "screen") == NULL &&
-				strcasestr(dom_string_data(val),
-						"all") == NULL) {
-			s->unused = true;
-			html_sheets_changed(c);
+	/* The conversion may have waited for it */
+	guit->misc->schedule(0, html_css_process_modified_styles, c);
+}
+
+
+/* exported function documented in html/css.h */
+void html_css_node_removed(html_content *c, dom_node *node)
+{
+	unsigned int i = STYLESHEET_START;
+
+	while (i < c->stylesheet_count) {
+		dom_node *n = dom_node_ref(c->stylesheets[i].node);
+
+		while (n != NULL && n != node) {
+			dom_node *parent = NULL;
+
+			dom_node_get_parent_node(n, &parent);
+			dom_node_unref(n);
+			n = parent;
 		}
-		dom_string_unref(val);
+		if (n == NULL) {
+			i++;
+		} else {
+			dom_node_unref(n);
+			remove_sheet(c, i);
+		}
 	}
+}
 
-	return true;
+
+/* exported function documented in html/css.h */
+void html_css_set_disabled(html_content *c, struct html_stylesheet *s,
+		bool disabled)
+{
+	css_stylesheet *sheet = html_css_sheet(s);
+
+	if (s->disabled == disabled)
+		return;
+	s->disabled = disabled;
+	html_sheet_changed(c, disabled ? sheet : NULL, disabled ? NULL : sheet);
 }
 
 
 /* exported function documented in html/css.h */
 bool html_css_process_link(html_content *htmlc, dom_node *node)
 {
-	dom_string *rel, *type_attr, *media, *href;
-	struct html_stylesheet *stylesheets;
-	nsurl *joined;
-	dom_exception exc;
-	nserror ns_error;
+	struct html_stylesheet *s = sheet_of_node(htmlc, node);
+	char *rel = attribute_text(node, corestring_dom_rel);
+	char *type = attribute_text(node, corestring_dom_type);
+	char *media = attribute_text(node, corestring_dom_media);
+	char *href = attribute_text(node, corestring_dom_href);
 	hlcache_child_context child;
+	hlcache_handle *sheet = NULL;
+	nsurl *joined = NULL;
+	nserror error = NSERROR_OK;
 
-	/* rel=<space separated list, including 'stylesheet'> */
-	exc = dom_element_get_attribute(node, corestring_dom_rel, &rel);
-	if (exc != DOM_NO_ERR || rel == NULL)
-		return true;
+	/* rel=<space separated list, including 'stylesheet'>; a sheet for
+	 * other media is not worth waiting for */
+	if (rel != NULL && href != NULL &&
+			strcasestr(rel, "stylesheet") != NULL &&
+			strcasestr(rel, "alternate") == NULL &&
+			nsoption_bool(author_level_css) &&
+			(type == NULL || type[0] == '\0' ||
+					strcasecmp(type, "text/css") == 0) &&
+			(media == NULL || html_media_matches(htmlc, media,
+					strlen(media))))
+		error = nsurl_join(htmlc->base_url, href, &joined);
+	free(rel);
+	free(type);
+	free(href);
 
-	if (strcasestr(dom_string_data(rel), "stylesheet") == NULL) {
-		dom_string_unref(rel);
-		return true;
-	} else if (strcasestr(dom_string_data(rel), "alternate") != NULL) {
-		/* Ignore alternate stylesheets */
-		dom_string_unref(rel);
-		return true;
-	}
-	dom_string_unref(rel);
-
-	if (nsoption_bool(author_level_css) == false) {
-		return true;
-	}
-
-	/* type='text/css' or not present */
-	exc = dom_element_get_attribute(node, corestring_dom_type, &type_attr);
-	if (exc == DOM_NO_ERR && type_attr != NULL) {
-		if (!dom_string_caseless_lwc_isequal(type_attr,
-				corestring_lwc_text_css)) {
-			dom_string_unref(type_attr);
-			return true;
-		}
-		dom_string_unref(type_attr);
-	}
-
-	/* media contains 'screen' or 'all' or not present */
-	exc = dom_element_get_attribute(node, corestring_dom_media, &media);
-	if (exc == DOM_NO_ERR && media != NULL) {
-		if (strcasestr(dom_string_data(media), "screen") == NULL &&
-		    strcasestr(dom_string_data(media), "all") == NULL) {
-			dom_string_unref(media);
-			return true;
-		}
-		dom_string_unref(media);
-	}
-
-	/* href='...' */
-	exc = dom_element_get_attribute(node, corestring_dom_href, &href);
-	if (exc != DOM_NO_ERR || href == NULL)
-		return true;
-
-	/* TODO: only the first preferred stylesheets (ie.
-	 * those with a title attribute) should be loaded
-	 * (see HTML4 14.3) */
-
-	ns_error = nsurl_join(htmlc->base_url, dom_string_data(href), &joined);
-	if (ns_error != NSERROR_OK) {
-		dom_string_unref(href);
-		goto no_memory;
-	}
-	dom_string_unref(href);
-
-	NSLOG(netsurf, INFO, "linked stylesheet %i '%s'",
-	      htmlc->stylesheet_count, nsurl_access(joined));
-
-	/* extend stylesheets array to allow for new sheet */
-	stylesheets = realloc(htmlc->stylesheets,
-			      sizeof(struct html_stylesheet) *
-			      (htmlc->stylesheet_count + 1));
-	if (stylesheets == NULL) {
+	if (s != NULL && joined != NULL && s->sheet != NULL && nsurl_compare(
+			hlcache_handle_get_url(s->sheet), joined,
+			NSURL_COMPLETE)) {
+		/* Something else about it changed */
 		nsurl_unref(joined);
-		ns_error = NSERROR_NOMEM;
-		goto no_memory;
+		free(media);
+		return true;
+	}
+	if (s != NULL)
+		remove_sheet(htmlc, s - htmlc->stylesheets);
+	if (joined == NULL) {
+		free(media);
+		return error == NSERROR_OK;
 	}
 
-	htmlc->stylesheets = stylesheets;
-	htmlc->stylesheets[htmlc->stylesheet_count].node = NULL;
-	htmlc->stylesheets[htmlc->stylesheet_count].modified = false;
-	htmlc->stylesheets[htmlc->stylesheet_count].unused = false;
+	NSLOG(netsurf, INFO, "linked stylesheet '%s'", nsurl_access(joined));
+
+	s = add_sheet(htmlc, node);
+	if (s == NULL) {
+		nsurl_unref(joined);
+		free(media);
+		return false;
+	}
+	s->media = media;
 
 	/* start fetch */
 	child.charset = htmlc->encoding;
 	child.quirks = htmlc->base.quirks;
 
-	ns_error = hlcache_handle_retrieve(joined, 0,
+	error = hlcache_handle_retrieve(joined, 0,
 			content_get_url(&htmlc->base),
 			NULL, html_convert_css_callback,
-			htmlc, &child, CONTENT_CSS,
-			&htmlc->stylesheets[htmlc->stylesheet_count].sheet);
-
+			htmlc, &child, CONTENT_CSS, &sheet);
 	nsurl_unref(joined);
-
-	if (ns_error != NSERROR_OK)
-		goto no_memory;
-
-	htmlc->stylesheet_count++;
+	if (error != NSERROR_OK) {
+		remove_sheet(htmlc, s - htmlc->stylesheets);
+		content_broadcast_error(&htmlc->base, error, NULL);
+		return false;
+	}
+	s->sheet = sheet;
 
 	htmlc->base.active++;
 	NSLOG(netsurf, INFO, "%d fetches active", htmlc->base.active);
 
 	return true;
-
-no_memory:
-	content_broadcast_error(&htmlc->base, ns_error, NULL);
-	return false;
 }
 
 
@@ -793,6 +870,9 @@ nserror html_css_free_stylesheets(html_content *html)
 		if (html->stylesheets[i].sheet != NULL) {
 			hlcache_handle_release(html->stylesheets[i].sheet);
 		}
+		if (html->stylesheets[i].own != NULL)
+			css_stylesheet_destroy(html->stylesheets[i].own);
+		free(html->stylesheets[i].media);
 		if (html->stylesheets[i].node != NULL) {
 			dom_node_unref(html->stylesheets[i].node);
 		}
@@ -931,13 +1011,8 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 		css_stylesheet *sheet = NULL;
 		css_origin origin = CSS_ORIGIN_AUTHOR;
 
-		/* Filter out stylesheets for non-screen media. */
-		/* TODO: We should probably pass the sheet in anyway, and let
-		 *       libcss handle the filtering.
-		 */
-		if (hsheet->unused) {
+		if (hsheet->disabled)
 			continue;
-		}
 
 		if (i < STYLESHEET_USER) {
 			origin = CSS_ORIGIN_UA;
@@ -945,19 +1020,14 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 			origin = CSS_ORIGIN_USER;
 		}
 
-		/* One that is still being read has no place in the cascade */
-		if (hsheet->sheet != NULL && content_get_status(
-				hsheet->sheet) == CONTENT_STATUS_DONE) {
-			sheet = nscss_get_stylesheet(hsheet->sheet);
-		}
+		sheet = html_css_sheet(hsheet);
 
 		if (sheet != NULL) {
-			/* TODO: Pass the sheet's full media query, instead of
-			 *       "screen".
-			 */
 			css_ret = css_select_ctx_append_sheet(select_ctx,
 							      sheet,
 							      origin,
+							      hsheet->media != NULL ?
+							      hsheet->media :
 							      "screen");
 			if (css_ret != CSS_OK) {
 				css_select_ctx_destroy(select_ctx);

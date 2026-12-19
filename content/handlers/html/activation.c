@@ -660,6 +660,33 @@ void html_focus_show(html_content *html)
 }
 
 /* exported interface documented in html/activation.h */
+dom_node *html_focus_in_document_of(dom_node *node)
+{
+	html_content *html = html_content_of_node(node);
+
+	return html != NULL ? html->focus_node : NULL;
+}
+
+/* exported interface documented in html/activation.h */
+void html_autofocus(html_content *html)
+{
+	dom_node *root = (dom_node *) html->document;
+	dom_node *node;
+
+	if (html->focus_node != NULL)
+		return;
+	node = next_below(root, dom_node_ref(root));
+	/* Only an element can be asked for an attribute */
+	while (node != NULL && (html_is_focusable(node) == false ||
+			has_attribute(node, "autofocus") == false))
+		node = next_below(root, node);
+	if (node != NULL) {
+		html_focus_to(html, node);
+		dom_node_unref(node);
+	}
+}
+
+/* exported interface documented in html/activation.h */
 void html_focus_to(html_content *html, dom_node *node)
 {
 	dom_node *old = html_focused(html);
@@ -675,6 +702,10 @@ void html_focus_to(html_content *html, dom_node *node)
 	if (html->focus_node != NULL)
 		dom_node_unref(html->focus_node);
 	html->focus_node = node != NULL ? dom_node_ref(node) : NULL;
+	if (old != NULL)
+		html_state_changed(html, old, "focus");
+	if (node != NULL)
+		html_state_changed(html, node, "focus");
 	show_caret(html, node);
 
 	if (old != NULL) {

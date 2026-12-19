@@ -96,6 +96,7 @@ typedef struct html_content {
 	dom_hubbub_parser *parser; /**< Parser object handle */
 	bool parse_completed; /**< Whether the parse has been completed */
 	bool conversion_begun; /**< Whether or not the conversion has begun */
+	bool load_fired; /**< Whether the load event was fired */
 
 	/** Document tree */
 	dom_document *document;
@@ -200,6 +201,11 @@ typedef struct html_content {
 	/** javascript thread in use */
 	struct jsthread *jsthread;
 
+	/** The serial number given to a stylesheet last */
+	uint32_t stylesheet_serial;
+	/** Text of the rules that came and went since styles were selected */
+	char *changed_rules;
+	size_t changed_rules_len;
 	/** Number of entries in stylesheet_content. */
 	unsigned int stylesheet_count;
 	/** Stylesheets. Each may be NULL. */
@@ -395,6 +401,17 @@ bool html_update_layout(html_content *htmlc);
 
 /** The size of a frame's window is up to the document the frame is in */
 void html_update_outer_layout(html_content *htmlc);
+
+/** Have the styles of a document in a frame follow the size of that frame */
+void html_update_frame_size(html_content *htmlc);
+
+/**
+ * Fire load once the page was converted and the scripts that it waits for ran
+ */
+void html_fire_load(html_content *htmlc);
+
+/** How many scripts are being fetched that need not run before the page shows */
+unsigned int html_script_count_async(const html_content *htmlc);
 
 /** Read the size of the window; true if it differs from the last time */
 bool html_get_dimensions(html_content *htmlc);

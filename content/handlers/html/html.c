@@ -234,6 +234,25 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 	return result;
 }
 
+/* exported function documented in html/private.h */
+void html_fire_load(html_content *htmlc)
+{
+	if (htmlc->converting == false || htmlc->load_fired ||
+			htmlc->aborted || html_script_count_async(htmlc) != 0)
+		return;
+	htmlc->load_fired = true;
+
+	/* fire a simple event named load at the Document's Window
+	 * object, but with its target set to the Document object (and
+	 * the currentTarget set to the Window object)
+	 */
+	if (htmlc->jsthread != NULL) {
+		fire_generic_dom_event(corestring_dom_readystatechange,
+				(dom_node *) htmlc->document, false, false);
+		js_fire_event(htmlc->jsthread, "load", htmlc->document, NULL);
+	}
+}
+
 /**
  * Perform post-box-creation conversion of a document
  *
@@ -413,15 +432,7 @@ void html_finish_conversion(html_content *htmlc)
 		return;
 	htmlc->converting = true;
 
-	/* fire a simple event named load at the Document's Window
-	 * object, but with its target set to the Document object (and
-	 * the currentTarget set to the Window object)
-	 */
-	if (htmlc->jsthread != NULL) {
-		fire_generic_dom_event(corestring_dom_readystatechange,
-				(dom_node *) htmlc->document, false, false);
-		js_fire_event(htmlc->jsthread, "load", htmlc->document, NULL);
-	}
+	html_fire_load(htmlc);
 
 	/* convert dom tree to box tree */
 	NSLOG(netsurf, INFO, "DOM to box (%p)", htmlc);
@@ -440,6 +451,7 @@ void html_finish_conversion(html_content *htmlc)
 		return;
 	}
 	html_object_await(htmlc);
+	html_autofocus(htmlc);
 	html_box_convert_done(htmlc, true);
 }
 
@@ -509,6 +521,8 @@ html_create_html_data(html_content *c, const http_parameter *params)
 	c->stylesheets = NULL;
 	c->select_ctx = NULL;
 	c->media.type = CSS_MEDIA_SCREEN;
+	/* Media Queries 4, 6.1: bits of each colour; what we draw has 8 */
+	c->media.color = INTTOFIX(8);
 	c->universal = NULL;
 	c->num_objects = 0;
 	c->object_list = NULL;
@@ -847,23 +861,25 @@ static bool html_convert(struct content *c)
 	return true;
 }
 
+/**
+ * Whether something is being fetched that the page cannot be shown without
+ *
+ * HTML 4.12.1: asynchronous scripts, as all are that script adds, hold up
+ * nothing but the load event.
+ */
+static bool html_is_awaited(const html_content *htmlc)
+{
+	return htmlc->base.active > html_script_count_async(htmlc);
+}
+
 /* Exported interface documented in html_internal.h */
 bool html_can_begin_conversion(html_content *htmlc)
 {
-	unsigned int i;
-
-	/* Cannot begin conversion if we're still fetching stuff */
-	if (htmlc->base.active != 0)
-		return false;
-
-	for (i = 0; i != htmlc->stylesheet_count; i++) {
-		/* Cannot begin conversion if the stylesheets are modified */
-		if (htmlc->stylesheets[i].modified)
-			return false;
-	}
-
-	/* All is good, begin */
-	return true;
+	/* Cannot begin conversion if we're still fetching stuff; a style
+	 * element may have some fetched */
+	if (html_is_awaited(htmlc) == false)
+		html_css_read_styles(htmlc);
+	return html_is_awaited(htmlc) == false;
 }
 
 bool
@@ -1057,7 +1073,7 @@ html_begin_conversion(html_content *htmlc)
 
 	dom_node_unref(html);
 
-	if (htmlc->base.active == 0) {
+	if (html_is_awaited(htmlc) == false) {
 		html_finish_conversion(htmlc);
 	}
 
@@ -1169,11 +1185,26 @@ void html_update_outer_layout(html_content *htmlc)
 
 
 /* exported function documented in html/private.h */
+void html_update_frame_size(html_content *htmlc)
+{
+	if (htmlc->bw == NULL || htmlc->bw->parent == NULL)
+		return;
+	html_update_outer_layout(htmlc);
+	if (htmlc->style_generation != 0 && html_get_dimensions(htmlc)) {
+		htmlc->style_generation++;
+		htmlc->remake_boxes = true;
+		html_dom_changed(htmlc);
+	}
+}
+
+
+/* exported function documented in html/private.h */
 bool html_update_layout(html_content *htmlc)
 {
 	if (htmlc->reflowing)
 		return false;
 	html_update_outer_layout(htmlc);
+	html_css_read_styles(htmlc);
 
 	if ((htmlc->layout == NULL || htmlc->dom_changed) &&
 			html_js_reflow(htmlc) != NSERROR_OK)
