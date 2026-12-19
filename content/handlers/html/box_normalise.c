@@ -145,6 +145,9 @@ calculate_table_row(struct columns *col_info,
 }
 
 
+static bool box_normalise_flex(struct box *flex_container,
+		const struct box *root, html_content *c);
+
 static bool
 box_normalise_table_row(struct box *row,
 			const struct box *root,
@@ -815,7 +818,7 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
 	return true;
 }
 
-static bool box_normalise_flex(
+static bool normalise_flex(
 		struct box *flex_container,
 		const struct box *root,
 		html_content *c)
@@ -1083,9 +1086,19 @@ box_normalise_inline_container(struct box *cont,
 	return true;
 }
 
-/* Exported function documented in html/box_normalise.h */
-bool
-box_normalise_block(struct box *block, const struct box *root, html_content *c)
+/** What is added inside goes with the rest of it */
+static bool box_normalise_flex(struct box *flex_container,
+		const struct box *root, html_content *c)
+{
+	int *outer = box_enter(c, flex_container);
+	bool ok = normalise_flex(flex_container, root, c);
+
+	c->bctx = outer;
+	return ok;
+}
+
+static bool
+normalise_block(struct box *block, const struct box *root, html_content *c)
 {
 	struct box *child;
 	struct box *next_child;
@@ -1203,4 +1216,24 @@ box_normalise_block(struct box *block, const struct box *root, html_content *c)
 	}
 
 	return true;
+}
+
+/* Exported function documented in html/box_normalise.h */
+bool
+box_normalise_block(struct box *block, const struct box *root, html_content *c)
+{
+	int *outer = box_enter(c, block);
+	bool ok = normalise_block(block, root, c);
+
+	c->bctx = outer;
+	return ok;
+}
+
+/* Exported function documented in html/box_normalise.h */
+bool
+box_normalise_contents(struct box *box, const struct box *root, html_content *c)
+{
+	if (box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX)
+		return box_normalise_flex(box, root, c);
+	return box_normalise_block(box, root, c);
 }

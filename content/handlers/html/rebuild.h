@@ -1,0 +1,81 @@
+/*
+ * Copyright 2026 Senfoni Authors
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * NetSurf is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; version 2 of the License.
+ */
+
+/**
+ * \file
+ * Keeping the boxes of a document that changes
+ *
+ * Every element keeps the style it was given. A change marks the styles it can
+ * reach as outdated, judged by the names that the selectors use, and notes
+ * which elements need other boxes. html_js_reflow() then makes again only the
+ * contents of the smallest blocks those boxes are in.
+ */
+
+#ifndef NETSURF_HTML_REBUILD_H
+#define NETSURF_HTML_REBUILD_H
+
+#include <stdbool.h>
+#include <dom/dom.h>
+#include <libcss/libcss.h>
+
+struct box;
+struct html_content;
+
+/**
+ * The computed styles of an element, selected only if they are outdated
+ *
+ * \param c       The document's content
+ * \param n       The element
+ * \param parent  Styles of its parent, or NULL for the root element
+ * \return the styles, for the caller to destroy, or NULL on failure
+ */
+css_select_results *html_style_of(struct html_content *c, dom_node *n,
+		css_select_results *parent);
+
+/**
+ * An attribute of an element changes
+ *
+ * \param name  Its name, or NULL if that is not known
+ * \param prev  Its value before, or NULL
+ * \param next  Its value after, or NULL
+ */
+void html_attribute_changed(struct html_content *c, dom_node *element,
+		dom_string *name, dom_string *prev, dom_string *next);
+
+/** What a pseudo class tells of an element changed, e.g. "checked" */
+void html_state_changed(struct html_content *c, dom_node *element,
+		const char *pseudo);
+
+/** A child was put into a node, or is being taken out */
+void html_child_changed(struct html_content *c, dom_node *parent,
+		dom_node *child, bool inserted);
+
+/** The text of a text node changed */
+void html_text_changed(struct html_content *c, dom_node *text);
+
+/** The stylesheets changed, and with them any style */
+void html_sheets_changed(struct html_content *c);
+
+/** A stylesheet came to those there are */
+void html_sheet_added(struct html_content *c, const css_stylesheet *sheet);
+
+/** Note that a rule counted what comes after an element, see node_count_siblings */
+void html_note_counted_after(dom_node *n);
+
+/** Note that a rule looked whether an element is empty */
+void html_note_asked_empty(dom_node *n);
+
+/** Do not call back for changes any more */
+void html_cancel_rebuild(struct html_content *c);
+
+/** Free what is kept of changes and of boxes that were replaced */
+void html_rebuild_free(struct html_content *c);
+
+#endif

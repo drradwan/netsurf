@@ -49,6 +49,21 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 		const css_unit_ctx *unit_len_ctx,
 		const css_stylesheet *inline_style);
 
+/**
+ * Compose what was selected for an element last with other inherited styles
+ *
+ * \return the styles, or NULL if nothing is kept or on failure
+ */
+css_select_results *nscss_compose_again(nscss_select_ctx *ctx, dom_node *n,
+		const css_unit_ctx *unit_len_ctx);
+
+/** Whether the sheets of a selection context have rules for an element */
+bool nscss_styles_node(nscss_select_ctx *ctx, dom_node *n,
+		const css_media *media, const css_unit_ctx *unit_len_ctx);
+
+/** Drop what libcss keeps on an element, which no longer holds */
+void nscss_forget_node(dom_node *n);
+
 css_computed_style *nscss_get_blank_style(nscss_select_ctx *ctx,
 		const css_unit_ctx *unit_len_ctx,
 		const css_computed_style *parent);

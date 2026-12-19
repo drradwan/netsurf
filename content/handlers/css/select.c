@@ -31,6 +31,7 @@
 #include "css/internal.h"
 #include "css/hints.h"
 #include "css/select.h"
+#include "html/rebuild.h"
 
 static css_error node_name(void *pw, void *node, css_qname *qname);
 static css_error node_classes(void *pw, void *node,
@@ -74,6 +75,9 @@ static css_error node_is_root(void *pw, void *node, bool *match);
 static css_error node_count_siblings(void *pw, void *node,
 		bool same_name, bool after, int32_t *count);
 static css_error node_is_empty(void *pw, void *node, bool *match);
+static css_error style_counts_siblings(void *pw, void *node,
+		bool same_name, bool after, int32_t *count);
+static css_error style_asks_empty(void *pw, void *node, bool *match);
 static css_error node_is_link(void *pw, void *node, bool *match);
 static css_error node_is_hover(void *pw, void *node, bool *match);
 static css_error node_is_active(void *pw, void *node, bool *match);
@@ -117,8 +121,8 @@ static css_select_handler selection_handler = {
 	node_has_attribute_suffix,
 	node_has_attribute_substring,
 	node_is_root,
-	node_count_siblings,
-	node_is_empty,
+	style_counts_siblings,
+	style_asks_empty,
 	node_is_link,
 	node_is_visited,
 	node_is_hover,
@@ -387,39 +391,24 @@ css_error nscss_query_match(nscss_query *query, dom_node *node, bool *match)
 	css_select_handler query_handler = selection_handler;
 
 	query_handler.node_is_visited = query_node_is_visited;
+	query_handler.node_count_siblings = node_count_siblings;
+	query_handler.node_is_empty = node_is_empty;
 
 	return css_select_matches(query->ctx.ctx, node, &unit_ctx, &media,
 			&query_handler, &query->ctx, match);
 }
 
 /**
- * Get style selection results for an element
- * \param ctx             CSS selection context
- * \param n               Element to select for
- * \param media           Permitted media types
- * \param unit_unit_len_ctx    Unit length conversion context
- * \param inline_style    Inline style associated with element, or NULL
- * \return Pointer to selection results (containing computed styles),
- *         or NULL on failure
+ * Complete the styles selected for a node with those it inherits
+ *
+ * \return the styles, or NULL on failure, when they are destroyed
  */
-css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
-		const css_media *media,
-		const css_unit_ctx *unit_len_ctx,
-		const css_stylesheet *inline_style)
+static css_select_results *nscss_compose(nscss_select_ctx *ctx,
+		css_select_results *styles, const css_unit_ctx *unit_len_ctx)
 {
 	css_computed_style *composed;
-	css_select_results *styles;
 	int pseudo_element;
 	css_error error;
-
-	/* Select style for node */
-	error = css_select_style(ctx->ctx, n, unit_len_ctx, media, inline_style,
-			&selection_handler, ctx, &styles);
-
-	if (error != CSS_OK || styles == NULL) {
-		/* Failed selecting partial style -- bail out */
-		return NULL;
-	}
 
 	/* If there's a parent style, compose with partial to obtain
 	 * complete computed style for element */
@@ -473,6 +462,74 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 	}
 
 	return styles;
+}
+
+/**
+ * Get style selection results for an element
+ * \param ctx             CSS selection context
+ * \param n               Element to select for
+ * \param media           Permitted media types
+ * \param unit_unit_len_ctx    Unit length conversion context
+ * \param inline_style    Inline style associated with element, or NULL
+ * \return Pointer to selection results (containing computed styles),
+ *         or NULL on failure
+ */
+css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
+		const css_media *media,
+		const css_unit_ctx *unit_len_ctx,
+		const css_stylesheet *inline_style)
+{
+	css_select_results *styles;
+	css_error error;
+
+	/* Select style for node */
+	error = css_select_style(ctx->ctx, n, unit_len_ctx, media, inline_style,
+			&selection_handler, ctx, &styles);
+
+	if (error != CSS_OK || styles == NULL) {
+		/* Failed selecting partial style -- bail out */
+		return NULL;
+	}
+
+	return nscss_compose(ctx, styles, unit_len_ctx);
+}
+
+/* exported interface documented in content/handlers/css/select.h */
+css_select_results *nscss_compose_again(nscss_select_ctx *ctx, dom_node *n,
+		const css_unit_ctx *unit_len_ctx)
+{
+	css_select_results *styles;
+	void *data;
+
+	if (get_libcss_node_data(ctx, n, &data) != CSS_OK ||
+			css_select_results_from_node_data(data, &styles) !=
+			CSS_OK || styles == NULL)
+		return NULL;
+
+	return nscss_compose(ctx, styles, unit_len_ctx);
+}
+
+/* exported interface documented in content/handlers/css/select.h */
+bool nscss_styles_node(nscss_select_ctx *ctx, dom_node *n,
+		const css_media *media, const css_unit_ctx *unit_len_ctx)
+{
+	bool styles = true;
+
+	css_select_styles_node(ctx->ctx, n, unit_len_ctx, media,
+			&selection_handler, ctx, &styles);
+	return styles;
+}
+
+/* exported interface documented in content/handlers/css/select.h */
+void nscss_forget_node(dom_node *n)
+{
+	void *data;
+
+	if (get_libcss_node_data(NULL, n, &data) != CSS_OK || data == NULL)
+		return;
+	/* this destroys it and has the node drop it */
+	css_libcss_node_data_handler(&selection_handler, CSS_NODE_MODIFIED,
+			NULL, n, NULL, data);
 }
 
 /**
@@ -1394,6 +1451,22 @@ css_error node_count_siblings(void *pw, void *n, bool same_name,
 	return CSS_OK;
 }
 
+/** node_count_siblings for a style, which is outdated when they change */
+static css_error style_counts_siblings(void *pw, void *node,
+		bool same_name, bool after, int32_t *count)
+{
+	if (after)
+		html_note_counted_after(node);
+	return node_count_siblings(pw, node, same_name, after, count);
+}
+
+/** node_is_empty for a style, which is outdated when the node fills */
+static css_error style_asks_empty(void *pw, void *node, bool *match)
+{
+	html_note_asked_empty(node);
+	return node_is_empty(pw, node, match);
+}
+
 /**
  * Callback to determine if a node is empty.
  *
@@ -1927,7 +2000,11 @@ css_error set_libcss_node_data(void *pw, void *node, void *libcss_node_data)
 		return CSS_NOMEM;
 	}
 
-	assert(old_node_data == NULL);
+	if (old_node_data != NULL && old_node_data != libcss_node_data &&
+			libcss_node_data != NULL) {
+		css_libcss_node_data_handler(&selection_handler,
+				CSS_NODE_DELETED, NULL, n, NULL, old_node_data);
+	}
 
 	return CSS_OK;
 }

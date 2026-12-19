@@ -256,6 +256,11 @@ struct gui_window_table {
 	/* Optional entries */
 
 	/**
+	 * Find the size of the screen a window is on, in pixels.
+	 */
+	void (*get_screen_size)(struct gui_window *gw, int *width, int *height);
+
+	/**
 	 * Set the title of a window.
 	 *
 	 * \param gw The gui window to set title of.

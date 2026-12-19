@@ -248,7 +248,8 @@ convert_script_async_cb(hlcache_handle *script,
 	/* if there are no active fetches remaining begin post parse
 	 * conversion
 	 */
-	if (parent->select_ctx == NULL && html_can_begin_conversion(parent)) {
+	if (parent->converting == false &&
+			html_can_begin_conversion(parent)) {
 		html_begin_conversion(parent);
 	}
 

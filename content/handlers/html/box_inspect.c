@@ -501,14 +501,14 @@ box_nearest_text_box(struct box *box,
 		if (child->type == BOX_FLOAT_LEFT ||
 		    child->type == BOX_FLOAT_RIGHT) {
 			c_bx = fx + child->x -
-				scrollbar_get_offset(child->scroll_x);
+				box_scrolled_x(child);
 			c_by = fy + child->y -
-				scrollbar_get_offset(child->scroll_y);
+				box_scrolled_y(child);
 		} else {
 			c_bx = bx + child->x -
-				scrollbar_get_offset(child->scroll_x);
+				box_scrolled_x(child);
 			c_by = by + child->y -
-				scrollbar_get_offset(child->scroll_y);
+				box_scrolled_y(child);
 		}
 		if (child->float_children) {
 			c_fx = c_bx;
@@ -557,8 +557,8 @@ void box_coords(struct box *box, int *x, int *y)
 		} else {
 			box = box->parent;
 		}
-		*x += box->x - scrollbar_get_offset(box->scroll_x);
-		*y += box->y - scrollbar_get_offset(box->scroll_y);
+		*x += box->x - box_scrolled_x(box);
+		*y += box->y - box_scrolled_y(box);
 	}
 }
 
@@ -594,8 +594,8 @@ box_at_point(const css_unit_ctx *unit_len_ctx,
 	while ((box = box_next_xy(box, box_x, box_y, skip_children))) {
 		if (box_contains_point(unit_len_ctx, box, x - *box_x, y - *box_y,
 				       &physically)) {
-			*box_x -= scrollbar_get_offset(box->scroll_x);
-			*box_y -= scrollbar_get_offset(box->scroll_y);
+			*box_x -= box_scrolled_x(box);
+			*box_y -= box_scrolled_y(box);
 
 			if (physically)
 				return box;

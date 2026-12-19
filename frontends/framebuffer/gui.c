@@ -153,6 +153,7 @@ widget_scroll_y(struct gui_window *gw, int y, bool abs)
 	struct browser_widget_s *bwidget = fbtk_get_userpw(gw->browser);
 	int content_width, content_height;
 	int height;
+	const int before = bwidget->pany;
 
 	NSLOG(netsurf, DEEPDEBUG, "window scroll");
 	if (abs) {
@@ -172,8 +173,11 @@ widget_scroll_y(struct gui_window *gw, int y, bool abs)
 
 	/* do not pan off the bottom of the content */
 	if ((bwidget->scrolly + bwidget->pany) > (content_height - height))
-		bwidget->pany = (content_height - height) - bwidget->scrolly;
+		bwidget->pany = max(0, content_height - height) -
+				bwidget->scrolly;
 
+	if (bwidget->pany != before)
+		browser_window_page_scrolled(gw->bw);
 	if (bwidget->pany == 0)
 		return;
 
@@ -191,6 +195,7 @@ widget_scroll_x(struct gui_window *gw, int x, bool abs)
 	struct browser_widget_s *bwidget = fbtk_get_userpw(gw->browser);
 	int content_width, content_height;
 	int width;
+	const int before = bwidget->panx;
 
 	if (abs) {
 		bwidget->panx = x - bwidget->scrollx;
@@ -209,8 +214,11 @@ widget_scroll_x(struct gui_window *gw, int x, bool abs)
 
 	/* do not pan off the right of the content */
 	if ((bwidget->scrollx + bwidget->panx) > (content_width - width))
-		bwidget->panx = (content_width - width) - bwidget->scrollx;
+		bwidget->panx = max(0, content_width - width) -
+				bwidget->scrollx;
 
+	if (bwidget->panx != before)
+		browser_window_page_scrolled(gw->bw);
 	if (bwidget->panx == 0)
 		return;
 
@@ -1892,8 +1900,9 @@ gui_window_get_scroll(struct gui_window *g, int *sx, int *sy)
 {
 	struct browser_widget_s *bwidget = fbtk_get_userpw(g->browser);
 
-	*sx = bwidget->scrollx;
-	*sy = bwidget->scrolly;
+	/* with what was asked for since the last redraw */
+	*sx = bwidget->scrollx + bwidget->panx;
+	*sy = bwidget->scrolly + bwidget->pany;
 
 	return true;
 }
@@ -1941,6 +1950,13 @@ gui_window_get_dimensions(struct gui_window *gw, int *width, int *height)
 }
 
 static void
+gui_window_get_screen_size(struct gui_window *gw, int *width, int *height)
+{
+	*width = fbtk_get_width(fbtk);
+	*height = fbtk_get_height(fbtk);
+}
+
+static void
 gui_window_update_extent(struct gui_window *gw)
 {
 	int w, h;
@@ -1951,6 +1967,10 @@ gui_window_update_extent(struct gui_window *gw)
 
 	fbtk_set_scroll_parameters(gw->vscroll, 0, h,
 			fbtk_get_height(gw->browser), 100);
+
+	/* A page that became shorter is not shown past its end */
+	widget_scroll_x(gw, 0, false);
+	widget_scroll_y(gw, 0, false);
 }
 
 static void
@@ -2156,6 +2176,7 @@ static struct gui_window_table framebuffer_window_table = {
 	.get_scroll = gui_window_get_scroll,
 	.set_scroll = gui_window_set_scroll,
 	.get_dimensions = gui_window_get_dimensions,
+	.get_screen_size = gui_window_get_screen_size,
 	.event = gui_window_event,
 
 	.set_url = gui_window_set_url,

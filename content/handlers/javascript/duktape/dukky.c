@@ -1681,3 +1681,8 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
 	dukky_leave_thread(thread);
 	return true;
 }
+
+void js_layout_changed(jsthread *thread)
+{
+	(void)thread; /* nothing here observes the layout */
+}

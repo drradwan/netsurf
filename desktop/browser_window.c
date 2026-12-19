@@ -4799,3 +4799,12 @@ nserror browser_window_show_certificates(struct browser_window *bw)
 
 	return res;
 }
+
+
+/* exported interface, documented in netsurf/browser_window.h */
+void browser_window_page_scrolled(struct browser_window *bw)
+{
+	if (bw->current_content != NULL &&
+			content_get_type(bw->current_content) == CONTENT_HTML)
+		html_page_scrolled(bw->current_content);
+}

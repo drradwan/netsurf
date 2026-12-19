@@ -124,8 +124,33 @@ typedef struct html_content {
 	/** Whether an initial layout has been done */
 	bool had_initial_layout;
 
+	/** Whether the window has shown any of it */
+	bool painted;
+
 	/** Whether the document changed since the boxes were made from it */
 	bool dom_changed;
+
+	/** Whether the document is being turned into what is shown, or was */
+	bool converting;
+
+	/** What to make again of the boxes, see html/rebuild.c */
+	bool remake_boxes;	/**< All of them */
+	dom_node **changed;	/**< Elements that changed */
+	unsigned int changed_count;
+	unsigned int changed_size;
+	/** Raised when no style that was selected before holds any more */
+	uint32_t style_generation;
+	/** The boxes are yet to be laid out */
+	bool layout_wanted;
+	/** Boxes and controls that were replaced, to be freed */
+	int *replaced_boxes;
+	struct textarea **replaced_textareas;
+	unsigned int replaced_textareas_count;
+	/** Nodes that were scrolled and are yet to be told */
+	dom_node **scrolled;
+	unsigned int scrolled_count;
+	/** What replaced boxes leave to the new ones */
+	struct box_heirloom *heirlooms;
 
 	/** The focused element, or NULL for the body */
 	dom_node *focus_node;
@@ -150,10 +175,6 @@ typedef struct html_content {
 
 	/** A talloc context purely for the render box tree */
 	int *bctx;
-	/** A context pointer for the box conversion, NULL if no conversion
-	 * is in progress.
-	 */
-	void *box_conversion_context;
 	/** Box tree, or NULL. */
 	struct box *layout;
 	/** Document background colour. */
@@ -358,9 +379,28 @@ void html_dom_changed(html_content *htmlc);
 bool html_media_matches(html_content *htmlc, const char *query, size_t len);
 
 /**
- * Rebuild box tree from DOM and relayout after JS mutations.
+ * Make the boxes that changes to the document outdated again, or all if there
+ * are none yet, and lay the document out if it is shown
  */
 nserror html_js_reflow(html_content *htmlc);
+
+/**
+ * Bring the boxes and their layout up to date, for script that measures
+ *
+ * Boxes from before the call are gone when control is back in the main loop.
+ *
+ * \return false if there is no layout, as while the base stylesheet loads
+ */
+bool html_update_layout(html_content *htmlc);
+
+/** The size of a frame's window is up to the document the frame is in */
+void html_update_outer_layout(html_content *htmlc);
+
+/** Read the size of the window; true if it differs from the last time */
+bool html_get_dimensions(html_content *htmlc);
+
+/** Free a textarea that may be in use up the call stack */
+void html_free_textarea_later(html_content *htmlc, struct textarea *ta);
 
 
 /* in html/redraw.c */

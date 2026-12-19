@@ -73,34 +73,19 @@
 #define NETSURF_HTML_BOX_CONSTRUCT_H
 
 /**
- * Construct a box tree from a dom and html content
+ * Construct all boxes of a document
  *
- * \param n dom document
- * \param c content of type CONTENT_HTML to construct box tree in
- * \param cb callback to report conversion completion
- * \param box_conversion_context pointer that recives the conversion context
- * \return netsurf error code indicating status of call
+ * \param root  Root element
+ * \param c     Content, whose layout and bctx are set
  */
-nserror dom_to_box(struct dom_node *n, struct html_content *c, box_construct_complete_cb cb, void **box_conversion_context);
+nserror box_make_tree(struct dom_node *root, struct html_content *c);
 
 /**
- * Synchronously convert a DOM tree to a box tree.
+ * Construct what is in a box that has its own element, and nothing in it
  *
- * Like dom_to_box() but runs to completion without yielding.
- * Used for rebuilding the box tree after JS DOM mutations.
- *
- * \param n dom document element
- * \param c content of type CONTENT_HTML
- * \return netsurf error code
+ * \param box  A block, table cell or flex container of the content's layout
  */
-nserror dom_to_box_sync(struct dom_node *n, struct html_content *c);
-
-
-/**
- * aborts any ongoing box construction
- */
-nserror cancel_dom_to_box(void *box_conversion_context);
-
+nserror box_make_contents(struct box *box, struct html_content *c);
 
 /**
  * Retrieve the box for a dom node, if there is one

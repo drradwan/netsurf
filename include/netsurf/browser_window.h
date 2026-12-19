@@ -605,6 +605,14 @@ void browser_window_set_position(struct browser_window *bw, int x, int y);
 
 
 /**
+ * Tell a browser window that the frontend scrolled it
+ *
+ * \param bw The browser window
+ */
+void browser_window_page_scrolled(struct browser_window *bw);
+
+
+/**
  * Set drag type for a browser window, and inform front end
  *
  * \param  bw     browser window to set the type of the current drag for

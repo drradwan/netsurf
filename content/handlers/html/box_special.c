@@ -269,7 +269,7 @@ box_create_frameset(struct content_html_frames *f,
 	f->cols = cols;
 	f->rows = rows;
 	f->scrolling = BW_SCROLLING_NO;
-	f->children = talloc_array(content->bctx, struct content_html_frames,
+	f->children = talloc_array(f, struct content_html_frames,
 								(rows * cols));
 
 	talloc_set_destructor(f->children, box_frames_talloc_destructor);
@@ -403,7 +403,7 @@ box_create_frameset(struct content_html_frames *f,
 			/* fill in specified values */
 			err = dom_element_get_attribute(c, corestring_dom_name, &s);
 			if (err == DOM_NO_ERR && s != NULL) {
-				frame->name = talloc_strdup(content->bctx,
+				frame->name = talloc_strdup(f->children,
 						dom_string_data(s));
 				dom_string_unref(s);
 			}
@@ -596,14 +596,16 @@ box_input_text(html_content *html, struct box *box, struct dom_node *node)
  *
  * \param  control  select containing the &lt;option&gt;
  * \param  n	    xml element node for &lt;option&gt;
+ * \param  again    the control had options, so ask for what is selected now
  * \return  true on success, false on memory exhaustion
  */
-static bool box_select_add_option(struct form_control *control, dom_node *n)
+static bool box_select_add_option(struct form_control *control, dom_node *n,
+		bool again)
 {
 	char *value = NULL;
 	char *text = NULL;
 	char *text_nowrap = NULL;
-	bool selected;
+	bool selected = false;
 	dom_string *content, *s;
 	dom_exception err;
 
@@ -632,7 +634,11 @@ static bool box_select_add_option(struct form_control *control, dom_node *n)
 	if (value == NULL)
 		goto no_memory;
 
-	if (dom_element_has_attribute(n, corestring_dom_selected, &selected) != DOM_NO_ERR) {
+	if (again) {
+		dom_html_option_element_get_selected(
+				(dom_html_option_element *) n, &selected);
+	} else if (dom_element_has_attribute(n, corestring_dom_selected,
+			&selected) != DOM_NO_ERR) {
 		/* Assume not selected if we can't read the attribute presence */
 		selected = false;
 	}
@@ -1000,7 +1006,7 @@ box_frameset(dom_node *n,
 		return true;
 	}
 
-	content->frameset = talloc_zero(content->bctx,
+	content->frameset = talloc_zero(NULL,
 					struct content_html_frames);
 	if (!content->frameset) {
 		return false;
@@ -1064,7 +1070,8 @@ box_iframe(dom_node *n,
 	}
 
 	/* create a new iframe */
-	iframe = talloc(content->bctx, struct content_html_iframe);
+	/* It outlives neither the box, see forget_box(), nor the content */
+	iframe = talloc(NULL, struct content_html_iframe);
 	if (iframe == NULL) {
 		nsurl_unref(url);
 		return false;
@@ -1087,7 +1094,7 @@ box_iframe(dom_node *n,
 	/* fill in specified values */
 	err = dom_element_get_attribute(n, corestring_dom_name, &s);
 	if (err == DOM_NO_ERR && s != NULL) {
-		iframe->name = talloc_strdup(content->bctx, dom_string_data(s));
+		iframe->name = talloc_strdup(iframe, dom_string_data(s));
 		dom_string_unref(s);
 	}
 
@@ -1655,30 +1662,16 @@ box_pre(dom_node *n,
 }
 
 
-/**
- * Option selector [17.6].
- */
+/** Add the options of a select element to a control that has none */
 static bool
-box_select(dom_node *n,
-	   html_content *content,
-	   struct box *box,
-	   bool *convert_children)
+box_select_add_options(struct form_control *control, dom_node *n, bool again)
 {
-	struct box *inline_container;
-	struct box *inline_box;
-	struct form_control *gadget;
 	dom_node *c, *c2;
 	dom_node *next, *next2;
 	dom_exception err;
 
-	gadget = html_forms_get_control_for_node(content->forms, n);
-	if (gadget == NULL)
-		return false;
-
-	gadget->html = content;
 	err = dom_node_get_first_child(n, &c);
 	if (err != DOM_NO_ERR) {
-		form_free_control(gadget);
 		return false;
 	}
 
@@ -1688,7 +1681,6 @@ box_select(dom_node *n,
 		err = dom_node_get_node_name(c, &name);
 		if (err != DOM_NO_ERR) {
 			dom_node_unref(c);
-			form_free_control(gadget);
 			return false;
 		}
 
@@ -1696,9 +1688,8 @@ box_select(dom_node *n,
 				corestring_lwc_option)) {
 			dom_string_unref(name);
 
-			if (box_select_add_option(gadget, c) == false) {
+			if (box_select_add_option(control, c, again) == false) {
 				dom_node_unref(c);
-				form_free_control(gadget);
 				return false;
 			}
 		} else if (dom_string_caseless_lwc_isequal(name,
@@ -1708,7 +1699,6 @@ box_select(dom_node *n,
 			err = dom_node_get_first_child(c, &c2);
 			if (err != DOM_NO_ERR) {
 				dom_node_unref(c);
-				form_free_control(gadget);
 				return false;
 			}
 
@@ -1719,7 +1709,6 @@ box_select(dom_node *n,
 				if (err != DOM_NO_ERR) {
 					dom_node_unref(c2);
 					dom_node_unref(c);
-					form_free_control(gadget);
 					return false;
 				}
 
@@ -1727,11 +1716,10 @@ box_select(dom_node *n,
 						corestring_lwc_option)) {
 					dom_string_unref(c2_name);
 
-					if (box_select_add_option(gadget,
-							c2) == false) {
+					if (box_select_add_option(control, c2,
+							again) == false) {
 						dom_node_unref(c2);
 						dom_node_unref(c);
-						form_free_control(gadget);
 						return false;
 					}
 				} else {
@@ -1742,7 +1730,6 @@ box_select(dom_node *n,
 				if (err != DOM_NO_ERR) {
 					dom_node_unref(c2);
 					dom_node_unref(c);
-					form_free_control(gadget);
 					return false;
 				}
 
@@ -1756,12 +1743,88 @@ box_select(dom_node *n,
 		err = dom_node_get_next_sibling(c, &next);
 		if (err != DOM_NO_ERR) {
 			dom_node_unref(c);
-			form_free_control(gadget);
 			return false;
 		}
 
 		dom_node_unref(c);
 		c = next;
+	}
+
+	return true;
+}
+
+
+/**
+ * Bring the options of a control up to date with its element
+ *
+ * The boxes are made again whenever the document changes, mostly without any
+ * change to the options. Then the control keeps them, and its menu with them.
+ */
+static bool
+box_select_update_options(html_content *content, struct form_control *gadget,
+		dom_node *n)
+{
+	struct form_control fresh;
+	struct form_option *a, *b, *next;
+	bool same;
+
+	if (gadget->data.select.items == NULL)
+		return box_select_add_options(gadget, n, false);
+
+	memset(&fresh, 0, sizeof(fresh));
+	fresh.type = GADGET_SELECT;
+	fresh.data.select.multiple = gadget->data.select.multiple;
+	if (box_select_add_options(&fresh, n, true) == false)
+		return false;
+
+	a = gadget->data.select.items;
+	b = fresh.data.select.items;
+	while (a != NULL && b != NULL && a->node == b->node &&
+			strcmp(a->text, b->text) == 0 &&
+			strcmp(a->value, b->value) == 0) {
+		a = a->next;
+		b = b->next;
+	}
+	same = a == NULL && b == NULL;
+	a = same ? fresh.data.select.items : gadget->data.select.items;
+	if (same == false) {
+		if (content->visible_select_menu == gadget)
+			content->visible_select_menu = NULL;
+		if (gadget->data.select.menu != NULL)
+			form_free_select_menu(gadget);
+		gadget->data.select = fresh.data.select;
+	}
+	for (; a != NULL; a = next) {
+		next = a->next;
+		free(a->text);
+		free(a->value);
+		free(a);
+	}
+	return true;
+}
+
+
+/**
+ * Option selector [17.6].
+ */
+static bool
+box_select(dom_node *n,
+	   html_content *content,
+	   struct box *box,
+	   bool *convert_children)
+{
+	struct box *inline_container;
+	struct box *inline_box;
+	struct form_control *gadget;
+
+	gadget = html_forms_get_control_for_node(content->forms, n);
+	if (gadget == NULL)
+		return false;
+
+	gadget->html = content;
+	if (box_select_update_options(content, gadget, n) == false) {
+		form_free_control(gadget);
+		return false;
 	}
 
 	if (gadget->data.select.num_items == 0) {

@@ -55,8 +55,9 @@ bool html_fetch_object(struct html_content *c, struct nsurl *url, struct box *bo
  * the main loop.
  *
  * \param html The html content whose box tree is to be replaced.
+ * \param flagged_only Only those in boxes within one that is flagged REMAKE
  */
-void html_object_retire_objects(struct html_content *html);
+void html_object_retire_objects(struct html_content *html, bool flagged_only);
 
 /**
  * Put the objects that had arrived before into the boxes they were given to
@@ -64,6 +65,14 @@ void html_object_retire_objects(struct html_content *html);
  * \param html The html content whose box tree was replaced.
  */
 void html_object_show_kept(struct html_content *html);
+
+/**
+ * Have the conversion of the document to boxes wait for what its boxes fetch
+ *
+ * Boxes that script asked for before the conversion fetch objects that the
+ * conversion does not wait for.
+ */
+void html_object_await(struct html_content *html);
 
 /**
  * release memory of content objects associated with a HTML content

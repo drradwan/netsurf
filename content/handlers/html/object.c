@@ -205,6 +205,18 @@ static void html_object_layout_soon(html_content *c)
 }
 
 
+/** An object is complete or failed */
+static void html_object_arrived(html_content *c, struct content_html_object *o)
+{
+	o->loading = false;
+	if (o->active) {
+		o->active = false;
+		c->base.active--;
+		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
+	}
+}
+
+
 /**
  * Callback for hlcache_handle_retrieve() for objects with a box.
  */
@@ -258,19 +270,16 @@ html_object_callback(hlcache_handle *object,
 
 			/* Adjust parent content for new object size */
 			html_object_done(box, object, o->background);
-			if (c->base.status == CONTENT_STATUS_READY ||
-					c->base.status == CONTENT_STATUS_DONE)
-				content__reformat(&c->base, false,
-						c->base.available_width,
-						c->base.available_height);
+			/* A background has no say in the layout */
+			if (o->background == false && (c->base.status ==
+					CONTENT_STATUS_READY ||
+					c->base.status == CONTENT_STATUS_DONE))
+				html_object_layout_soon(c);
 		}
 		break;
 
 	case CONTENT_MSG_DONE:
-		o->active = false;
-		o->loading = false;
-		c->base.active--;
-		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
+		html_object_arrived(c, o);
 
 		html_object_done(box, object, o->background);
 
@@ -309,10 +318,7 @@ html_object_callback(hlcache_handle *object,
 
 		o->content = NULL;
 
-		o->active = false;
-		o->loading = false;
-		c->base.active--;
-		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
+		html_object_arrived(c, o);
 
 		html_object_failed(box, c, o->background);
 
@@ -730,12 +736,7 @@ nserror html_object_abort_objects(html_content *htmlc)
 			hlcache_handle_abort(object->content);
 			hlcache_handle_release(object->content);
 			object->content = NULL;
-			if (object->box != NULL) {
-				object->active = false;
-				htmlc->base.active--;
-				NSLOG(netsurf, INFO, "%d fetches active",
-				      htmlc->base.active);
-			}
+			html_object_arrived(htmlc, object);
 			break;
 
 		}
@@ -799,9 +800,10 @@ static void html_object_free_retired(void *pw)
 
 
 /* exported interface documented in html/object.h */
-void html_object_retire_objects(html_content *html)
+void html_object_retire_objects(html_content *html, bool flagged_only)
 {
 	struct content_html_object *object;
+	bool any = false;
 
 	for (object = html->object_list;
 	     object != NULL;
@@ -809,16 +811,43 @@ void html_object_retire_objects(html_content *html)
 		if (object->box == NULL)
 			continue; /* fetched for no box, or retired before */
 
+		if (flagged_only) {
+			struct box *box = object->box->parent;
+
+			while (box != NULL && (box->flags & REMAKE) == 0)
+				box = box->parent;
+			if (box == NULL)
+				continue;
+		}
+
 		if (object->active) {
 			object->active = false;
 			html->base.active--;
 		}
 		guit->misc->schedule(-1, html_object_refresh, object);
 		object->box = NULL;
-		object->retired = true;
+		object->retired = any = true;
 	}
 
-	guit->misc->schedule(0, html_object_free_retired, html);
+	if (any)
+		guit->misc->schedule(0, html_object_free_retired, html);
+}
+
+
+/* exported interface documented in html/object.h */
+void html_object_await(html_content *html)
+{
+	struct content_html_object *object;
+
+	for (object = html->object_list;
+	     object != NULL;
+	     object = object->next) {
+		if (object->box != NULL && object->loading &&
+				object->active == false) {
+			object->active = true;
+			html->base.active++;
+		}
+	}
 }
 
 
@@ -830,6 +859,9 @@ void html_object_show_kept(html_content *html)
 	for (object = html->object_list;
 	     object != NULL;
 	     object = object->next) {
+		if (object->kept == false)
+			continue;
+		object->kept = false;
 		if (object->box != NULL && object->content != NULL &&
 				object->loading == false)
 			html_object_done(object->box, object->content,
@@ -867,9 +899,10 @@ static bool html_object_keep(html_content *c, nsurl *url, struct box *box,
 	c->object_list = object;
 
 	object->retired = false;
+	object->kept = true;
 	object->box = box;
 	object->background = background;
-	if (object->loading) {
+	if (object->loading && c->converting) {
 		object->active = true;
 		c->base.active++;
 	}
@@ -968,7 +1001,7 @@ html_fetch_object(html_content *c,
 	c->object_list = object;
 
 	c->num_objects++;
-	if (box != NULL) {
+	if (box != NULL && c->converting) {
 		object->active = true;
 		c->base.active++;
 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);

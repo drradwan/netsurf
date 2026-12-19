@@ -91,6 +91,9 @@ struct html_script {
 /**
  * An object (img, object, etc. tag) in a CONTENT_HTML document.
  */
+/** The window a page is in was scrolled */
+void html_page_scrolled(struct hlcache_handle *h);
+
 struct content_html_object {
 	struct content *parent;		/**< Parent document */
 	struct content_html_object *next; /**< Next in chain */
@@ -105,6 +108,7 @@ struct content_html_object {
 	struct nsurl *url; /**< What was asked for. */
 	bool retired; /**< Its box tree was replaced; see
 			   html_object_retire_objects(). */
+	bool kept; /**< Taken over by a new box, which may not show it yet */
 };
 
 

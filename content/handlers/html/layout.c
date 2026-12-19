@@ -887,8 +887,10 @@ layout_minmax_inline_container(struct box *inline_container,
 	assert(inline_container->type == BOX_INLINE_CONTAINER);
 
 	/* check if the widths have already been calculated */
-	if (inline_container->max_width != UNKNOWN_MAX_WIDTH)
+	if (inline_container->max_width != UNKNOWN_MAX_WIDTH) {
+		*has_height = (inline_container->flags & HAS_HEIGHT) != 0;
 		return;
+	}
 
 	*has_height = false;
 
@@ -906,6 +908,10 @@ layout_minmax_inline_container(struct box *inline_container,
 
 	inline_container->min_width = min;
 	inline_container->max_width = max;
+	if (*has_height)
+		inline_container->flags |= HAS_HEIGHT;
+	else
+		inline_container->flags &= ~HAS_HEIGHT;
 
 	assert(0 <= inline_container->min_width &&
 			inline_container->min_width <=
@@ -2452,7 +2458,7 @@ layout_text_box_split(html_content *content,
 		space_width = 0;
 
 	/* Create clone of split_box, c2 */
-	c2 = talloc_memdup(content->bctx, split_box, sizeof *c2);
+	c2 = talloc_memdup(split_box, split_box, sizeof *c2);
 	if (!c2)
 		return false;
 	c2->flags |= CLONE;
@@ -4471,7 +4477,7 @@ layout__set_numerical_marker_text(
 		LIST_MARKER_SIZE = 20,
 	};
 
-	marker->text = talloc_array(content->bctx, char, LIST_MARKER_SIZE);
+	marker->text = talloc_array(marker, char, LIST_MARKER_SIZE);
 	if (marker->text == NULL) {
 		return;
 	}
@@ -4482,7 +4488,7 @@ layout__set_numerical_marker_text(
 		if (counter_len > LIST_MARKER_SIZE) {
 			/* Use computed size as marker did not fit in
 			 * default allocation. */
-			marker->text = talloc_realloc(content->bctx,
+			marker->text = talloc_realloc(marker,
 					marker->text,
 					char,
 					counter_len);

@@ -59,6 +59,7 @@
 #include "html/form_internal.h"
 #include "html/private.h"
 #include "html/imagemap.h"
+#include "html/geometry.h"
 #include "html/interaction.h"
 
 /**
@@ -766,11 +767,11 @@ get_mouse_action_node(html_content *html,
 			}
 
 			padding_left = box_x +
-					scrollbar_get_offset(box->scroll_x);
+					box_scrolled_x(box);
 			padding_right = padding_left + box->padding[LEFT] +
 					box->width + box->padding[RIGHT];
 			padding_top = box_y +
-					scrollbar_get_offset(box->scroll_y);
+					box_scrolled_y(box);
 			padding_bottom = padding_top + box->padding[TOP] +
 					box->height + box->padding[BOTTOM];
 
@@ -1665,6 +1666,7 @@ void html_overflow_scroll_callback(void *client_data,
 
 	switch(scrollbar_data->msg) {
 	case SCROLLBAR_MSG_MOVED:
+		html_was_scrolled(html, box);
 
 		if (html->reflowing == true) {
 			/* Can't redraw during layout, and it will

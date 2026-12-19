@@ -152,8 +152,23 @@ box_create(css_select_results *styles,
 	box->object_params = NULL;
 	box->iframe = NULL;
 	box->node = NULL;
+	box->scroll_to_x = box->scroll_to_y = 0;
+	box->inner = NULL;
 
 	return box;
+}
+
+
+/* Exported function documented in html/box.h */
+int *box_enter(struct html_content *c, struct box *box)
+{
+	int *outer = c->bctx;
+
+	if (box->inner == NULL)
+		box->inner = talloc_zero(box, int);
+	if (box->inner != NULL)
+		c->bctx = box->inner;
+	return outer;
 }
 
 
@@ -235,14 +250,9 @@ void box_free_box(struct box *box)
 	if (!(box->flags & CLONE)) {
 		if (box->gadget)
 			form_free_control(box->gadget);
-		if (box->scroll_x != NULL)
-			scrollbar_destroy(box->scroll_x);
-		if (box->scroll_y != NULL)
-			scrollbar_destroy(box->scroll_y);
-		if (box->styles != NULL)
-			css_select_results_destroy(box->styles);
 	}
 
+	/* the destructor frees the rest */
 	talloc_free(box);
 }
 
@@ -265,6 +275,8 @@ box_handle_scrollbars(struct content *c,
 		free(data);
 		box->scroll_x = NULL;
 	}
+	if (!bottom)
+		box->scroll_to_x = 0;
 
 	if (!right && box->scroll_y != NULL) {
 		data = scrollbar_get_data(box->scroll_y);
@@ -272,6 +284,8 @@ box_handle_scrollbars(struct content *c,
 		free(data);
 		box->scroll_y = NULL;
 	}
+	if (!right)
+		box->scroll_to_y = 0;
 
 	if (!bottom && !right) {
 		return NSERROR_OK;
@@ -307,6 +321,10 @@ box_handle_scrollbars(struct content *c,
 			if (res != NSERROR_OK) {
 				return res;
 			}
+			if (box->scroll_to_y != 0)
+				scrollbar_set(box->scroll_y, box->scroll_to_y,
+						false);
+			box->scroll_to_y = 0;
 		} else  {
 			scrollbar_set_extents(box->scroll_y,
 					      visible_height,
@@ -332,6 +350,10 @@ box_handle_scrollbars(struct content *c,
 			if (res != NSERROR_OK) {
 				return res;
 			}
+			if (box->scroll_to_x != 0)
+				scrollbar_set(box->scroll_x, box->scroll_to_x,
+						false);
+			box->scroll_to_x = 0;
 		} else {
 			scrollbar_set_extents(box->scroll_x,
 					visible_width -

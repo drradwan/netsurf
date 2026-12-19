@@ -30,6 +30,7 @@
 #include "desktop/textarea.h"
 
 #include "html/activation.h"
+#include "html/rebuild.h"
 #include "html/box.h"
 #include "html/box_construct.h"
 #include "html/box_inspect.h"
@@ -270,6 +271,8 @@ static void set_one_checked(html_content *html, dom_node *input, bool checked)
 
 	dom_html_input_element_set_checked((dom_html_input_element *) input,
 			checked);
+	if (html != NULL)
+		html_state_changed(html, input, "checked");
 
 	control = html != NULL ? control_of(html, input) : NULL;
 	if (control != NULL) {
@@ -339,10 +342,6 @@ void html_input_set_checked(dom_node *input, bool checked)
 		}
 	}
 	set_one_checked(html, input, checked);
-
-	/* a rule with :checked may apply now */
-	if (html != NULL)
-		html_dom_changed(html);
 }
 
 /* exported interface documented in html/activation.h */

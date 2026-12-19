@@ -46,6 +46,14 @@ struct box * box_create(css_select_results *styles, css_computed_style *style, b
 
 
 /**
+ * Have what is allocated for a content's boxes go with the inside of a box
+ *
+ * \return the context to put back into the content's bctx afterwards
+ */
+int *box_enter(struct html_content *c, struct box *box);
+
+
+/**
  * Add a child to a box tree node.
  *
  * \param parent box giving birth

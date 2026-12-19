@@ -44,6 +44,7 @@
 #include "html/box_construct.h"
 #include "html/form_internal.h"
 #include "html/dom_event.h"
+#include "html/rebuild.h"
 #include "html/image_events.h"
 
 
@@ -576,6 +577,30 @@ static void html_process_inserted(html_content *htmlc, dom_node *node)
 }
 
 
+/** Pass on that a node was put into another or is taken out of it */
+static void tell_of_child(html_content *htmlc, struct dom_event *evt,
+		bool inserted)
+{
+	dom_event_target *node = NULL;
+	dom_node *parent = NULL;
+	dom_node_type type;
+
+	if (dom_event_get_target(evt, &node) != DOM_NO_ERR || node == NULL)
+		return;
+	/* an attribute is told of as DOMAttrModified too */
+	if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
+			type != DOM_ATTRIBUTE_NODE) {
+		dom_mutation_event_get_related_node(evt, &parent);
+		if (parent != NULL) {
+			html_child_changed(htmlc, parent, (dom_node *) node,
+					inserted);
+			dom_node_unref(parent);
+		}
+	}
+	dom_node_unref(node);
+}
+
+
 /**
  * callback for DOMNodeInserted end type
  */
@@ -586,6 +611,8 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 	dom_node_type type;
 	dom_exception exc;
 	html_content *htmlc = pw;
+
+	tell_of_child(htmlc, evt, true);
 
 	exc = dom_event_get_target(evt, &node);
 	if ((exc != DOM_NO_ERR) || (node == NULL)) {
@@ -658,8 +685,6 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 	dom_exception exc;
 	html_content *htmlc = pw;
 
-	html_dom_changed(htmlc);
-
 	exc = dom_event_get_target(evt, &node);
 	if ((exc == DOM_NO_ERR) && (node != NULL)) {
 		if (htmlc->title == (dom_node *)node) {
@@ -716,6 +741,52 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 }
 
 
+/** callback for DOMAttrModified end type */
+static void
+dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
+{
+	dom_event_target *node = NULL;
+	dom_string *name = NULL, *prev = NULL, *next = NULL;
+
+	if (dom_event_get_target(evt, &node) != DOM_NO_ERR || node == NULL)
+		return;
+	dom_mutation_event_get_attr_name(evt, &name);
+	dom_mutation_event_get_prev_value(evt, &prev);
+	dom_mutation_event_get_new_value(evt, &next);
+
+	html_attribute_changed(pw, (dom_node *) node, name, prev, next);
+
+	if (name != NULL)
+		dom_string_unref(name);
+	if (prev != NULL)
+		dom_string_unref(prev);
+	if (next != NULL)
+		dom_string_unref(next);
+	dom_node_unref(node);
+}
+
+
+/** callback for DOMCharacterDataModified end type */
+static void
+dom_default_action_DOMCharacterDataModified_cb(struct dom_event *evt, void *pw)
+{
+	dom_event_target *node = NULL;
+
+	if (dom_event_get_target(evt, &node) == DOM_NO_ERR && node != NULL) {
+		html_text_changed(pw, (dom_node *) node);
+		dom_node_unref(node);
+	}
+}
+
+
+/** callback for DOMNodeRemoved end type */
+static void
+dom_default_action_DOMNodeRemoved_cb(struct dom_event *evt, void *pw)
+{
+	tell_of_child(pw, evt, false);
+}
+
+
 /**
  * callback for default action finished
  */
@@ -745,6 +816,15 @@ html_dom_event_fetcher(dom_string *type,
 			return dom_default_action_DOMNodeInsertedIntoDocument_cb;
 		} else if (dom_string_isequal(type, corestring_dom_DOMSubtreeModified)) {
 			return dom_default_action_DOMSubtreeModified_cb;
+		} else if (dom_string_isequal(type,
+				corestring_dom_DOMAttrModified)) {
+			return dom_default_action_DOMAttrModified_cb;
+		} else if (dom_string_isequal(type,
+				corestring_dom_DOMNodeRemoved)) {
+			return dom_default_action_DOMNodeRemoved_cb;
+		} else if (dom_string_isequal(type,
+				corestring_dom_DOMCharacterDataModified)) {
+			return dom_default_action_DOMCharacterDataModified_cb;
 		}
 	} else if (phase == DOM_DEFAULT_ACTION_FINISHED) {
 		return dom_default_action_finished_cb;

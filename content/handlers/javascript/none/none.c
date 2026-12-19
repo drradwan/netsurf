@@ -78,3 +78,8 @@ void js_handle_new_element(jsthread *thread, struct dom_element *node)
 void js_event_cleanup(jsthread *thread, struct dom_event *evt)
 {
 }
+
+void js_layout_changed(jsthread *thread)
+{
+	(void)thread; /* nothing here observes the layout */
+}

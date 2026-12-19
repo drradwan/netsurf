@@ -63,4 +63,7 @@
  */
 bool box_normalise_block(struct box *block, const struct box *root, struct html_content *c);
 
+/** The same for a box of any type that box_make_contents() takes */
+bool box_normalise_contents(struct box *box, const struct box *root, struct html_content *c);
+
 #endif

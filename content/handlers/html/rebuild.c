@@ -1,0 +1,1331 @@
+/*
+ * Copyright 2026 Senfoni Authors
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * NetSurf is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; version 2 of the License.
+ */
+
+/**
+ * \file
+ * Keeping the boxes of a document that changes, see rebuild.h
+ */
+
+#include <assert.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <nsutils/time.h>
+
+#include "utils/corestrings.h"
+#include "utils/log.h"
+#include "utils/nsoption.h"
+#include "utils/talloc.h"
+#include "utils/utils.h"
+#include "netsurf/misc.h"
+#include "content/content_protected.h"
+#include "css/select.h"
+#include "css/utils.h"
+#include "netsurf/browser_window.h"
+#include "desktop/browser_private.h"
+#include "desktop/gui_internal.h"
+#include "desktop/scrollbar.h"
+#include "desktop/textarea.h"
+
+#include "html/html.h"
+#include "html/private.h"
+#include "html/activation.h"
+#include "html/box.h"
+#include "html/box_construct.h"
+#include "html/css.h"
+#include "html/form_internal.h"
+#include "html/layout.h"
+#include "html/object.h"
+#include "html/rebuild.h"
+
+/** What has to be made again for an element that changed */
+enum change {
+	CHANGED_STYLE    = 1 << 0,	/**< Its box, if its style differs */
+	CHANGED_BOX      = 1 << 1,
+	CHANGED_CONTENTS = 1 << 2	/**< The boxes of its children */
+};
+
+/** What an element keeps from one build of the boxes to the next */
+struct node_style {
+	css_select_results *styles;	/**< NULL until styled */
+	css_select_results *parent;	/**< What they were composed with */
+	uint32_t generation;		/**< Of the stylesheets */
+	bool outdated;			/**< To be selected again */
+	bool outdated_below;		/**< And so for all below it */
+	bool counted_after;		/**< A rule counted what follows it */
+	bool asked_empty;		/**< A rule looked if it is empty */
+	unsigned char changes;		/**< Of enum change, while listed */
+};
+
+static void node_style_handler(dom_node_operation operation, dom_string *key,
+		void *data, struct dom_node *src, struct dom_node *dst)
+{
+	struct node_style *ns = data;
+
+	if (operation != DOM_NODE_DELETED || ns == NULL)
+		return;
+	if (ns->styles != NULL)
+		css_select_results_destroy(ns->styles);
+	if (ns->parent != NULL)
+		css_select_results_destroy(ns->parent);
+	free(ns);
+}
+
+static struct node_style *node_style(dom_node *n, bool create)
+{
+	struct node_style *ns = NULL;
+	void *old;
+
+	if (dom_node_get_user_data(n, corestring_dom___ns_key_node_style,
+			&ns) != DOM_NO_ERR)
+		return NULL;
+	if (ns != NULL || create == false)
+		return ns;
+
+	ns = calloc(1, sizeof(*ns));
+	if (ns != NULL && dom_node_set_user_data(n,
+			corestring_dom___ns_key_node_style, ns,
+			node_style_handler, &old) != DOM_NO_ERR) {
+		free(ns);
+		ns = NULL;
+	}
+	return ns;
+}
+
+static bool is_element(dom_node *n)
+{
+	dom_node_type type;
+
+	return dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
+			type == DOM_ELEMENT_NODE;
+}
+
+/** The next sibling, taking over the reference to n */
+static dom_node *step_next(dom_node *n)
+{
+	dom_node *next = NULL;
+
+	dom_node_get_next_sibling(n, &next);
+	dom_node_unref(n);
+	return next;
+}
+
+/** The parent, taking over the reference to n */
+static dom_node *step_up(dom_node *n)
+{
+	dom_node *parent = NULL;
+
+	dom_node_get_parent_node(n, &parent);
+	dom_node_unref(n);
+	return parent;
+}
+
+/* ── Styles ───────────────────────────────────────────────────────────── */
+
+/** Interned styles are the same if they are at the same place */
+static bool same_styles(const css_select_results *a,
+		const css_select_results *b)
+{
+	return a == b || (a != NULL && b != NULL && memcmp(a->styles,
+			b->styles, sizeof(a->styles)) == 0);
+}
+
+static void outdate(dom_node *n, bool below)
+{
+	struct node_style *ns = node_style(n, false);
+
+	if (ns == NULL)
+		return;	/* yet to be styled */
+	ns->outdated = true;
+	ns->outdated_below |= below;
+	/* Siblings must not copy a style that no longer holds */
+	nscss_forget_node(n);
+}
+
+static void outdate_children(dom_node *n)
+{
+	dom_node *child = NULL;
+
+	dom_node_get_first_child(n, &child);
+	while (child != NULL) {
+		outdate(child, true);
+		child = step_next(child);
+	}
+}
+
+/** Select the styles of an element, or compose those selected before */
+static css_select_results *make_style(html_content *c, dom_node *n,
+		css_select_results *parent, bool select)
+{
+	dom_string *s = NULL;
+	css_stylesheet *inline_style = NULL;
+	css_select_results *styles;
+	nscss_select_ctx ctx;
+
+	ctx.ctx = c->select_ctx;
+	ctx.quirks = (c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
+	ctx.base_url = c->base_url;
+	ctx.universal = c->universal;
+	ctx.root_style = c->unit_len_ctx.root_style;
+	ctx.parent_style = parent != NULL ?
+			parent->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL;
+
+	if (select == false) {
+		styles = nscss_compose_again(&ctx, n, &c->unit_len_ctx);
+		if (styles != NULL)
+			return styles;
+	}
+
+	if (nsoption_bool(author_level_css) && dom_element_get_attribute(n,
+			corestring_dom_style, &s) != DOM_NO_ERR)
+		return NULL;
+
+	if (s != NULL) {
+		inline_style = nscss_create_inline_style(
+				(const uint8_t *) dom_string_data(s),
+				dom_string_byte_length(s),
+				c->encoding,
+				nsurl_access(c->base_url),
+				c->quirks != DOM_DOCUMENT_QUIRKS_MODE_NONE);
+		dom_string_unref(s);
+		if (inline_style == NULL)
+			return NULL;
+	}
+
+	nscss_forget_node(n);
+	styles = nscss_get_style(&ctx, n, &c->media, &c->unit_len_ctx,
+			inline_style);
+	if (inline_style != NULL)
+		css_stylesheet_destroy(inline_style);
+	return styles;
+}
+
+/* exported interface documented in html/rebuild.h */
+css_select_results *html_style_of(html_content *c, dom_node *n,
+		css_select_results *parent)
+{
+	struct node_style *ns = node_style(n, true);
+	css_select_results *styles;
+	bool current;
+
+	if (ns == NULL)
+		return NULL;
+
+	current = ns->styles != NULL && ns->outdated == false &&
+			ns->generation == c->style_generation;
+	if (current && same_styles(ns->parent, parent))
+		return css_select_results_ref(ns->styles);
+
+	styles = make_style(c, n, parent, current == false);
+	if (styles == NULL)
+		return NULL;
+
+	if (ns->outdated_below)
+		outdate_children(n);
+	ns->outdated = ns->outdated_below = false;
+	ns->generation = c->style_generation;
+	if (ns->parent != NULL)
+		css_select_results_destroy(ns->parent);
+	ns->parent = parent != NULL ? css_select_results_ref(parent) : NULL;
+
+	if (same_styles(ns->styles, styles)) {
+		/* The same object, so that it is seen to be the same */
+		css_select_results_destroy(styles);
+	} else {
+		if (ns->styles != NULL)
+			css_select_results_destroy(ns->styles);
+		ns->styles = styles;
+		if (parent == NULL) {
+			/* All lengths in rem depend on it */
+			ns->generation = ++c->style_generation;
+		}
+	}
+	if (parent == NULL)
+		c->unit_len_ctx.root_style =
+				ns->styles->styles[CSS_PSEUDO_ELEMENT_NONE];
+
+	return css_select_results_ref(ns->styles);
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_note_counted_after(dom_node *n)
+{
+	struct node_style *ns = node_style(n, true);
+
+	if (ns != NULL)
+		ns->counted_after = true;
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_note_asked_empty(dom_node *n)
+{
+	struct node_style *ns = node_style(n, true);
+
+	if (ns != NULL)
+		ns->asked_empty = true;
+}
+
+/* ── Changes ──────────────────────────────────────────────────────────── */
+
+/** Whether changes matter now: there are boxes, and we are not making them */
+static bool is_followed(html_content *c)
+{
+	return c->select_ctx != NULL && c->reflowing == false;
+}
+
+static void note_change(html_content *c, dom_node *element, enum change change)
+{
+	struct node_style *ns = node_style(element, false);
+
+	/* Never styled: it is not shown, or is told of with what it is in */
+	if (ns == NULL || (ns->changes & change) == change)
+		return;
+
+	if (ns->changes == 0) {
+		if (c->changed_count == c->changed_size) {
+			unsigned int size = c->changed_size * 2 + 16;
+			dom_node **changed = realloc(c->changed,
+					size * sizeof(*changed));
+
+			if (changed == NULL) {
+				c->remake_boxes = true;
+				html_dom_changed(c);
+				return;
+			}
+			c->changed = changed;
+			c->changed_size = size;
+		}
+		c->changed[c->changed_count++] = dom_node_ref(element);
+	}
+	ns->changes |= change;
+	html_dom_changed(c);
+}
+
+static uint32_t scope_of(html_content *c, css_select_name_type type,
+		const char *name, size_t len)
+{
+	uint32_t scope = 0;
+	lwc_string *str;
+
+	if (lwc_intern_string(name, len, &str) != lwc_error_ok ||
+			css_select_ctx_name_scope(c->select_ctx, type, str,
+					&scope) != CSS_OK)
+		scope = CSS_SCOPE_SELF | CSS_SCOPE_DESCENDANTS |
+				CSS_SCOPE_SIBLINGS;
+	lwc_string_unref(str);
+	return scope;
+}
+
+/** Outdate the styles in scope of something of an element that changed */
+static void outdate_scope(html_content *c, dom_node *element, uint32_t scope,
+		enum change change)
+{
+	outdate(element, (scope & CSS_SCOPE_DESCENDANTS) != 0);
+
+	if (scope & CSS_SCOPE_SIBLINGS) {
+		dom_node *sibling = step_next(dom_node_ref(element));
+		dom_node *parent;
+
+		while (sibling != NULL) {
+			if (is_element(sibling))
+				outdate(sibling, true);
+			sibling = step_next(sibling);
+		}
+		parent = step_up(dom_node_ref(element));
+		if (parent != NULL) {
+			if (is_element(parent))
+				note_change(c, parent, CHANGED_CONTENTS);
+			dom_node_unref(parent);
+		}
+	}
+	note_change(c, element, (scope & CSS_SCOPE_DESCENDANTS) != 0 ?
+			CHANGED_BOX : change);
+}
+
+static bool is_space(char c)
+{
+	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r';
+}
+
+static bool has_word(const char *words, size_t words_len, const char *word,
+		size_t len)
+{
+	size_t i = 0, start;
+
+	while (i < words_len) {
+		while (i < words_len && is_space(words[i]))
+			i++;
+		start = i;
+		while (i < words_len && is_space(words[i]) == false)
+			i++;
+		if (i - start == len && len > 0 &&
+				memcmp(words + start, word, len) == 0)
+			return true;
+	}
+	return false;
+}
+
+/** The scope of the classes in one list that are not in the other */
+static uint32_t scope_of_classes(html_content *c, dom_string *in,
+		dom_string *not_in)
+{
+	const char *words = in != NULL ? dom_string_data(in) : "";
+	const char *others = not_in != NULL ? dom_string_data(not_in) : "";
+	size_t len = in != NULL ? dom_string_byte_length(in) : 0;
+	size_t others_len = not_in != NULL ? dom_string_byte_length(not_in) : 0;
+	size_t i = 0, start;
+	uint32_t scope = 0;
+
+	while (i < len) {
+		while (i < len && is_space(words[i]))
+			i++;
+		start = i;
+		while (i < len && is_space(words[i]) == false)
+			i++;
+		if (i > start && has_word(others, others_len, words + start,
+				i - start) == false)
+			scope |= scope_of(c, CSS_NAME_CLASS, words + start,
+					i - start);
+	}
+	return scope;
+}
+
+/** The pseudo classes that read an attribute */
+static uint32_t scope_of_pseudo(html_content *c, const char *attribute)
+{
+	static const struct {
+		const char *attribute;
+		const char *pseudo;
+	} reads[] = {
+		{ "disabled", "disabled" }, { "disabled", "enabled" },
+		{ "type", "disabled" }, { "type", "enabled" },
+		{ "checked", "checked" }, { "selected", "checked" },
+		{ "type", "checked" },
+		{ "href", "link" }, { "href", "visited" }
+	};
+	uint32_t scope = 0;
+	size_t i;
+
+	for (i = 0; i < NOF_ELEMENTS(reads); i++) {
+		if (strcasecmp(attribute, reads[i].attribute) == 0)
+			scope |= scope_of(c, CSS_NAME_PSEUDO_CLASS,
+					reads[i].pseudo,
+					strlen(reads[i].pseudo));
+	}
+	if (strcasecmp(attribute, "lang") == 0 ||
+			strcasecmp(attribute, "xml:lang") == 0) {
+		/* what is below inherits the language */
+		if (scope_of(c, CSS_NAME_PSEUDO_CLASS, "lang", 4) != 0)
+			scope |= CSS_SCOPE_DESCENDANTS | CSS_SCOPE_SIBLINGS;
+	}
+	return scope;
+}
+
+/** Whether the attributes of an element are hints for the style of others */
+static bool hints_below(dom_node *element)
+{
+	dom_html_element_type type;
+
+	if (dom_html_element_get_tag_type(element, &type) != DOM_NO_ERR)
+		return false;
+	return type == DOM_HTML_ELEMENT_TYPE_BODY ||
+			type == DOM_HTML_ELEMENT_TYPE_TABLE;
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_attribute_changed(html_content *c, dom_node *element,
+		dom_string *name, dom_string *prev, dom_string *next)
+{
+	const char *attribute;
+	enum change change = CHANGED_BOX;
+	uint32_t scope;
+
+	if (is_followed(c) == false || node_style(element, false) == NULL)
+		return;
+	if (name == NULL) {
+		outdate_scope(c, element, CSS_SCOPE_DESCENDANTS |
+				CSS_SCOPE_SIBLINGS, CHANGED_BOX);
+		return;
+	}
+
+	attribute = dom_string_data(name);
+	scope = scope_of(c, CSS_NAME_ATTRIBUTE, attribute,
+			dom_string_byte_length(name));
+
+	if (strcasecmp(attribute, "class") == 0) {
+		scope |= scope_of_classes(c, prev, next) |
+				scope_of_classes(c, next, prev);
+		if (scope == 0)
+			return;
+		change = CHANGED_STYLE;
+	} else if (strcasecmp(attribute, "style") == 0) {
+		change = CHANGED_STYLE;
+	} else if (strcasecmp(attribute, "id") == 0) {
+		if (prev != NULL)
+			scope |= scope_of(c, CSS_NAME_ID,
+					dom_string_data(prev),
+					dom_string_byte_length(prev));
+		if (next != NULL)
+			scope |= scope_of(c, CSS_NAME_ID,
+					dom_string_data(next),
+					dom_string_byte_length(next));
+	} else if (strncasecmp(attribute, "data-", 5) == 0 ||
+			strncasecmp(attribute, "aria-", 5) == 0 ||
+			strncasecmp(attribute, "on", 2) == 0 ||
+			strcasecmp(attribute, "role") == 0 ||
+			strcasecmp(attribute, "tabindex") == 0) {
+		/* Only a selector can make these show */
+		if (scope == 0)
+			return;
+		change = CHANGED_STYLE;
+	} else {
+		scope |= scope_of_pseudo(c, attribute);
+		if (hints_below(element))
+			scope |= CSS_SCOPE_DESCENDANTS;
+	}
+	outdate_scope(c, element, scope, change);
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_state_changed(html_content *c, dom_node *element, const char *pseudo)
+{
+	uint32_t scope;
+
+	if (is_followed(c) == false)
+		return;
+	scope = scope_of(c, CSS_NAME_PSEUDO_CLASS, pseudo, strlen(pseudo));
+	if (scope != 0)
+		outdate_scope(c, element, scope, CHANGED_STYLE);
+}
+
+/** What is in an element changed: its boxes, and :empty */
+static void contents_changed(html_content *c, dom_node *parent)
+{
+	struct node_style *ns = node_style(parent, false);
+
+	if (ns == NULL)
+		return;
+	if (ns->asked_empty)
+		outdate_scope(c, parent, CSS_SCOPE_DESCENDANTS |
+				scope_of(c, CSS_NAME_PSEUDO_CLASS, "empty", 5),
+				CHANGED_BOX);
+	else
+		note_change(c, parent, CHANGED_CONTENTS);
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_child_changed(html_content *c, dom_node *parent, dom_node *child,
+		bool inserted)
+{
+	static const char * const counts_after[] = {
+		"last-child", "only-child", "nth-last-child",
+		"last-of-type", "only-of-type", "nth-last-of-type"
+	};
+	bool order_matters = true, beside = false;
+	dom_node *n;
+	size_t i;
+
+	if (is_followed(c) == false)
+		return;
+	if (is_element(parent) == false) {
+		if (parent != (dom_node *) c->document)
+			return;	/* a fragment */
+		/* another root element */
+		c->remake_boxes = true;
+		html_dom_changed(c);
+		return;
+	}
+	if (is_element(child)) {
+		if (inserted)
+			outdate(child, true);
+		if (node_style(parent, false) == NULL)
+			return;
+
+		css_select_ctx_order_matters(c->select_ctx, &order_matters);
+		for (i = 0; i < NOF_ELEMENTS(counts_after); i++) {
+			if (scope_of(c, CSS_NAME_PSEUDO_CLASS, counts_after[i],
+					strlen(counts_after[i])) &
+					CSS_SCOPE_SIBLINGS)
+				beside = true;
+		}
+
+		dom_node_get_previous_sibling(child, &n);
+		while (n != NULL) {
+			struct node_style *ns = node_style(n, false);
+			dom_node *previous = NULL;
+
+			if (ns != NULL && ns->counted_after) {
+				outdate(n, true);
+				if (beside)
+					order_matters = true;
+			}
+			dom_node_get_previous_sibling(n, &previous);
+			dom_node_unref(n);
+			n = previous;
+		}
+		if (beside && order_matters) {
+			/* e.g. ":nth-last-child(2) + p" before the child */
+			outdate_children(parent);
+		} else if (order_matters) {
+			n = step_next(dom_node_ref(child));
+			while (n != NULL) {
+				if (is_element(n))
+					outdate(n, true);
+				n = step_next(n);
+			}
+		}
+	}
+	contents_changed(c, parent);
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_text_changed(html_content *c, dom_node *text)
+{
+	dom_node *parent;
+
+	if (is_followed(c) == false)
+		return;
+	parent = step_up(dom_node_ref(text));
+	if (parent != NULL) {
+		if (is_element(parent))
+			contents_changed(c, parent);
+		dom_node_unref(parent);
+	}
+}
+
+/**
+ * Select by the stylesheets there are now
+ *
+ * This is done at once, since the old context refers to a sheet that goes, and
+ * does not know the names of one that came.
+ */
+static bool renew_select_ctx(html_content *c)
+{
+	css_select_ctx *select_ctx;
+	nserror error = html_css_new_selection_context(c, &select_ctx);
+
+	if (error != NSERROR_OK) {
+		NSLOG(netsurf, WARNING, "no CSS context: %d", error);
+		return false;
+	}
+	if (c->select_ctx != NULL)
+		css_select_ctx_destroy(c->select_ctx);
+	c->select_ctx = select_ctx;
+	return true;
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_sheets_changed(html_content *c)
+{
+	if (c->select_ctx == NULL)
+		return;
+	renew_select_ctx(c);
+	c->style_generation++;
+	c->remake_boxes = true;
+	html_dom_changed(c);
+}
+
+/** Outdate the styles a sheet has a say in, of an element and those below */
+static void outdate_styled_by(html_content *c, nscss_select_ctx *sheet,
+		dom_node *element)
+{
+	struct node_style *ns = node_style(element, false);
+	dom_node *child = NULL;
+
+	if (ns == NULL || ns->styles == NULL)
+		return;	/* yet to be styled, as is all below it */
+
+	if (ns->outdated_below)
+		return;
+	if (ns->outdated == false && nscss_styles_node(sheet, element,
+			&c->media, &c->unit_len_ctx)) {
+		outdate(element, false);
+		note_change(c, element, CHANGED_STYLE);
+	}
+	if (ns_computed_display_static(ns->styles->styles[
+			CSS_PSEUDO_ELEMENT_NONE]) == CSS_DISPLAY_NONE) {
+		/* Not to look at what nobody sees */
+		outdate(element, true);
+		return;
+	}
+
+	dom_node_get_first_child(element, &child);
+	while (child != NULL) {
+		if (is_element(child))
+			outdate_styled_by(c, sheet, child);
+		child = step_next(child);
+	}
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_sheet_added(html_content *c, const css_stylesheet *sheet)
+{
+	nscss_select_ctx ctx;
+	dom_node *root = NULL;
+
+	if (is_followed(c) == false)
+		return;
+	renew_select_ctx(c);
+
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.quirks = (c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
+	ctx.base_url = c->base_url;
+	ctx.universal = c->universal;
+	if (css_select_ctx_create(&ctx.ctx) != CSS_OK)
+		return;
+	dom_document_get_document_element(c->document, &root);
+	if (root != NULL && css_select_ctx_append_sheet(ctx.ctx, sheet,
+			CSS_ORIGIN_AUTHOR, "screen") == CSS_OK)
+		outdate_styled_by(c, &ctx, root);
+	if (root != NULL)
+		dom_node_unref(root);
+	css_select_ctx_destroy(ctx.ctx);
+}
+
+/* ── Which boxes to make again ────────────────────────────────────────── */
+
+static bool is_hidden(const struct node_style *ns)
+{
+	return ns != NULL && ns->styles != NULL && ns->outdated == false &&
+			ns_computed_display_static(ns->styles->styles[
+				CSS_PSEUDO_ELEMENT_NONE]) == CSS_DISPLAY_NONE;
+}
+
+/** Whether the contents of a box can be made again without the box */
+static bool is_container(const struct box *box)
+{
+	switch (box->type) {
+	case BOX_BLOCK:
+	case BOX_INLINE_BLOCK:
+	case BOX_TABLE_CELL:
+	case BOX_FLEX:
+	case BOX_INLINE_FLEX:
+		return (box->flags & (IS_REPLACED | IFRAME)) == 0 &&
+				(box->flags & CONVERT_CHILDREN) != 0 &&
+				box->gadget == NULL && box->object == NULL;
+	default:
+		return false;
+	}
+}
+
+enum found { FOUND_BOX, FOUND_ROOT, NOT_SHOWN };
+
+/**
+ * Find the nearest box whose contents can be made again, at or above a node
+ *
+ * \param box  Updated with the box for FOUND_BOX
+ * \return FOUND_ROOT if all boxes must be made again, NOT_SHOWN if none
+ */
+static enum found find_container(html_content *c, dom_node *start,
+		struct box **box)
+{
+	dom_node *n = dom_node_ref(start);
+
+	*box = NULL;
+	while (n != NULL && n != (dom_node *) c->document) {
+		struct box *b = box_for_node(n);
+		struct node_style *ns = node_style(n, false);
+
+		if (b == NULL && is_hidden(ns)) {
+			dom_node_unref(n);
+			return NOT_SHOWN;
+		}
+		if (*box == NULL && b != NULL && is_container(b) &&
+				ns != NULL && ns->outdated == false)
+			*box = b;
+		n = step_up(n);
+	}
+	if (n == NULL)
+		return NOT_SHOWN;	/* not in the document */
+	dom_node_unref(n);
+	return *box != NULL ? FOUND_BOX : FOUND_ROOT;
+}
+
+/** Whether a style changed, for an element of which no more than that may */
+static bool style_differs(html_content *c, dom_node *element)
+{
+	struct node_style *ns = node_style(element, false);
+	dom_node *n = step_up(dom_node_ref(element));
+	css_select_results *parent = NULL, *before, *after;
+	struct box *box;
+
+	if (n != NULL && n != (dom_node *) c->document) {
+		box = box_for_node(n);
+		if (box == NULL || box->styles == NULL) {
+			dom_node_unref(n);
+			return true;	/* found out when it is looked for */
+		}
+		parent = box->styles;
+	}
+	while (n != NULL && n != (dom_node *) c->document) {
+		struct node_style *above = node_style(n, false);
+
+		if (above == NULL || above->outdated) {
+			dom_node_unref(n);
+			return true;
+		}
+		n = step_up(n);
+	}
+	if (n == NULL)
+		return false;
+	dom_node_unref(n);
+
+	before = ns->styles;
+	after = html_style_of(c, element, parent);
+	if (after == NULL)
+		return true;
+	css_select_results_destroy(after);
+	return after != before;
+}
+
+/**
+ * Find the boxes whose contents must be made again for the noted changes
+ *
+ * \param boxes  Updated with the boxes, none of them within another, each
+ *               flagged REMAKE
+ * \param count  Updated with their number
+ * \return false if all boxes must be made again
+ */
+static bool find_containers(html_content *c, struct box ***boxes,
+		unsigned int *count)
+{
+	struct box **found;
+	unsigned int i, n = 0, kept = 0;
+	bool all = false;
+
+	*boxes = NULL;
+	*count = 0;
+	if (c->changed_count == 0)
+		return true;
+	found = malloc(2 * c->changed_count * sizeof(*found));
+	if (found == NULL)
+		return false;
+
+	for (i = 0; i < c->changed_count; i++) {
+		struct node_style *ns = node_style(c->changed[i], false);
+
+		if (ns->changes == CHANGED_STYLE)
+			ns->changes = style_differs(c, c->changed[i]) ?
+					CHANGED_BOX : 0;
+	}
+
+	for (i = 0; i < c->changed_count && all == false; i++) {
+		dom_node *element = c->changed[i];
+		struct node_style *ns = node_style(element, false);
+		enum found what = NOT_SHOWN;
+
+		if (ns->changes & CHANGED_BOX) {
+			dom_node *above = step_up(dom_node_ref(element));
+
+			if (above != NULL) {
+				what = find_container(c, above, &found[n]);
+				dom_node_unref(above);
+			}
+		} else if (ns->changes & CHANGED_CONTENTS) {
+			what = find_container(c, element, &found[n]);
+		}
+		if (what == FOUND_ROOT)
+			all = true;
+		else if (what == FOUND_BOX && (found[n]->flags & REMAKE) == 0)
+			found[n++]->flags |= REMAKE;
+	}
+
+	/* Those within others are made again with them */
+	for (i = 0; i < n; i++) {
+		struct box *above = found[i]->parent;
+
+		while (above != NULL && (above->flags & REMAKE) == 0)
+			above = above->parent;
+		if (above == NULL)
+			found[kept++] = found[i];
+		else
+			found[i]->flags |= REMAKE_WITHIN;
+	}
+	for (i = 0; i < n; i++) {
+		if (all || (found[i]->flags & REMAKE_WITHIN))
+			found[i]->flags &= ~(REMAKE | REMAKE_WITHIN);
+	}
+
+	if (all) {
+		free(found);
+		return false;
+	}
+	*boxes = found;
+	*count = kept;
+	return true;
+}
+
+static void forget_changes(html_content *c)
+{
+	while (c->changed_count > 0) {
+		dom_node *n = c->changed[--c->changed_count];
+
+		node_style(n, false)->changes = 0;
+		dom_node_unref(n);
+	}
+}
+
+/* ── Boxes that go ────────────────────────────────────────────────────── */
+
+/** Something of a box that goes which the new box of its node takes over */
+struct box_heirloom {
+	dom_node *node;
+	struct browser_window *iframe;
+	int scroll_x, scroll_y;
+	struct box_heirloom *next;
+};
+
+/** Have nothing refer to a box and what is in it any more */
+static void forget_box(html_content *c, struct box *box)
+{
+	struct content_html_iframe **link;
+	struct box *child;
+
+	if (box->node != NULL && (box->flags & CLONE) == 0) {
+		int x = box->scroll_x != NULL ?
+				scrollbar_get_offset(box->scroll_x) :
+				box->scroll_to_x;
+		int y = box->scroll_y != NULL ?
+				scrollbar_get_offset(box->scroll_y) :
+				box->scroll_to_y;
+
+		if (box_for_node(box->node) == box) {
+			void *old;
+
+			dom_node_set_user_data(box->node,
+				corestring_dom___ns_key_box_node_data,
+				NULL, NULL, &old);
+		}
+		if (box->iframe != NULL || x != 0 || y != 0) {
+			struct box_heirloom *h = calloc(1, sizeof(*h));
+
+			if (h != NULL) {
+				h->node = dom_node_ref(box->node);
+				h->iframe = box->iframe;
+				h->scroll_x = x;
+				h->scroll_y = y;
+				h->next = c->heirlooms;
+				c->heirlooms = h;
+			}
+			if (box->iframe != NULL)
+				box->iframe->box = NULL;
+			box->iframe = NULL;
+		}
+	}
+	if (box->gadget != NULL && box->gadget->box == box)
+		box->gadget->box = NULL;
+
+	if (box->flags & IFRAME) {
+		for (link = &c->iframe; *link != NULL;) {
+			struct content_html_iframe *iframe = *link;
+
+			if (iframe->box == box) {
+				*link = iframe->next;
+				talloc_free(iframe);
+			} else {
+				link = &iframe->next;
+			}
+		}
+	}
+
+	if (box->list_marker != NULL)
+		forget_box(c, box->list_marker);
+	for (child = box->children; child != NULL; child = child->next)
+		forget_box(c, child);
+}
+
+/** Hand the new boxes what those before them left */
+static void hand_down(html_content *c)
+{
+	while (c->heirlooms != NULL) {
+		struct box_heirloom *h = c->heirlooms;
+		struct box *box = box_for_node(h->node);
+
+		c->heirlooms = h->next;
+		if (box != NULL) {
+			box->scroll_to_x = h->scroll_x;
+			box->scroll_to_y = h->scroll_y;
+			box->iframe = h->iframe;
+			if (h->iframe != NULL)
+				h->iframe->box = box;
+		}
+		dom_node_unref(h->node);
+		free(h);
+	}
+}
+
+/** Free the boxes that were replaced (scheduled callback) */
+static void free_replaced(void *pw)
+{
+	html_content *c = pw;
+
+	guit->misc->schedule(-1, free_replaced, c);
+	if (c->replaced_boxes != NULL)
+		talloc_free(c->replaced_boxes);
+	c->replaced_boxes = NULL;
+	while (c->replaced_textareas_count > 0)
+		textarea_destroy(c->replaced_textareas[
+				--c->replaced_textareas_count]);
+}
+
+/**
+ * Free boxes as soon as nothing up the call stack can hold one
+ *
+ * Script can ask for a layout from within an event that began with a box.
+ */
+static void free_later(html_content *c, int *boxes)
+{
+	if (boxes == NULL)
+		return;
+	if (c->replaced_boxes == NULL)
+		c->replaced_boxes = talloc_zero(0, int);
+	if (c->replaced_boxes != NULL)
+		talloc_steal(c->replaced_boxes, boxes);
+	guit->misc->schedule(0, free_replaced, c);
+}
+
+/* exported interface documented in html/private.h */
+void html_free_textarea_later(html_content *c, struct textarea *ta)
+{
+	struct textarea **replaced = realloc(c->replaced_textareas,
+			(c->replaced_textareas_count + 1) * sizeof(*replaced));
+
+	if (replaced == NULL)
+		return;
+	replaced[c->replaced_textareas_count++] = ta;
+	c->replaced_textareas = replaced;
+	guit->misc->schedule(0, free_replaced, c);
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_rebuild_free(html_content *c)
+{
+	forget_changes(c);
+	free(c->changed);
+	c->changed = NULL;
+	free_replaced(c);
+	free(c->replaced_textareas);
+	c->replaced_textareas = NULL;
+}
+
+/* ── Making them ──────────────────────────────────────────────────────── */
+
+/** Make all boxes again */
+static nserror make_all(html_content *c)
+{
+	int *before = c->bctx;
+	dom_node *root;
+	nserror error;
+
+	if (dom_document_get_document_element(c->document, &root) !=
+			DOM_NO_ERR || root == NULL)
+		return NSERROR_DOM;
+
+	html_object_retire_objects(c, false);
+	if (c->layout != NULL)
+		forget_box(c, c->layout);
+	c->layout = NULL;
+	c->bctx = NULL;
+	error = box_make_tree(root, c);
+	dom_node_unref(root);
+	free_later(c, before);
+	return error;
+}
+
+/** Make the contents of some boxes again */
+static nserror make_contents(html_content *c, struct box **boxes,
+		unsigned int count)
+{
+	nserror error = NSERROR_OK;
+	unsigned int i;
+
+	html_object_retire_objects(c, true);
+	for (i = 0; i < count; i++) {
+		struct box *child, *above;
+		int *before = boxes[i]->inner;
+
+		for (child = boxes[i]->children; child != NULL;
+		     child = child->next)
+			forget_box(c, child);
+		boxes[i]->children = boxes[i]->last = NULL;
+		boxes[i]->float_children = NULL;
+		boxes[i]->inner = NULL;
+		boxes[i]->flags &= ~REMAKE;
+		if (error == NSERROR_OK)
+			error = box_make_contents(boxes[i], c);
+		free_later(c, before);
+
+		/* What layout learnt from the old contents */
+		for (above = boxes[i]; above != NULL; above = above->parent) {
+			above->max_width = UNKNOWN_MAX_WIDTH;
+			above->flags &= ~(HAS_HEIGHT | MAKE_HEIGHT);
+		}
+	}
+	return error;
+}
+
+/* ── A check for development ──────────────────────────────────────────── */
+
+/** Write down what decides how a box looks */
+static void describe_box(FILE *f, const struct box *b, int depth)
+{
+	const struct box *child;
+	const void *styles[CSS_PSEUDO_ELEMENT_COUNT] = { NULL };
+	dom_string *name = NULL;
+
+	if (b->styles != NULL)
+		memcpy(styles, b->styles->styles, sizeof(styles));
+	if (b->node != NULL)
+		dom_node_get_node_name(b->node, &name);
+	fprintf(f, "%*s%d %s %d,%d %dx%d style %p %p %p text %.*s\n", depth, "",
+			b->type, name != NULL ? dom_string_data(name) : "",
+			b->x, b->y, b->width, b->height, (void *) b->style,
+			styles[CSS_PSEUDO_ELEMENT_BEFORE],
+			styles[CSS_PSEUDO_ELEMENT_AFTER],
+			b->text != NULL ? (int) b->length : 0,
+			b->text != NULL ? b->text : "");
+	if (name != NULL)
+		dom_string_unref(name);
+	if (b->list_marker != NULL)
+		describe_box(f, b->list_marker, depth + 1);
+	for (child = b->children; child != NULL; child = child->next)
+		describe_box(f, child, depth + 1);
+}
+
+static char *describe_layout(html_content *c)
+{
+	char *text = NULL;
+	size_t len;
+	FILE *f = open_memstream(&text, &len);
+
+	if (f == NULL)
+		return NULL;
+	describe_box(f, c->layout, 0);
+	fclose(f);
+	return text;
+}
+
+/**
+ * Forget what the layout before left in the boxes
+ *
+ * That is the size of what is in them, which decides on scrollbars, and that
+ * a text was cut at the ends of lines.
+ */
+static void forget_layout(struct box *box)
+{
+	struct box *child;
+
+	box->descendant_x0 = box->descendant_y0 = 0;
+	box->descendant_x1 = box->descendant_y1 = 0;
+	for (child = box->children; child != NULL; child = child->next) {
+		while (child->next != NULL && (child->next->flags & CLONE)) {
+			struct box *rest = child->next;
+
+			child->length = rest->text + rest->length -
+					child->text;
+			child->space = rest->space;
+			child->width = UNKNOWN_WIDTH;
+			child->flags &= ~MEASURED;
+			child->next = rest->next;
+			if (rest->next != NULL)
+				rest->next->prev = child;
+			else
+				box->last = child;
+		}
+		forget_layout(child);
+	}
+}
+
+/** Lay out as the first time; boxes make room for scrollbars in the second */
+static void lay_out_afresh(html_content *c)
+{
+	forget_layout(c->layout);
+	layout_document(c, c->base.available_width, c->base.available_height);
+	layout_document(c, c->base.available_width, c->base.available_height);
+}
+
+/** With CHECK_REBUILD set, compare the boxes with those made from nothing */
+static void check_rebuild(html_content *c)
+{
+	char *had, *want;
+	size_t i, line = 0;
+
+	lay_out_afresh(c);
+	had = describe_layout(c);
+	c->style_generation++;
+	make_all(c);
+	hand_down(c);
+	html_object_show_kept(c);
+	lay_out_afresh(c);
+	want = describe_layout(c);
+	if (had != NULL && want != NULL) {
+		for (i = 0; had[i] == want[i] && had[i] != '\0'; i++) {
+			if (had[i] == '\n')
+				line = i + 1;
+		}
+		if (had[i] != want[i])
+			NSLOG(netsurf, ERROR, "REBUILD DIFFERS: %.*s; "
+					"from nothing: %.*s",
+					(int) strcspn(had + line, "\n"),
+					had + line,
+					(int) strcspn(want + line, "\n"),
+					want + line);
+		else
+			NSLOG(netsurf, INFO, "REBUILD SAME");
+	}
+	free(had);
+	free(want);
+}
+
+/** Bring the boxes up to date (scheduled callback) */
+static void html_rebuild(void *pw)
+{
+	html_content *c = pw;
+
+	if (c->dom_changed)
+		html_js_reflow(c);
+}
+
+/* exported function documented in html/private.h */
+void html_dom_changed(html_content *c)
+{
+	/* The first boxes are yet to be made, or are being made */
+	if (is_followed(c) == false)
+		return;
+
+	c->dom_changed = true;
+	if (c->base.status == CONTENT_STATUS_READY ||
+			c->base.status == CONTENT_STATUS_DONE)
+		guit->misc->schedule(0, html_rebuild, c);
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_cancel_rebuild(html_content *c)
+{
+	guit->misc->schedule(-1, html_rebuild, c);
+}
+
+/* exported function documented in html/private.h */
+nserror html_js_reflow(html_content *c)
+{
+	static int check = -1;
+	bool shown = c->base.status == CONTENT_STATUS_READY ||
+			c->base.status == CONTENT_STATUS_DONE;
+	struct form_control *focused = NULL;
+	int caret_start = 0, caret_end = 0;
+	struct box **boxes = NULL;
+	unsigned int count = 0;
+	uint64_t start, made, laid_out;
+	bool all;
+	nserror error;
+
+	if (c->reflowing || (shown == false &&
+			c->base.status != CONTENT_STATUS_LOADING))
+		return NSERROR_OK;
+
+	nsu_getmonotonic_ms(&start);
+	guit->misc->schedule(-1, html_rebuild, c);
+
+	if (c->select_ctx == NULL) {
+		if (renew_select_ctx(c) == false)
+			return NSERROR_CSS_BASE;
+		c->style_generation++;
+		c->remake_boxes = true;
+	}
+	if (html_get_dimensions(c)) {
+		c->style_generation++;
+		c->remake_boxes = true;
+	}
+
+	all = c->layout == NULL || c->remake_boxes ||
+			find_containers(c, &boxes, &count) == false;
+	c->dom_changed = false;
+	c->remake_boxes = false;
+	if (all == false && count == 0) {
+		forget_changes(c);
+		free(boxes);
+		return NSERROR_OK;
+	}
+
+	/* These refer to boxes that are about to go */
+	if (c->focus_type == HTML_FOCUS_TEXTAREA) {
+		focused = c->focus_owner.textarea->gadget;
+		if (focused->data.text.ta == NULL || textarea_get_range(
+				focused->data.text.ta, &caret_start,
+				&caret_end) == false)
+			caret_start = caret_end = INT_MAX;
+	} else if (c->focus_type == HTML_FOCUS_CONTENT) {
+		c->focus_type = HTML_FOCUS_SELF;
+		c->focus_owner.self = true;
+	}
+	if (c->selection_type != HTML_SELECTION_NONE) {
+		c->selection_type = HTML_SELECTION_NONE;
+		c->selection_owner.none = true;
+	}
+	if (c->drag_type != HTML_DRAG_NONE) {
+		c->drag_type = HTML_DRAG_NONE;
+		c->drag_owner.no_owner = true;
+	}
+
+	/* Making the boxes reads controls back into the document, which is no
+	 * change to it. */
+	c->reflowing = true;
+	error = all ? make_all(c) : make_contents(c, boxes, count);
+	hand_down(c);
+	c->reflowing = false;
+	forget_changes(c);
+	free(boxes);
+	if (error != NSERROR_OK || c->layout == NULL) {
+		NSLOG(netsurf, WARNING, "making the boxes failed: %d", error);
+		return error != NSERROR_OK ? error : NSERROR_BOX_CONVERT;
+	}
+	html_object_show_kept(c);
+	nsu_getmonotonic_ms(&made);
+
+	if (shown == false) {
+		c->layout_wanted = true;
+	} else if (c->had_initial_layout) {
+		content__reformat(&c->base, false, c->base.available_width,
+				c->base.available_height);
+		if (check < 0)
+			check = getenv("CHECK_REBUILD") != NULL;
+		if (check && all == false)
+			check_rebuild(c);
+	}
+	nsu_getmonotonic_ms(&laid_out);
+	NSLOG(netsurf, INFO, "rebuilt %s%u: boxes %d ms, layout %d ms",
+			all ? "all " : "", all ? 1 : count,
+			(int) (made - start), (int) (laid_out - made));
+
+	if (c->visible_select_menu != NULL &&
+			c->visible_select_menu->box == NULL)
+		c->visible_select_menu = NULL;	/* its control is gone */
+
+	c->focus_moving = true;
+	if (focused != NULL) {
+		if (focused->box != NULL && focused->data.text.ta != NULL) {
+			c->focus_owner.textarea = focused->box;
+			textarea_set_range(focused->data.text.ta,
+					caret_start, caret_end);
+		} else {
+			c->focus_type = HTML_FOCUS_SELF;
+			c->focus_owner.self = true;
+		}
+	}
+	c->focus_moving = false;
+
+	if (shown) {
+		html_focus_show(c);
+		/* The objects that were awaited may be gone */
+		html_proceed_to_done(c);
+	}
+	return NSERROR_OK;
+}

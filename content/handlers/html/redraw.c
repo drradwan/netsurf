@@ -168,6 +168,11 @@ bool html_redraw(struct content *c, struct content_redraw_data *data,
 				data->scale, clip, ctx);
 	}
 
+	if (ctx->interactive && html->painted == false) {
+		html->painted = true;
+		NSLOG(netsurf, INFO, "first painted (content %p)", html);
+	}
+
 	return result;
 
 }

@@ -227,6 +227,8 @@ CORESTRING_DOM_STRING(data);
 CORESTRING_DOM_STRING(dblclick);
 CORESTRING_DOM_STRING(defer);
 CORESTRING_DOM_STRING(DOMAttrModified);
+CORESTRING_DOM_STRING(DOMNodeRemoved);
+CORESTRING_DOM_STRING(DOMCharacterDataModified);
 CORESTRING_DOM_STRING(DOMNodeInserted);
 CORESTRING_DOM_STRING(DOMNodeInsertedIntoDocument);
 CORESTRING_DOM_STRING(DOMSubtreeModified);
@@ -370,6 +372,7 @@ CORESTRING_DOM_STRING(__ns_key_file_name_node_data);
 CORESTRING_DOM_STRING(__ns_key_image_coords_node_data);
 CORESTRING_DOM_STRING(__ns_key_html_content_data);
 CORESTRING_DOM_STRING(__ns_key_canvas_node_data);
+CORESTRING_DOM_STRING(__ns_key_node_style);
 
 /* unusual DOM strings */
 CORESTRING_DOM_VALUE(text_javascript, "text/javascript");

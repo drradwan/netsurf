@@ -146,9 +146,9 @@ bool html_redraw_box_children(const html_content *html, struct box *box,
 
 			if (!html_redraw_box(html, c,
 					x_parent + box->x -
-					scrollbar_get_offset(box->scroll_x),
+					box_scrolled_x(box),
 					y_parent + box->y -
-					scrollbar_get_offset(box->scroll_y),
+					box_scrolled_y(box),
 					clip, scale, current_background_color,
 					ctx))
 				return false;
@@ -159,9 +159,9 @@ bool html_redraw_box_children(const html_content *html, struct box *box,
 	for (c = box->float_children; c; c = c->next_float)
 		if (!html_redraw_box(html, c,
 				x_parent + box->x -
-				scrollbar_get_offset(box->scroll_x),
+				box_scrolled_x(box),
 				y_parent + box->y -
-				scrollbar_get_offset(box->scroll_y),
+				box_scrolled_y(box),
 				clip, scale, current_background_color,
 				ctx))
 			return false;
@@ -175,9 +175,9 @@ bool html_redraw_box_children(const html_content *html, struct box *box,
 			continue;  /* already rendered in pass 1 */
 		if (!html_redraw_box(html, c,
 				x_parent + box->x -
-				scrollbar_get_offset(box->scroll_x),
+				box_scrolled_x(box),
 				y_parent + box->y -
-				scrollbar_get_offset(box->scroll_y),
+				box_scrolled_y(box),
 				clip, scale, current_background_color,
 				ctx))
 			return false;
@@ -807,8 +807,8 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	if (box->object && width != 0 && height != 0) {
 		struct content_redraw_data obj_data;
 
-		x_scrolled = x - scrollbar_get_offset(box->scroll_x) * scale;
-		y_scrolled = y - scrollbar_get_offset(box->scroll_y) * scale;
+		x_scrolled = x - box_scrolled_x(box) * scale;
+		y_scrolled = y - box_scrolled_y(box) * scale;
 
 		obj_data.x = x_scrolled + padding_left;
 		obj_data.y = y_scrolled + padding_top;
@@ -1013,9 +1013,9 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	if (box->list_marker) {
 		if (!html_redraw_box(html, box->list_marker,
 				x_parent + box->x -
-				scrollbar_get_offset(box->scroll_x),
+				box_scrolled_x(box),
 				y_parent + box->y -
-				scrollbar_get_offset(box->scroll_y),
+				box_scrolled_y(box),
 				clip, scale, current_background_color, ctx))
 			return false;
 	}

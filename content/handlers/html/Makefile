@@ -13,6 +13,7 @@ S_HTML := activation.c	\
 	font.c			\
 	form.c			\
 	forms.c			\
+	geometry.c		\
 	html.c			\
 	image_events.c		\
 	imagemap.c		\
@@ -20,6 +21,7 @@ S_HTML := activation.c	\
 	layout.c		\
 	layout_flex.c		\
 	object.c		\
+	rebuild.c		\
 	redraw.c		\
 	redraw_modules/redraw-background.c	\
 	redraw_modules/redraw-forms.c	\

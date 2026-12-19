@@ -57,6 +57,8 @@
 #include "desktop/frames.h"
 #include "netsurf/bitmap.h"
 #include "javascript/js.h"
+#include "netsurf/browser_window.h"
+#include "desktop/browser_private.h"
 #include "desktop/gui_internal.h"
 
 #include "html/html.h"
@@ -75,6 +77,8 @@
 #include "html/form_internal.h"
 #include "html/imagemap.h"
 #include "html/layout.h"
+#include "html/geometry.h"
+#include "html/rebuild.h"
 #include "html/textselection.h"
 
 #define CHUNK 4096
@@ -244,8 +248,6 @@ static void html_box_convert_done(html_content *c, bool success)
 
 	NSLOG(netsurf, INFO, "DOM to box conversion complete (content %p)", c);
 
-	c->box_conversion_context = NULL;
-
 	/* Clean up and report error if unsuccessful or aborted */
 	if ((success == false) || (c->aborted)) {
 		html_object_free_objects(c);
@@ -280,7 +282,8 @@ static void html_box_convert_done(html_content *c, bool success)
 		return;
 	}
 
-	/* extract image maps - can't do this sensibly in dom_to_box */
+	/* extract image maps - can't do this sensibly while the
+	 * boxes are made */
 	err = imagemap_extract(c);
 	if (err != NSERROR_OK) {
 		NSLOG(netsurf, INFO, "imagemap extraction failed");
@@ -330,152 +333,15 @@ html_proceed_to_done(html_content *html)
 }
 
 
-/** Rebuild the boxes of a changed document (scheduled callback) */
-static void html_rebuild(void *pw)
+/* exported interface documented in html/html.h */
+void html_page_scrolled(struct hlcache_handle *h)
 {
-	html_content *htmlc = pw;
-
-	if (htmlc->dom_changed)
-		html_js_reflow(htmlc);
+	html_was_scrolled((html_content *) hlcache_handle_get_content(h), NULL);
 }
+
 
 /* exported function documented in html/private.h */
-void html_dom_changed(html_content *htmlc)
-{
-	/* The first boxes are yet to be made, or are being made */
-	if (htmlc->select_ctx == NULL || htmlc->reflowing)
-		return;
-
-	if (htmlc->dom_changed && (htmlc->base.status == CONTENT_STATUS_READY ||
-			htmlc->base.status == CONTENT_STATUS_DONE) == false)
-		return;
-
-	htmlc->dom_changed = true;
-	if (htmlc->base.status == CONTENT_STATUS_READY ||
-			htmlc->base.status == CONTENT_STATUS_DONE)
-		guit->misc->schedule(0, html_rebuild, htmlc);
-}
-
-/* exported function documented in html/private.h */
-nserror
-html_js_reflow(html_content *htmlc)
-{
-	dom_node *html;
-	dom_exception exc;
-	nserror error;
-
-	struct form_control *focused = NULL;
-	int caret_start = 0, caret_end = 0;
-
-	if (htmlc->base.status != CONTENT_STATUS_READY &&
-			htmlc->base.status != CONTENT_STATUS_DONE)
-		return NSERROR_OK;
-
-	htmlc->dom_changed = false;
-	guit->misc->schedule(-1, html_rebuild, htmlc);
-
-	/* These refer to boxes that are about to go */
-	if (htmlc->focus_type == HTML_FOCUS_TEXTAREA) {
-		focused = htmlc->focus_owner.textarea->gadget;
-		if (focused->data.text.ta == NULL || textarea_get_range(
-				focused->data.text.ta, &caret_start,
-				&caret_end) == false)
-			caret_start = caret_end = INT_MAX;
-	}
-	if (htmlc->selection_type != HTML_SELECTION_NONE) {
-		htmlc->selection_type = HTML_SELECTION_NONE;
-		htmlc->selection_owner.none = true;
-	}
-	if (htmlc->drag_type != HTML_DRAG_NONE) {
-		htmlc->drag_type = HTML_DRAG_NONE;
-		htmlc->drag_owner.no_owner = true;
-	}
-
-	/* Cancel any pending async box conversion */
-	if (htmlc->box_conversion_context != NULL) {
-		cancel_dom_to_box(htmlc->box_conversion_context);
-		htmlc->box_conversion_context = NULL;
-	}
-
-	/* Rebuild CSS selection context (picks up className changes) */
-	if (htmlc->select_ctx != NULL) {
-		css_select_ctx_destroy(htmlc->select_ctx);
-		htmlc->select_ctx = NULL;
-	}
-	error = html_css_new_selection_context(htmlc, &htmlc->select_ctx);
-	if (error != NSERROR_OK) {
-		NSLOG(netsurf, WARNING, "JS reflow: CSS context failed: %d",
-		      error);
-		return error;
-	}
-
-	html_object_retire_objects(htmlc);
-
-	/* Discard old box tree (intentional leak: box nodes reference
-	 * the old CSS selection context which was just destroyed) */
-	htmlc->layout = NULL;
-	htmlc->bctx = NULL;
-
-	/* Get root element */
-	exc = dom_document_get_document_element(htmlc->document,
-						(void *)&html);
-	if (exc != DOM_NO_ERR || html == NULL) {
-		NSLOG(netsurf, WARNING, "JS reflow: no root element");
-		return NSERROR_DOM;
-	}
-
-	/* Synchronous DOM to box tree rebuild. Making the boxes reads controls
-	 * back into the document, which is no change to it. */
-	htmlc->reflowing = true;
-	error = dom_to_box_sync(html, htmlc);
-	htmlc->reflowing = false;
-	htmlc->dom_changed = false;
-	dom_node_unref(html);
-	if (error != NSERROR_OK) {
-		NSLOG(netsurf, WARNING, "JS reflow: box rebuild failed: %d",
-		      error);
-		return error;
-	}
-
-	html_object_show_kept(htmlc);
-
-	/* Layout the new box tree, and tell the window */
-	if (htmlc->layout != NULL && htmlc->had_initial_layout) {
-		content__reformat(&htmlc->base, false,
-				htmlc->base.available_width,
-				htmlc->base.available_height);
-	}
-
-	htmlc->focus_moving = true;
-	if (focused != NULL) {
-		if (focused->box != NULL && focused->data.text.ta != NULL) {
-			htmlc->focus_owner.textarea = focused->box;
-			textarea_set_range(focused->data.text.ta,
-					caret_start, caret_end);
-		} else {
-			htmlc->focus_type = HTML_FOCUS_SELF;
-			htmlc->focus_owner.self = true;
-		}
-	}
-
-	htmlc->focus_moving = false;
-	html_focus_show(htmlc);
-
-	/* Dynamic iframe loading deferred — cannot distinguish new iframes
-	 * from existing ones after reflow (all boxes are new, all have
-	 * box->iframe == NULL). Creating standalone bw's for ALL iframes
-	 * after every reflow causes duplicate processing and slow perf.
-	 * Needs DOM node user data tracking to identify which iframes
-	 * already have browser_windows. */
-
-	/* The objects that were awaited may be gone */
-	html_proceed_to_done(htmlc);
-
-	return NSERROR_OK;
-}
-
-
-static void html_get_dimensions(html_content *htmlc)
+bool html_get_dimensions(html_content *htmlc)
 {
 	css_fixed device_dpi = nscss_screen_dpi;
 	unsigned f_size;
@@ -494,6 +360,10 @@ static void html_get_dimensions(html_content *htmlc)
 
 	w = css_unit_device2css_px(INTTOFIX(w), device_dpi);
 	h = css_unit_device2css_px(INTTOFIX(h), device_dpi);
+	if (htmlc->unit_len_ctx.device_dpi == device_dpi &&
+			htmlc->media.width == (css_fixed) w &&
+			htmlc->media.height == (css_fixed) h)
+		return false;
 
 	htmlc->media.width  = w;
 	htmlc->media.height = h;
@@ -507,6 +377,7 @@ static void html_get_dimensions(html_content *htmlc)
 
 	htmlc->unit_len_ctx.font_size_default = f_size;
 	htmlc->unit_len_ctx.font_size_minimum = f_min;
+	return true;
 }
 
 /* exported function documented in html/private.h */
@@ -527,8 +398,6 @@ bool html_media_matches(html_content *htmlc, const char *query, size_t len)
 void html_finish_conversion(html_content *htmlc)
 {
 	union content_msg_data msg_data;
-	dom_exception exc; /* returned by libdom functions */
-	dom_node *html;
 	nserror error;
 
 	/* Bail out if we've been aborted */
@@ -538,30 +407,11 @@ void html_finish_conversion(html_content *htmlc)
 		return;
 	}
 
-	/* If we already have a selection context, then we have already
-	 * "finished" conversion.  We can get here twice if e.g. some JS
-	 * adds a new stylesheet, and the stylesheet gets added after
-	 * the HTML content is initially finished.
-	 *
-	 * If we didn't do this, the HTML content would try to rebuild the
-	 * box tree for the html content when this new stylesheet is ready.
-	 * NetSurf has no concept of dynamically changing documents, so this
-	 * would break badly.
-	 */
-	if (htmlc->select_ctx != NULL) {
-		NSLOG(netsurf, INFO,
-				"Ignoring style change: NS layout is static.");
+	/* We can get here again, e.g. for a stylesheet that a script adds
+	 * later; see html_sheets_changed() for those. */
+	if (htmlc->converting)
 		return;
-	}
-
-	/* create new css selection context */
-	error = html_css_new_selection_context(htmlc, &htmlc->select_ctx);
-	if (error != NSERROR_OK) {
-		content_broadcast_error(&htmlc->base, error, NULL);
-		content_set_error(&htmlc->base);
-		return;
-	}
-
+	htmlc->converting = true;
 
 	/* fire a simple event named load at the Document's Window
 	 * object, but with its target set to the Document object (and
@@ -579,27 +429,18 @@ void html_finish_conversion(html_content *htmlc)
 	msg_data.explicit_status_text = NULL;
 	content_broadcast(&htmlc->base, CONTENT_MSG_STATUS, &msg_data);
 
-	exc = dom_document_get_document_element(htmlc->document, (void *) &html);
-	if ((exc != DOM_NO_ERR) || (html == NULL)) {
-		NSLOG(netsurf, INFO, "error retrieving html element from dom");
-		content_broadcast_error(&htmlc->base, NSERROR_DOM, NULL);
-		content_set_error(&htmlc->base);
-		return;
-	}
-
-	html_get_dimensions(htmlc);
-
-	error = dom_to_box(html, htmlc, html_box_convert_done, &htmlc->box_conversion_context);
+	error = html_js_reflow(htmlc);
+	if (error == NSERROR_OK && htmlc->layout == NULL)
+		error = NSERROR_BOX_CONVERT;
 	if (error != NSERROR_OK) {
 		NSLOG(netsurf, INFO, "box conversion failed");
-		dom_node_unref(html);
 		html_object_free_objects(htmlc);
 		content_broadcast_error(&htmlc->base, error, NULL);
 		content_set_error(&htmlc->base);
 		return;
 	}
-
-	dom_node_unref(html);
+	html_object_await(htmlc);
+	html_box_convert_done(htmlc, true);
 }
 
 
@@ -838,6 +679,7 @@ html_process_encoding_change(struct content *c,
 			     const char *data,
 			     unsigned int size)
 {
+	void *old_node_data;
 	html_content *html = (html_content *) c;
 	dom_hubbub_parser_params parse_params;
 	dom_hubbub_error error;
@@ -901,6 +743,13 @@ html_process_encoding_change(struct content *c,
 		}
 
 	}
+
+	/* The document is another one now, which must be found to be ours too */
+	if (dom_node_set_user_data(html->document,
+			corestring_dom___ns_key_html_content_data, html,
+			html_document_user_data_handler,
+			(void *) &old_node_data) != DOM_NO_ERR)
+		return NSERROR_DOM;
 
 	source_data = content__get_source_data(c, &source_size);
 
@@ -1029,6 +878,13 @@ html_begin_conversion(html_content *htmlc)
 	dom_string *node_name = NULL;
 	dom_hubbub_error error;
 
+	/* A script that came after the page was shown */
+	if (htmlc->converting) {
+		html_script_exec(htmlc, true);
+		html_proceed_to_done(htmlc);
+		return true;
+	}
+
 	/* The act of completing the parse can result in additional data
 	 * being flushed through the parser. This may result in new style or
 	 * script nodes, upon which the conversion depends. Thus, once we
@@ -1146,7 +1002,9 @@ html_begin_conversion(html_content *htmlc)
 	}
 	dom_string_unref(node_name);
 
-	/* Retrieve forms from parser */
+	/* Retrieve forms from parser; boxes made before have controls that
+	 * are in none */
+	htmlc->remake_boxes = true;
 	htmlc->forms = html_forms_get_forms(htmlc->encoding,
 			(dom_html_document *) htmlc->document);
 	for (f = htmlc->forms; f != NULL; f = f->prev) {
@@ -1253,18 +1111,13 @@ static void html_stop(struct content *c)
 
 
 /**
- * Reformat a CONTENT_HTML to a new width.
+ * Lay the boxes of a document out in a width
  */
 
-static void html_reformat(struct content *c, int width, int height)
+static void html_lay_out(html_content *htmlc, int width, int height)
 {
-	html_content *htmlc = (html_content *) c;
+	struct content *c = &htmlc->base;
 	struct box *layout;
-	uint64_t ms_before;
-	uint64_t ms_after;
-	uint64_t ms_interval;
-
-	nsu_getmonotonic_ms(&ms_before);
 
 	htmlc->reflowing = true;
 
@@ -1294,6 +1147,77 @@ static void html_reformat(struct content *c, int width, int height)
 	selection_reinit(htmlc->sel);
 
 	htmlc->reflowing = false;
+	htmlc->layout_wanted = false;
+	if (htmlc->jsthread != NULL)
+		js_layout_changed(htmlc->jsthread);
+}
+
+
+/* exported function documented in html/private.h */
+void html_update_outer_layout(html_content *htmlc)
+{
+	struct browser_window *outer = htmlc->bw != NULL ? htmlc->bw->parent :
+			NULL;
+
+	if (outer != NULL && outer->current_content != NULL &&
+			content_get_type(outer->current_content) ==
+			CONTENT_HTML)
+		html_update_layout((html_content *)
+				hlcache_handle_get_content(
+						outer->current_content));
+}
+
+
+/* exported function documented in html/private.h */
+bool html_update_layout(html_content *htmlc)
+{
+	if (htmlc->reflowing)
+		return false;
+	html_update_outer_layout(htmlc);
+
+	if ((htmlc->layout == NULL || htmlc->dom_changed) &&
+			html_js_reflow(htmlc) != NSERROR_OK)
+		return false;
+	if (htmlc->layout == NULL)
+		return false;
+
+	if (htmlc->layout_wanted) {
+		/* Not shown yet, so the window has not set these */
+		if (htmlc->base.available_width == 0) {
+			unsigned int w = 0, h = 0;
+			union content_msg_data msg_data = {
+				.getdims = {
+					.viewport_width = &w,
+					.viewport_height = &h,
+				},
+			};
+
+			content_broadcast(&htmlc->base, CONTENT_MSG_GETDIMS,
+					&msg_data);
+			html_lay_out(htmlc, w, h);
+		} else {
+			html_lay_out(htmlc, htmlc->base.available_width,
+					htmlc->base.available_height);
+		}
+	}
+	return true;
+}
+
+
+/**
+ * Reformat a CONTENT_HTML to a new width.
+ */
+
+static void html_reformat(struct content *c, int width, int height)
+{
+	html_content *htmlc = (html_content *) c;
+	uint64_t ms_before;
+	uint64_t ms_after;
+	uint64_t ms_interval;
+
+	nsu_getmonotonic_ms(&ms_before);
+
+	html_lay_out(htmlc, width, height);
 	if (htmlc->had_initial_layout == false) {
 		htmlc->had_initial_layout = true;
 		html_focus_show(htmlc);
@@ -1415,12 +1339,7 @@ static void html_destroy(struct content *c)
 
 	NSLOG(netsurf, INFO, "content %p", c);
 
-	/* If we're still converting a layout, cancel it */
-	if (html->box_conversion_context != NULL) {
-		if (cancel_dom_to_box(html->box_conversion_context) != NSERROR_OK) {
-			NSLOG(netsurf, CRITICAL, "WARNING, Unable to cancel conversion context, browser may crash");
-		}
-	}
+	html_rebuild_free(html);
 
 	selection_destroy(html->sel);
 
@@ -1468,7 +1387,8 @@ static void html_destroy(struct content *c)
 		html->focus_node = NULL;
 	}
 
-	guit->misc->schedule(-1, html_rebuild, html);
+	html_cancel_rebuild(html);
+	html_scroll_events_free(html);
 	if (html->pointer_node != NULL) {
 		dom_node_unref(html->pointer_node);
 		html->pointer_node = NULL;

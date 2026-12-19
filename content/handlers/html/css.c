@@ -46,6 +46,7 @@
 #include "html/html.h"
 #include "html/private.h"
 #include "html/css.h"
+#include "html/rebuild.h"
 
 static nsurl *html_default_stylesheet_url;
 static nsurl *html_adblock_stylesheet_url;
@@ -142,14 +143,15 @@ html_font_fetch_end(struct html_font_fetch *f, bool loaded)
 		return;
 	}
 
-	if (!html->conversion_begun) {
+	if (!html->converting) {
 		/* conversion waits for the fonts as for any other object */
 		if (html_can_begin_conversion(html)) {
 			html_begin_conversion(html);
 		}
 	} else if (loaded && res == NSERROR_OK) {
-		/* the font changes glyph widths: lay the document out again */
-		html_js_reflow(html);
+		/* the font changes glyph widths, which the boxes keep */
+		html->remake_boxes = true;
+		html_dom_changed(html);
 	}
 }
 
@@ -383,7 +385,10 @@ html_convert_css_callback(hlcache_handle *css,
 		break;
 	}
 
-	if (html_can_begin_conversion(parent)) {
+	if (event->type == CONTENT_MSG_DONE && s->unused == false)
+		html_sheet_added(parent, nscss_get_stylesheet(css));
+
+	if (parent->converting == false && html_can_begin_conversion(parent)) {
 		html_begin_conversion(parent);
 	}
 
@@ -533,6 +538,8 @@ html_css_process_modified_style(html_content *c, struct html_stylesheet *s)
 				      c->base.active);
 			}
 			hlcache_handle_release(s->sheet);
+			s->sheet = sheet;
+			html_sheets_changed(c);
 		}
 		s->sheet = sheet;
 	}
@@ -620,6 +627,7 @@ bool html_css_process_style(html_content *c, dom_node *node)
 				strcasestr(dom_string_data(val),
 						"all") == NULL) {
 			s->unused = true;
+			html_sheets_changed(c);
 		}
 		dom_string_unref(val);
 	}
@@ -904,7 +912,10 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 	css_select_ctx *select_ctx;
 
 	/* check that the base stylesheet loaded; layout fails without it */
-	if (c->stylesheets[STYLESHEET_BASE].sheet == NULL) {
+	if (c->stylesheets == NULL ||
+			c->stylesheets[STYLESHEET_BASE].sheet == NULL ||
+			content_get_status(c->stylesheets[STYLESHEET_BASE].
+					sheet) != CONTENT_STATUS_DONE) {
 		return NSERROR_CSS_BASE;
 	}
 
@@ -934,7 +945,9 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 			origin = CSS_ORIGIN_USER;
 		}
 
-		if (hsheet->sheet != NULL) {
+		/* One that is still being read has no place in the cascade */
+		if (hsheet->sheet != NULL && content_get_status(
+				hsheet->sheet) == CONTENT_STATUS_DONE) {
 			sheet = nscss_get_stylesheet(hsheet->sheet);
 		}
 

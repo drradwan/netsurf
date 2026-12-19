@@ -161,4 +161,11 @@ void js_handle_new_element(jsthread *thread, struct dom_element *node);
  */
 void js_event_cleanup(jsthread *thread, struct dom_event *evt);
 
+/**
+ * The document was laid out or scrolled, which script may observe
+ *
+ * This runs no script; that happens once control is back in the main loop.
+ */
+void js_layout_changed(jsthread *thread);
+
 #endif /* NETSURF_JAVASCRIPT_JS_H_ */

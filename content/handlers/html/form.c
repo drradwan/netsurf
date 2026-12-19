@@ -1367,13 +1367,13 @@ form__select_process_selection(html_content *html,
 	inline_box->text = 0;
 
 	if (control->data.select.num_selected == 0) {
-		inline_box->text = talloc_strdup(html->bctx,
+		inline_box->text = talloc_strdup(inline_box,
 				messages_get("Form_None"));
 	} else if (control->data.select.num_selected == 1) {
-		inline_box->text = talloc_strdup(html->bctx,
+		inline_box->text = talloc_strdup(inline_box,
 				control->data.select.current->text);
 	} else {
-		inline_box->text = talloc_strdup(html->bctx,
+		inline_box->text = talloc_strdup(inline_box,
 				messages_get("Form_Many"));
 	}
 

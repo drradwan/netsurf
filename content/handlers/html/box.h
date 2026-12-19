@@ -46,7 +46,6 @@ struct rect;
 #define UNKNOWN_MAX_WIDTH INT_MAX
 
 
-typedef void (*box_construct_complete_cb)(struct html_content *c, bool success);
 
 
 /**
@@ -88,7 +87,9 @@ typedef enum {
 	REPLACE_DIM = 1 << 9,	/* replaced element has given dimensions */
 	IFRAME      = 1 << 10,	/* box contains an iframe */
 	CONVERT_CHILDREN = 1 << 11,  /* wanted children converting */
-	IS_REPLACED = 1 << 12	/* box is a replaced element */
+	IS_REPLACED = 1 << 12,	/* box is a replaced element */
+	REMAKE      = 1 << 13,	/* contents are about to be made again */
+	REMAKE_WITHIN = 1 << 14	/* so are those of a box it is in */
 } box_flags;
 
 
@@ -450,6 +451,18 @@ struct box {
 	 * Iframe's browser_window, or NULL if none
 	 */
 	struct browser_window *iframe;
+
+	/**
+	 * How far it is scrolled without scrollbars, see box_scrolled_x()
+	 */
+	int scroll_to_x;
+	int scroll_to_y;
+
+	/**
+	 * Talloc context of all that is in the box, which goes when its
+	 * contents are made again, or NULL if there is nothing
+	 */
+	int *inner;
 
 };
 

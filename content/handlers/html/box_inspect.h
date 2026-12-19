@@ -24,6 +24,28 @@
 #ifndef NETSURF_HTML_BOX_INSPECT_H
 #define NETSURF_HTML_BOX_INSPECT_H
 
+#include "desktop/scrollbar.h"
+#include "html/box.h"
+
+/**
+ * How far the contents of a box are scrolled
+ *
+ * There are no scrollbars before the box is painted, nor if it hides what does
+ * not fit.
+ */
+static inline int box_scrolled_x(const struct box *box)
+{
+	return box->scroll_x != NULL ? scrollbar_get_offset(box->scroll_x) :
+			box->scroll_to_x;
+}
+
+static inline int box_scrolled_y(const struct box *box)
+{
+	return box->scroll_y != NULL ? scrollbar_get_offset(box->scroll_y) :
+			box->scroll_to_y;
+}
+
+
 /**
  * Find the absolute coordinates of a box.
  *
