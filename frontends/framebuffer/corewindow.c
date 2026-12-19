@@ -115,6 +115,7 @@ static int fb_cw_draw_event(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	fb_cw->draw(fb_cw, &clip);
 
 	nsfb_update(fbtk_get_nsfb(widget), &rbox);
+	fbtk_damaged(widget, &rbox);
 
 	return 0;
 }

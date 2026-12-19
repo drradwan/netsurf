@@ -162,6 +162,9 @@ struct fbtk_widget_s {
 			struct fbtk_widget_s *grabbed; /* widget that has grabbed pointer movement. */
 			struct fbtk_widget_s *input;
 
+			nsfb_bbox_t damage; /* drawn since it was last taken;
+					     * empty if x1 is not above x0 */
+
 			/* caret */
 			struct {
 				struct fbtk_widget_s *owner; /* widget / NULL */

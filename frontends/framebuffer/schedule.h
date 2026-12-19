@@ -43,6 +43,13 @@ nserror framebuffer_schedule(int tival, void (*callback)(void *p), void *p);
 int schedule_run(void);
 
 /**
+ * When the next scheduled callback is due.
+ *
+ * @return milliseconds until then, 0 if it is now, -1 if there is none
+ */
+int schedule_next(void);
+
+/**
  * Asked by schedule_run() before each callback but the first; if it returns
  * true the rest waits for the next call. Callbacks that keep scheduling more
  * would otherwise keep the window from being painted.

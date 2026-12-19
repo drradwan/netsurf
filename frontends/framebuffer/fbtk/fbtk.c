@@ -618,6 +618,47 @@ fbtk_get_redraw_pending(fbtk_widget_t *widget)
 	return root->redraw.needed | root->redraw.child;
 }
 
+/* exported function documented in fbtk.h */
+void
+fbtk_damaged(fbtk_widget_t *widget, const nsfb_bbox_t *box)
+{
+	nsfb_bbox_t *damage = &fbtk_get_root_widget(widget)->u.root.damage;
+
+	if (damage->x1 <= damage->x0) {
+		*damage = *box;
+		return;
+	}
+	if (box->x0 < damage->x0)
+		damage->x0 = box->x0;
+	if (box->y0 < damage->y0)
+		damage->y0 = box->y0;
+	if (box->x1 > damage->x1)
+		damage->x1 = box->x1;
+	if (box->y1 > damage->y1)
+		damage->y1 = box->y1;
+}
+
+/* exported function documented in fbtk.h */
+bool
+fbtk_take_damage(fbtk_widget_t *widget, nsfb_bbox_t *box)
+{
+	fbtk_widget_t *root = fbtk_get_root_widget(widget);
+
+	*box = root->u.root.damage;
+	root->u.root.damage.x0 = root->u.root.damage.x1 = 0;
+
+	/* ensure it lies within the root widget */
+	if (box->x0 < 0)
+		box->x0 = 0;
+	if (box->y0 < 0)
+		box->y0 = 0;
+	if (box->x1 > root->width)
+		box->x1 = root->width;
+	if (box->y1 > root->height)
+		box->y1 = root->height;
+	return box->x1 > box->x0 && box->y1 > box->y0;
+}
+
 /** Perform a depth-first tree-walk, calling the redraw callback of the widgets in turn.
  *
  * This function makes no decisions of its own and simply walks the
@@ -647,6 +688,8 @@ do_redraw(nsfb_t *nsfb, fbtk_widget_t *widget)
 
 		if (nsfb_plot_set_clip(nsfb, &plot_ctx) == true) {
 			fbtk_post_callback(widget, FBTK_CBT_REDRAW);
+			if (widget->type != FB_WIDGET_TYPE_USER)
+				fbtk_damaged(widget, &plot_ctx);
 		}
 		widget->redraw.needed = false;
 	}

@@ -408,6 +408,7 @@ fb_redraw(fbtk_widget_t *widget,
 	}
 
 	nsfb_update(fbtk_get_nsfb(widget), &bwidget->redraw_box);
+	fbtk_damaged(widget, &bwidget->redraw_box);
 
 	bwidget->redraw_box.y0 = bwidget->redraw_box.x0 = INT_MAX;
 	bwidget->redraw_box.y1 = bwidget->redraw_box.x1 = INT_MIN;
@@ -428,7 +429,16 @@ fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	}
 
 	if (bwidget->pan_required) {
+		nsfb_bbox_t all;
+
 		fb_pan(widget, bwidget, gw->bw);
+
+		/* What stayed in sight moved */
+		all.x0 = fbtk_get_absx(widget);
+		all.y0 = fbtk_get_absy(widget);
+		all.x1 = all.x0 + fbtk_get_width(widget);
+		all.y1 = all.y0 + fbtk_get_height(widget);
+		fbtk_damaged(widget, &all);
 	}
 
 	if (bwidget->redraw_required) {

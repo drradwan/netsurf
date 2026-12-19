@@ -122,6 +122,23 @@ int fbtk_redraw(fbtk_widget_t *widget);
  */
 bool fbtk_get_redraw_pending(fbtk_widget_t *widget);
 
+/** Note that a part of the surface was drawn.
+ *
+ * The toolkit does so itself for all but user widgets.
+ *
+ * @param widget Any widget.
+ * @param box The part, in coordinates of the surface.
+ */
+void fbtk_damaged(fbtk_widget_t *widget, const nsfb_bbox_t *box);
+
+/** Take the smallest box around what was drawn since the last time.
+ *
+ * @param widget Any widget.
+ * @param box Updated with the box, in coordinates of the surface.
+ * @return false if nothing was.
+ */
+bool fbtk_take_damage(fbtk_widget_t *widget, nsfb_bbox_t *box);
+
 /** clip a bounding box to a widgets area.
  */
 bool fbtk_clip_to_widget(fbtk_widget_t *widget, bbox_t * restrict box);

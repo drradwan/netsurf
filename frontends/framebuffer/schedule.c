@@ -131,8 +131,6 @@ int schedule_run(void)
 {
 	bool ran = false;
 	struct timeval tv;
-	struct timeval nexttime;
-	struct timeval rettime;
         struct nscallback *cur_nscb;
         struct nscallback *prev_nscb;
 
@@ -184,6 +182,17 @@ int schedule_run(void)
 		free(due_nscb);
 	}
 
+	return schedule_next();
+}
+
+/* exported function documented in framebuffer/schedule.h */
+int schedule_next(void)
+{
+	struct timeval now;
+	struct timeval nexttime;
+	struct timeval rettime;
+	struct nscallback *cur_nscb;
+
 	if (schedule_list == NULL) {
 		return -1; /* no more callbacks scheduled */
 	}
@@ -197,15 +206,21 @@ int schedule_run(void)
 		}
 	}
 
+	gettimeofday(&now, NULL);
+	if (timercmp(&nexttime, &now, <)) {
+		return 0;
+	}
+
 	/* make rettime relative to now */
-	timersub(&nexttime, &tv, &rettime);
+	timersub(&nexttime, &now, &rettime);
 
 	NSLOG(schedule, DEBUG,
 	      "returning time to next event as %ldms",
-	      (rettime.tv_sec * 1000) + (rettime.tv_usec / 1000)); 
+	      (rettime.tv_sec * 1000) + (rettime.tv_usec / 1000));
 
-	/* return next event time in milliseconds (24days max wait) */
-        return (rettime.tv_sec * 1000) + (rettime.tv_usec / 1000);
+	/* next event time in milliseconds (24days max wait), rounded up: it is
+	 * not due a moment before */
+	return (rettime.tv_sec * 1000) + (rettime.tv_usec + 999) / 1000;
 }
 
 void list_schedule(void)
