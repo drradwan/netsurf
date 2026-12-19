@@ -19,6 +19,8 @@
 #ifndef FRAMEBUFFER_SCHEDULE_H
 #define FRAMEBUFFER_SCHEDULE_H
 
+#include <stdbool.h>
+
 /**
  * Schedule a callback.
  *
@@ -39,6 +41,13 @@ nserror framebuffer_schedule(int tival, void (*callback)(void *p), void *p);
  * or -1 for no event.
  */
 int schedule_run(void);
+
+/**
+ * Asked by schedule_run() before each callback but the first; if it returns
+ * true the rest waits for the next call. Callbacks that keep scheduling more
+ * would otherwise keep the window from being painted.
+ */
+extern bool (*schedule_interrupt)(void);
 
 void list_schedule(void);
 

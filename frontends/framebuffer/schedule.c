@@ -123,9 +123,13 @@ nserror framebuffer_schedule(int tival, void (*callback)(void *p), void *p)
 	return NSERROR_OK;
 }
 
+/* exported interface documented in framebuffer/schedule.h */
+bool (*schedule_interrupt)(void);
+
 /* exported function documented in framebuffer/schedule.h */
 int schedule_run(void)
 {
+	bool ran = false;
 	struct timeval tv;
 	struct timeval nexttime;
 	struct timeval rettime;
@@ -164,6 +168,10 @@ int schedule_run(void)
 			/* nothing left that is due */
 			break;
 		}
+		if (ran && schedule_interrupt != NULL && schedule_interrupt()) {
+			return 0;
+		}
+		ran = true;
 
 		if (due_prev_nscb == NULL) {
 			schedule_list = due_nscb->next;
