@@ -552,11 +552,9 @@ static inline void layout_find_dimensions(
 		if (ar_type == CSS_ASPECT_RATIO_RATIO &&
 				ar_w > 0 && ar_h > 0) {
 			if (*width == AUTO && *height != AUTO) {
-				*width = (*height * FIXTOINT(ar_w)) /
-						FIXTOINT(ar_h);
+				*width = (int64_t) *height * ar_w / ar_h;
 			} else if (*height == AUTO && *width != AUTO) {
-				*height = (*width * FIXTOINT(ar_h)) /
-						FIXTOINT(ar_w);
+				*height = (int64_t) *width * ar_h / ar_w;
 			}
 		}
 	}

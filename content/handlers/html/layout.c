@@ -149,6 +149,12 @@ layout_get_object_dimensions(struct box *box,
 		 * or was resolved from a non-fixed CSS value. */
 		int intrinsic_width = content_get_width(box->object);
 		int intrinsic_height = content_get_height(box->object);
+		css_fixed ar_w, ar_h;
+
+		/* layout_find_dimensions() has used a ratio in the style */
+		if (css_computed_aspect_ratio(box->style, &ar_w, &ar_h) ==
+				CSS_ASPECT_RATIO_RATIO)
+			intrinsic_width = 0;
 
 		if (min_width >  0 && min_width > *width)
 			*width = min_width;
@@ -218,8 +224,7 @@ layout_get_object_dimensions(struct box *box,
 
 		if (ar_type == CSS_ASPECT_RATIO_RATIO &&
 				ar_w > 0 && ar_h > 0) {
-			*width = (*height * FIXTOINT(ar_w)) /
-					FIXTOINT(ar_h);
+			*width = (int64_t) *height * ar_w / ar_h;
 		} else {
 			int intrinsic_width = content_get_width(box->object);
 			int intrinsic_height = content_get_height(
@@ -251,8 +256,7 @@ layout_get_object_dimensions(struct box *box,
 
 		if (ar_type == CSS_ASPECT_RATIO_RATIO &&
 				ar_w > 0 && ar_h > 0) {
-			*height = (*width * FIXTOINT(ar_h)) /
-					FIXTOINT(ar_w);
+			*height = (int64_t) *width * ar_h / ar_w;
 		} else {
 			int intrinsic_width = content_get_width(box->object);
 			int intrinsic_height = content_get_height(
