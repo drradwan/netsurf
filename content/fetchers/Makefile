@@ -1,6 +1,6 @@
 # Content fetchers sources
 
-S_FETCHERS_YES := data.c resource.c
+S_FETCHERS_YES := blob.c data.c resource.c
 S_FETCHERS_NO :=
 S_FETCHERS_$(NETSURF_USE_CURL) += curl.c
 

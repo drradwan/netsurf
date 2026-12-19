@@ -7,6 +7,7 @@ S_CONTENT :=			\
 	hlcache.c		\
 	llcache.c		\
 	mimesniff.c		\
+	request.c		\
 	textsearch.c		\
 	urldb.c			\
 	no_backing_store.c

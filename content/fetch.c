@@ -55,6 +55,7 @@
 #include "content/fetchers/resource.h"
 #include "content/fetchers/about/about.h"
 #include "content/fetchers/curl.h"
+#include "content/fetchers/blob.h"
 #include "content/fetchers/data.h"
 #include "content/fetchers/file/file.h"
 #include "javascript/fetcher.h"
@@ -96,8 +97,10 @@ struct fetch {
 	http_response_code http_code;	/**< HTTP response code, or 0. */
 	int fetcherd;           /**< Fetcher descriptor for this fetch */
 	void *fetcher_handle;	/**< The handle for the fetcher. */
+	bool aborted;		/**< Nobody listens any more. */
 	bool fetch_is_active;	/**< This fetch is active. */
 	fetch_msg_type last_msg;/**< The last message sent for this fetch */
+	struct fetch_options *options;	/**< If it is for script, or NULL */
 	struct fetch *r_prev;	/**< Previous active fetch in ::fetch_ring. */
 	struct fetch *r_next;	/**< Next active fetch in ::fetch_ring. */
 };
@@ -298,6 +301,11 @@ nserror fetcher_init(void)
 		return ret;
 	}
 
+	ret = fetch_blob_register();
+	if (ret != NSERROR_OK) {
+		return ret;
+	}
+
 	ret = fetch_file_register();
 	if (ret != NSERROR_OK) {
 		return ret;
@@ -444,9 +452,49 @@ fetch_fdset(fd_set *read_fd_set,
 	return NSERROR_OK;
 }
 
+static void free_options(struct fetch_options *options)
+{
+	if (options == NULL)
+		return;
+	free((char *) options->method);
+	free((void *) options->body);
+	free(options);
+}
+
+static struct fetch_options *copy_options(const struct fetch_options *options)
+{
+	struct fetch_options *copy = calloc(1, sizeof(*copy));
+	void *body;
+
+	if (copy == NULL)
+		return NULL;
+	copy->credentials = options->credentials;
+	copy->own_site = options->own_site;
+	copy->method = strdup(options->method);
+	if (options->body != NULL) {
+		/* never of no size, which may be NULL */
+		copy->body = body = malloc(options->body_len + 1);
+		if (body != NULL)
+			memcpy(body, options->body, options->body_len);
+		copy->body_len = options->body_len;
+	}
+	if (copy->method == NULL || (options->body != NULL &&
+			copy->body == NULL)) {
+		free_options(copy);
+		return NULL;
+	}
+	return copy;
+}
+
 /* exported interface documented in content/fetch.h */
-nserror
-fetch_start(nsurl *url,
+const struct fetch_options *fetch_get_options(const struct fetch *fetch)
+{
+	return fetch->options;
+}
+
+/** Start a fetch; takes over the options */
+static nserror
+start_fetch(nsurl *url,
 	    nsurl *referer,
 	    fetch_callback callback,
 	    void *p,
@@ -456,6 +504,7 @@ fetch_start(nsurl *url,
 	    bool verifiable,
 	    bool downgrade_tls,
 	    const char *headers[],
+	    struct fetch_options *options,
 	    struct fetch **fetch_out)
 {
 	struct fetch *fetch;
@@ -463,8 +512,10 @@ fetch_start(nsurl *url,
 
 	fetch = calloc(1, sizeof (*fetch));
 	if (fetch == NULL) {
+		free_options(options);
 		return NSERROR_NOMEM;
 	}
+	fetch->options = options;
 
 	/* The URL we're fetching must have a scheme */
 	scheme = nsurl_get_component(url, NSURL_SCHEME);
@@ -474,6 +525,7 @@ fetch_start(nsurl *url,
 	fetch->fetcherd = get_fetcher_for_scheme(scheme);
 	lwc_string_unref(scheme);
 	if (fetch->fetcherd == -1) {
+		free_options(options);
 		free(fetch);
 		return NSERROR_NO_FETCH_HANDLER;
 	}
@@ -505,6 +557,7 @@ fetch_start(nsurl *url,
 		if (fetch->referer != NULL)
 			nsurl_unref(fetch->referer);
 
+		free_options(options);
 		free(fetch);
 
 
@@ -532,9 +585,47 @@ fetch_start(nsurl *url,
 }
 
 /* exported interface documented in content/fetch.h */
+nserror
+fetch_start(nsurl *url,
+	    nsurl *referer,
+	    fetch_callback callback,
+	    void *p,
+	    bool only_2xx,
+	    const char *post_urlenc,
+	    const struct fetch_multipart_data *post_multipart,
+	    bool verifiable,
+	    bool downgrade_tls,
+	    const char *headers[],
+	    struct fetch **fetch_out)
+{
+	return start_fetch(url, referer, callback, p, only_2xx, post_urlenc,
+			post_multipart, verifiable, downgrade_tls, headers,
+			NULL, fetch_out);
+}
+
+/* exported interface documented in content/fetch.h */
+nserror
+fetch_start_with_options(nsurl *url,
+			 nsurl *referer,
+			 fetch_callback callback,
+			 void *p,
+			 const char *headers[],
+			 const struct fetch_options *options,
+			 struct fetch **fetch_out)
+{
+	struct fetch_options *copy = copy_options(options);
+
+	if (copy == NULL)
+		return NSERROR_NOMEM;
+	return start_fetch(url, referer, callback, p, false, NULL, NULL,
+			copy->own_site, false, headers, copy, fetch_out);
+}
+
+/* exported interface documented in content/fetch.h */
 void fetch_abort(struct fetch *f)
 {
 	assert(f);
+	f->aborted = true;
 	f->last_msg = FETCH__INTERNAL_ABORTED;
 	NSLOG(fetch, DEBUG,
 	      "fetch %p, fetcher %p, url '%s'", f, f->fetcher_handle,
@@ -573,6 +664,7 @@ void fetch_free(struct fetch *f)
 		nsurl_unref(f->referer);
 	}
 	lwc_string_unref(f->host);
+	free_options(f->options);
 	free(f);
 }
 
@@ -752,6 +844,10 @@ fetch_multipart_data_new_kv(struct fetch_multipart_data **list,
 void
 fetch_send_callback(const fetch_msg *msg, struct fetch *fetch)
 {
+	/* Such as the progress that libcurl reports while it is stopped */
+	if (fetch->aborted)
+		return;
+
 	/* Bump the last_msg to the greatest seen msg */
 	if (msg->type > fetch->last_msg)
 		fetch->last_msg = msg->type;
@@ -801,6 +897,9 @@ nserror fetch_set_http_code(struct fetch *fetch, http_response_code http_code)
 void fetch_set_cookie(struct fetch *fetch, const char *data)
 {
 	assert(fetch && data);
+
+	if (fetch->options != NULL && fetch->options->credentials == false)
+		return;
 
 	/* If the fetch is unverifiable err on the side of caution and
 	 * do not set the cookie */

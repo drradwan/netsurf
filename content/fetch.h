@@ -172,6 +172,35 @@ nserror fetch_start(nsurl *url, nsurl *referer, fetch_callback callback,
 		    const char *headers[], struct fetch **fetch_out);
 
 /**
+ * What a fetch for script needs beyond one for a page
+ *
+ * The response of such a fetch is passed on whatever its status; only the
+ * redirects of Fetch 2.2.3 are FETCH_REDIRECT.
+ */
+struct fetch_options {
+	const char *method;	/**< As it is sent */
+	const void *body;	/**< May hold any bytes; NULL for none */
+	size_t body_len;
+	bool credentials;	/**< Send cookies and passwords, keep cookies */
+	bool own_site;		/**< The page's own, whose cookies are all kept;
+				 * of others those that are the page's too */
+};
+
+/**
+ * Start fetching data for script.
+ *
+ * \param referer whose cookies another site may not set, see fetch_start()
+ * \param headers what is sent beyond our own, "Name: value", then NULL
+ * \param options is copied
+ */
+nserror fetch_start_with_options(nsurl *url, nsurl *referer,
+		fetch_callback callback, void *p, const char *headers[],
+		const struct fetch_options *options, struct fetch **fetch_out);
+
+/** The options of a fetch for script, or NULL */
+const struct fetch_options *fetch_get_options(const struct fetch *fetch);
+
+/**
  * Abort a fetch.
  */
 void fetch_abort(struct fetch *f);

@@ -1134,6 +1134,7 @@ static CURLcode fetch_curl_set_postdata(struct curl_fetch_info *f)
 	case FETCH_POSTDATA_NONE:
 		SETOPT(CURLOPT_POSTFIELDS, NULL);
 		SETOPT(NSCURL_POSTDATA_CURLOPT, NULL);
+		SETOPT(CURLOPT_NOBODY, 0L);
 		SETOPT(CURLOPT_HTTPGET, 1L);
 		break;
 
@@ -1158,6 +1159,47 @@ static CURLcode fetch_curl_set_postdata(struct curl_fetch_info *f)
 }
 
 /**
+ * Set the method and body that script asks for
+ *
+ * Handles are used again, so a fetch for a page takes these back.
+ */
+static CURLcode fetch_curl_set_request(struct curl_fetch_info *f)
+{
+	const struct fetch_options *options = fetch_get_options(
+			f->fetch_handle);
+	CURLcode code;
+
+#undef SETOPT
+#define SETOPT(option, value) { \
+	code = curl_easy_setopt(f->curl_handle, option, value);	\
+	if (code != CURLE_OK)					\
+		return code;					\
+	}
+
+	SETOPT(CURLOPT_CUSTOMREQUEST, NULL);
+	if (options == NULL) {
+		SETOPT(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t) -1);
+		return CURLE_OK;
+	}
+
+	if (strcmp(options->method, "HEAD") == 0) {
+		SETOPT(CURLOPT_NOBODY, 1L);
+		return CURLE_OK;
+	}
+	if (options->body != NULL || strcmp(options->method, "POST") == 0 ||
+	    strcmp(options->method, "PUT") == 0) {
+		/* a POST without a body says that it has none */
+		SETOPT(CURLOPT_HTTPGET, 0L);
+		SETOPT(CURLOPT_POSTFIELDSIZE_LARGE,
+		       (curl_off_t) options->body_len);
+		SETOPT(CURLOPT_POSTFIELDS,
+		       options->body != NULL ? options->body : "");
+	}
+	SETOPT(CURLOPT_CUSTOMREQUEST, options->method);
+	return CURLE_OK;
+}
+
+/**
  * Set options specific for a fetch.
  *
  * \param f The fetch to set options on.
@@ -1165,6 +1207,9 @@ static CURLcode fetch_curl_set_postdata(struct curl_fetch_info *f)
  */
 static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 {
+	const struct fetch_options *options = fetch_get_options(
+			f->fetch_handle);
+	const bool credentials = options == NULL || options->credentials;
 	CURLcode code;
 	const char *auth;
 
@@ -1185,15 +1230,20 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 	if (code != CURLE_OK) {
 		return code;
 	}
+	code = fetch_curl_set_request(f);
+	if (code != CURLE_OK) {
+		return code;
+	}
 
-	f->cookie_string = urldb_get_cookie(f->url, true);
+	f->cookie_string = credentials ? urldb_get_cookie(f->url, true) : NULL;
 	if (f->cookie_string) {
 		SETOPT(CURLOPT_COOKIE, f->cookie_string);
 	} else {
 		SETOPT(CURLOPT_COOKIE, NULL);
 	}
 
-	if ((auth = urldb_get_auth_details(f->url, NULL)) != NULL) {
+	if (credentials &&
+	    (auth = urldb_get_auth_details(f->url, NULL)) != NULL) {
 		SETOPT(CURLOPT_HTTPAUTH, CURLAUTH_BASIC);
 		SETOPT(CURLOPT_USERPWD, auth);
 	} else {
@@ -1485,6 +1535,19 @@ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
 	http_code = f->http_code;
 	NSLOG(netsurf, INFO, "HTTP status code %li", http_code);
 
+	if (fetch_get_options(f->fetch_handle) != NULL) {
+		/* Script gets every response but these redirects */
+		if (f->location != NULL && (http_code == 301 ||
+		    http_code == 302 || http_code == 303 ||
+		    http_code == 307 || http_code == 308)) {
+			msg.type = FETCH_REDIRECT;
+			msg.data.redirect = f->location;
+			fetch_send_callback(&msg, f->fetch_handle);
+			return true;
+		}
+		return f->abort;
+	}
+
 	if ((http_code == HTTP_RESPONSE_NOT_MODIFIED) &&
 	    (f->postdata->type==FETCH_POSTDATA_NONE)) {
 		/* Not Modified && GET request */
@@ -1510,12 +1573,13 @@ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
 		return true;
 	}
 
-	/* handle HTTP errors (non 2xx response codes) */
-	if (f->only_2xx &&
-	    strncmp(nsurl_access(f->url), "http", 4) == 0 &&
+	/* A page is not given the body of an error: images and stylesheets
+	 * would be read from it. FETCH_ERROR would have it fetched again. */
+	if (strncmp(nsurl_access(f->url), "http", 4) == 0 &&
 	    (HTTP_RESPONSE_IS_2XX(http_code) == false)) {
-		msg.type = FETCH_ERROR;
-		msg.data.error = messages_get("Not2xx");
+		NSLOG(netsurf, INFO, "status %li for %s: without its body",
+		      http_code, nsurl_access(f->url));
+		msg.type = FETCH_FINISHED;
 		fetch_send_callback(&msg, f->fetch_handle);
 		return true;
 	}
@@ -1832,7 +1896,8 @@ static size_t fetch_curl_data(char *data, size_t size, size_t nmemb, void *_f)
 	/* ignore body if this is a 401 reply by skipping it and reset
 	 * the HTTP response code to enable follow up fetches.
 	 */
-	if (f->http_code == HTTP_RESPONSE_UNAUTHORIZED) {
+	if (f->http_code == HTTP_RESPONSE_UNAUTHORIZED &&
+	    fetch_get_options(f->fetch_handle) == NULL) {
 		f->http_code = 0;
 		return size * nmemb;
 	}
