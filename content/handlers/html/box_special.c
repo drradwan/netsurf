@@ -1227,6 +1227,14 @@ box_image(dom_node *n,
 		/* We know the dimensions the image will be shown at
 		 * before it's fetched. */
 		box->flags |= REPLACE_DIM;
+	} else if (wtype == CSS_WIDTH_SET &&
+		   wunit != CSS_UNIT_PCT &&
+		   htype == CSS_HEIGHT_AUTO &&
+		   css_computed_aspect_ratio(box->style, &value, &value) ==
+				CSS_ASPECT_RATIO_RATIO) {
+		/* We expect to know them. This keeps its place free, so that
+		 * the page does not move when it comes. */
+		box->flags |= REPLACE_DIM | RATIO_DIM;
 	}
 
 	return ok;

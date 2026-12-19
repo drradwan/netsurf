@@ -109,6 +109,31 @@ html_object_failed(struct box *box, html_content *content, bool background)
 }
 
 /**
+ * Whether an image that came is as high as its attributes made us expect
+ */
+static bool has_expected_ratio(const struct box *box)
+{
+	const int width = content_get_width(box->object);
+	const int height = content_get_height(box->object);
+	css_fixed ratio_width, ratio_height, value;
+	css_unit unit;
+	int64_t shown, expected;
+
+	if (width <= 0 || height <= 0 || css_computed_aspect_ratio(box->style,
+			&ratio_width, &ratio_height) !=
+			CSS_ASPECT_RATIO_RATIO || ratio_width <= 0)
+		return false;
+	css_computed_width(box->style, &value, &unit);
+	if (unit != CSS_UNIT_PX)
+		value = INTTOFIX(width);
+
+	/* A pixel is what rounding makes of the same proportions */
+	shown = (int64_t) FIXTOINT(value) * height / width;
+	expected = (int64_t) FIXTOINT(value) * ratio_height / ratio_width;
+	return shown - expected <= 1 && expected - shown <= 1;
+}
+
+/**
  * Update a box whose content has completed rendering.
  */
 
@@ -125,6 +150,9 @@ html_object_done(struct box *box,
 	}
 
 	box->object = object;
+
+	if ((box->flags & RATIO_DIM) && has_expected_ratio(box) == false)
+		box->flags &= ~(REPLACE_DIM | RATIO_DIM);
 
 	/* Normalise the box type, now it has been replaced. */
 	switch (box->type) {

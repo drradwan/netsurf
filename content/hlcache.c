@@ -24,6 +24,9 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "utils/http.h"
 #include "utils/log.h"
@@ -94,6 +97,9 @@ struct hlcache_s {
 	/* statistics */
 	unsigned int hit_count;
 	unsigned int miss_count;
+
+	/** No more cleaning is to be scheduled */
+	bool stopped;
 };
 
 /** high level cache state */
@@ -105,6 +111,16 @@ static struct hlcache_s *hlcache = NULL;
  ******************************************************************************/
 
 
+/* How long after a page was left the cache is cleaned, in ms. If larger, the
+ * memory of two pages is in use for longer; if smaller, the next page, which
+ * comes at that time, is shown later by the time it takes to free this one. */
+#define LEFT_PAGE_CLEAN_TIME 1000
+
+static bool is_page(struct content *c)
+{
+	return c->handler->type() == CONTENT_HTML;
+}
+
 /**
  * Attempt to clean the cache
  */
@@ -112,6 +128,7 @@ static void hlcache_clean(void *force_clean_flag)
 {
 	hlcache_entry *entry, *next;
 	bool force_clean = (force_clean_flag != NULL);
+	static int trims;
 
 	for (entry = hlcache->content_list; entry != NULL; entry = next) {
 		next = entry->next;
@@ -147,6 +164,8 @@ static void hlcache_clean(void *force_clean_flag)
 			entry->next->prev = entry->prev;
 
 		/* Destroy content */
+		if (is_page(entry->content))
+			trims = 2;
 		content_destroy(entry->content);
 
 		/* Destroy entry */
@@ -155,6 +174,16 @@ static void hlcache_clean(void *force_clean_flag)
 
 	/* Attempt to clean the llcache */
 	llcache_clean(false);
+
+#ifdef __GLIBC__
+	/* A page is tens of megabytes in small pieces, between which a few
+	 * stay: by itself the C library then gives nothing back to the system.
+	 * It is done again the next time, for what goes later. */
+	if (trims > 0) {
+		malloc_trim(0);
+		trims--;
+	}
+#endif
 
 	/* Re-schedule ourselves */
 	guit->misc->schedule(hlcache->params.bg_clean_time, hlcache_clean, NULL);
@@ -583,6 +612,7 @@ hlcache_initialise(const struct hlcache_parameters *hlcache_parameters)
 void hlcache_stop(void)
 {
 	/* Remove the hlcache_clean schedule */
+	hlcache->stopped = true;
 	guit->misc->schedule(-1, hlcache_clean, NULL);
 }
 
@@ -746,8 +776,13 @@ hlcache_handle_retrieve(nsurl *url,
 nserror hlcache_handle_release(hlcache_handle *handle)
 {
 	if (handle->entry != NULL) {
-		content_remove_user(handle->entry->content,
-				hlcache_content_callback, handle);
+		struct content *c = handle->entry->content;
+
+		content_remove_user(c, hlcache_content_callback, handle);
+		if (hlcache->stopped == false && is_page(c) &&
+				content_count_users(c) == 0)
+			guit->misc->schedule(LEFT_PAGE_CLEAN_TIME,
+					hlcache_clean, NULL);
 	} else {
 		RING_ITERATE_START(struct hlcache_retrieval_ctx,
 				   hlcache->retrieval_ctx_ring,

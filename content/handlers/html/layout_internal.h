@@ -657,6 +657,15 @@ static inline void layout_find_dimensions(
 		}
 	}
 
+	/* A height by the ratio goes with the width there will be */
+	if ((box->flags & RATIO_DIM) && width && height && max_width &&
+			*max_width >= 0 && *width > *max_width) {
+		css_fixed ar_w, ar_h;
+
+		css_computed_aspect_ratio(style, &ar_w, &ar_h);
+		*height = (int64_t) *max_width * ar_h / ar_w;
+	}
+
 	for (i = 0; i != 4; i++) {
 		if (margin) {
 			enum css_margin_e type = CSS_MARGIN_AUTO;
