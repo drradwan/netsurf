@@ -642,14 +642,14 @@ static inline void layout_flex__distribute_free_main(
 		for (size_t i = line->first; i < item_count; i++) {
 			struct flex_item_data *item = &ctx->item.data[i];
 			css_fixed result;
-			css_fixed ratio;
 
 			if (item->freeze) {
 				continue;
 			}
 
-			ratio = FDIV(item->grow, unfrozen_factor_sum);
-			result = FMUL(INTTOFIX(remaining_free_main), ratio) +
+			/* Rounding the share first would lose a pixel */
+			result = (int64_t) INTTOFIX(remaining_free_main) *
+					item->grow / unfrozen_factor_sum +
 					remainder;
 
 			item->target_main_size = item->base_size +
