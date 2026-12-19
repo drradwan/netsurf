@@ -235,11 +235,39 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 	return result;
 }
 
+/** Fire an event that bubbles, DOMContentLoaded, at the Document */
+static void html_fire_content_loaded(html_content *htmlc)
+{
+	dom_string *loaded;
+
+	if (htmlc->content_loaded)
+		return;
+	htmlc->content_loaded = true;
+	if (htmlc->jsthread != NULL && dom_string_create_interned(
+			(const uint8_t *) "DOMContentLoaded", 16,
+			&loaded) == DOM_NO_ERR) {
+		fire_generic_dom_event(loaded, (dom_node *) htmlc->document,
+				true, false);
+		dom_string_unref(loaded);
+	}
+}
+
+/* exported function documented in html/private.h */
+void html_deferred_done(html_content *htmlc)
+{
+	htmlc->has_deferred = false;
+	html_fire_content_loaded(htmlc);
+	html_script_exec(htmlc);
+	html_proceed_to_done(htmlc);
+	html_fire_load(htmlc);
+}
+
 /* exported function documented in html/private.h */
 void html_fire_load(html_content *htmlc)
 {
 	if (htmlc->converting == false || htmlc->load_fired ||
-			htmlc->aborted || html_script_count_async(htmlc) != 0)
+			htmlc->content_loaded == false || htmlc->aborted ||
+			html_script_count_late(htmlc) != 0)
 		return;
 	htmlc->load_fired = true;
 
@@ -336,7 +364,7 @@ html_proceed_to_done(html_content *html)
 {
 	switch (content__get_status(&html->base)) {
 	case CONTENT_STATUS_READY:
-		if (html->base.active == 0) {
+		if (html->base.active == 0 && html->has_deferred == false) {
 			content_set_done(&html->base);
 			return NSERROR_OK;
 		}
@@ -454,6 +482,10 @@ void html_finish_conversion(html_content *htmlc)
 	html_object_await(htmlc);
 	html_autofocus(htmlc);
 	html_box_convert_done(htmlc, true);
+
+	/* A frame may have no size, so that it is never painted */
+	if (htmlc->bw == NULL || htmlc->bw->parent != NULL)
+		html_script_start_deferred(htmlc);
 }
 
 
@@ -866,11 +898,11 @@ static bool html_convert(struct content *c)
  * Whether something is being fetched that the page cannot be shown without
  *
  * HTML 4.12.1: asynchronous scripts, as all are that script adds, hold up
- * nothing but the load event.
+ * nothing but the load event, and deferred ones DOMContentLoaded too.
  */
 static bool html_is_awaited(const html_content *htmlc)
 {
-	return htmlc->base.active > html_script_count_async(htmlc);
+	return htmlc->base.active > html_script_count_late(htmlc);
 }
 
 /* Exported interface documented in html_internal.h */
@@ -888,7 +920,6 @@ html_begin_conversion(html_content *htmlc)
 {
 	STAGE(HTML);
 	bool first;
-	dom_string *loaded;
 	dom_node *html;
 	nserror ns_error;
 	struct form *f;
@@ -898,7 +929,7 @@ html_begin_conversion(html_content *htmlc)
 
 	/* A script that came after the page was shown */
 	if (htmlc->converting) {
-		html_script_exec(htmlc, true);
+		html_script_exec(htmlc);
 		html_proceed_to_done(htmlc);
 		return true;
 	}
@@ -963,20 +994,13 @@ html_begin_conversion(html_content *htmlc)
 				(dom_node *) htmlc->document, false, false);
 	}
 
-	/* complete script execution, including deferred scripts */
-	html_script_exec(htmlc, true);
+	/* Deferred scripts run once the page is shown */
+	if (first)
+		htmlc->has_deferred = html_script_has_deferred(htmlc);
 
-	/* fire a simple event that bubbles named DOMContentLoaded at
-	 * the Document.
-	 */
-	if (first && htmlc->jsthread != NULL &&
-			dom_string_create_interned(
-				(const uint8_t *) "DOMContentLoaded", 16,
-				&loaded) == DOM_NO_ERR) {
-		fire_generic_dom_event(loaded, (dom_node *) htmlc->document,
-				true, false);
-		dom_string_unref(loaded);
-	}
+	html_script_exec(htmlc);
+	if (htmlc->has_deferred == false)
+		html_fire_content_loaded(htmlc);
 
 	/* get encoding */
 	if (htmlc->encoding == NULL) {

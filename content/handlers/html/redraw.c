@@ -173,6 +173,7 @@ bool html_redraw(struct content *c, struct content_redraw_data *data,
 		html->painted = true;
 		NSLOG(netsurf, INFO, "first painted (content %p)", html);
 		stage_pages_painted++;
+		html_script_start_deferred(html);
 	}
 
 	return result;

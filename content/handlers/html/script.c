@@ -90,60 +90,57 @@ static void html_script_done(html_content *c, dom_node *node, dom_string *type)
 }
 
 
-/* exported internal interface documented in html/html_internal.h */
-nserror html_script_exec(html_content *c, bool allow_defer)
+/**
+ * Run a script that was fetched, if it is one that can run
+ *
+ * The script may add others, which moves the array they are in.
+ */
+static void html_script_run_fetched(html_content *c, unsigned int i)
+{
+	struct html_script *s = &c->scripts[i];
+	hlcache_handle *handle = s->data.handle;
+	script_handler_t *script_handler =
+			select_script_handler(content_get_type(handle));
+	const uint8_t *data;
+	size_t size;
+
+	s->already_started = true;
+	if (script_handler == NULL)
+		return; /* unsupported type */
+
+	data = content_get_source_data(handle, &size);
+	c->writes_ignored++;
+	html_script_run(c, s->node, script_handler, data, size,
+			nsurl_access(hlcache_handle_get_url(handle)));
+	c->writes_ignored--;
+	html_script_done(c, c->scripts[i].node, corestring_dom_load);
+}
+
+/** Whether a script waits to run, or to be fetched first */
+static bool html_script_is_left(const struct html_script *s)
+{
+	return s->already_started == false && s->data.handle != NULL &&
+			content_get_status(s->data.handle) !=
+					CONTENT_STATUS_ERROR;
+}
+
+/* exported internal interface documented in html/private.h */
+nserror html_script_exec(html_content *c)
 {
 	unsigned int i;
-	struct html_script *s;
-	script_handler_t *script_handler;
 	bool have_run_something = false;
 
 	if (c->jsthread == NULL) {
 		return NSERROR_BAD_PARAMETER;
 	}
 
-	for (i = 0, s = c->scripts; i != c->scripts_count; i++, s++) {
-		if (s->already_started) {
-			continue;
-		}
-
-		if ((s->type == HTML_SCRIPT_ASYNC) ||
-		    (allow_defer && (s->type == HTML_SCRIPT_DEFER))) {
-			/* ensure script content is present */
-			if (s->data.handle == NULL)
-				continue;
-
-			/* ensure script content fetch status is not an error */
-			if (content_get_status(s->data.handle) ==
-					CONTENT_STATUS_ERROR)
-				continue;
-
-			/* ensure script handler for content type */
-			script_handler = select_script_handler(
-					content_get_type(s->data.handle));
-			if (script_handler == NULL)
-				continue; /* unsupported type */
-
-			if (content_get_status(s->data.handle) ==
-					CONTENT_STATUS_DONE) {
-				/* external script is now available */
-				const uint8_t *data;
-				size_t size;
-				data = content_get_source_data(
-						s->data.handle, &size );
-				s->already_started = true;
-				html_script_run(c, s->node, script_handler,
-					       data, size,
-					       nsurl_access(hlcache_handle_get_url(s->data.handle)));
-				have_run_something = true;
-				html_script_done(c, c->scripts[i].node,
-						corestring_dom_load);
-				/* We have to re-acquire this here since the
-				 * c->scripts array may have been reallocated
-				 * as a result of executing this script.
-				 */
-				s = &(c->scripts[i]);
-			}
+	for (i = 0; i != c->scripts_count; i++) {
+		if (c->scripts[i].type == HTML_SCRIPT_ASYNC &&
+				html_script_is_left(&c->scripts[i]) &&
+				content_get_status(c->scripts[i].data.handle) ==
+						CONTENT_STATUS_DONE) {
+			html_script_run_fetched(c, i);
+			have_run_something = true;
 		}
 	}
 
@@ -154,15 +151,65 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 	return NSERROR_OK;
 }
 
+/** The first deferred script that is left, or NULL */
+static struct html_script *html_script_next_deferred(const html_content *c)
+{
+	unsigned int i;
+
+	for (i = 0; i != c->scripts_count; i++) {
+		if (c->scripts[i].type == HTML_SCRIPT_DEFER &&
+				html_script_is_left(&c->scripts[i]))
+			return &c->scripts[i];
+	}
+	return NULL;
+}
+
 /* exported internal interface documented in html/private.h */
-unsigned int html_script_count_async(const html_content *c)
+bool html_script_has_deferred(const html_content *c)
+{
+	return c->jsthread != NULL && html_script_next_deferred(c) != NULL;
+}
+
+/** Run the next deferred script (scheduled callback) */
+static void html_script_run_deferred(void *pw)
+{
+	html_content *c = pw;
+	struct html_script *s = html_script_next_deferred(c);
+
+	if (c->aborted || c->has_deferred == false)
+		return;
+	if (s == NULL) {
+		html_deferred_done(c);
+		return;
+	}
+	if (content_get_status(s->data.handle) != CONTENT_STATUS_DONE)
+		return;	/* to come back when it is */
+
+	/* Before it runs: what it changes is then laid out after those that
+	 * follow, not after each */
+	guit->misc->schedule(0, html_script_run_deferred, c);
+	html_script_run_fetched(c, s - c->scripts);
+}
+
+/* exported internal interface documented in html/private.h */
+void html_script_start_deferred(html_content *c)
+{
+	if (c->has_deferred == false || c->deferred_started)
+		return;
+	c->deferred_started = true;
+	guit->misc->schedule(0, html_script_run_deferred, c);
+}
+
+/* exported internal interface documented in html/private.h */
+unsigned int html_script_count_late(const html_content *c)
 {
 	unsigned int i, count = 0;
 
 	for (i = 0; i < c->scripts_count; i++) {
 		const struct html_script *s = &c->scripts[i];
 
-		if (s->type == HTML_SCRIPT_ASYNC &&
+		if ((s->type == HTML_SCRIPT_ASYNC ||
+				s->type == HTML_SCRIPT_DEFER) &&
 				s->already_started == false &&
 				s->data.handle != NULL &&
 				content_get_status(s->data.handle) !=
@@ -277,7 +324,7 @@ convert_script_async_cb(hlcache_handle *script,
 	 * scripts as they come in.
 	 */
 	else if (parent->conversion_begun) {
-		html_script_exec(parent, false);
+		html_script_exec(parent);
 		html_proceed_to_done(parent);
 	}
 	html_fire_load(parent);
@@ -336,11 +383,11 @@ convert_script_defer_cb(hlcache_handle *script,
 		break;
 	}
 
-	/* if there are no active fetches remaining begin post parse
-	 * conversion
-	 */
-	if (html_can_begin_conversion(parent)) {
+	if (parent->converting == false &&
+			html_can_begin_conversion(parent)) {
 		html_begin_conversion(parent);
+	} else if (parent->deferred_started) {
+		guit->misc->schedule(0, html_script_run_deferred, parent);
 	}
 
 	return NSERROR_OK;
@@ -831,6 +878,7 @@ nserror html_script_free(html_content *html)
 	free(html->scripts);
 
 	guit->misc->schedule(-1, html_script_run_inserted_cb, html);
+	guit->misc->schedule(-1, html_script_run_deferred, html);
 	for (i = 0; i != html->inserted_scripts_count; i++)
 		dom_node_unref(html->inserted_scripts[i]);
 	free(html->inserted_scripts);

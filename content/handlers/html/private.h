@@ -96,6 +96,9 @@ typedef struct html_content {
 	dom_hubbub_parser *parser; /**< Parser object handle */
 	bool parse_completed; /**< Whether the parse has been completed */
 	bool conversion_begun; /**< Whether or not the conversion has begun */
+	bool has_deferred; /**< The page shows before its deferred scripts run */
+	bool deferred_started; /**< They may run, as the page was shown */
+	bool content_loaded; /**< Whether DOMContentLoaded was fired */
 	bool load_fired; /**< Whether the load event was fired */
 
 	/** Document tree */
@@ -198,6 +201,9 @@ typedef struct html_content {
 	dom_node **inserted_scripts;
 	/** Element of the script that runs, or NULL (borrowed) */
 	dom_node *current_script;
+	/** Scripts from files that run, whose document.write() must not begin
+	 * the document anew (HTML 8.4.3) */
+	unsigned int writes_ignored;
 	/** javascript thread in use */
 	struct jsthread *jsthread;
 
@@ -319,16 +325,26 @@ bool html_exec(struct content *c, const char *src, size_t srclen);
 
 
 /**
- * Attempt script execution for defer and async scripts
- *
- * execute scripts using algorithm found in:
- * http://www.whatwg.org/specs/web-apps/current-work/multipage/scripting-1.html#the-script-element
+ * Run the asynchronous scripts that have arrived
  *
  * \param htmlc html content.
- * \param allow_defer allow deferred execution, if not, only async scripts.
  * \return NSERROR_OK error code.
  */
-nserror html_script_exec(html_content *htmlc, bool allow_defer);
+nserror html_script_exec(html_content *htmlc);
+
+/** Whether deferred scripts are yet to run */
+bool html_script_has_deferred(const html_content *htmlc);
+
+/**
+ * Run the deferred scripts, one for each callback, in their order
+ *
+ * They wait until the page was painted; what is not seen does not wait.
+ * html_deferred_done() is called after the last.
+ */
+void html_script_start_deferred(html_content *htmlc);
+
+/** Fire what waits for the deferred scripts: DOMContentLoaded, maybe load */
+void html_deferred_done(html_content *htmlc);
 
 
 /**
@@ -411,7 +427,7 @@ void html_update_frame_size(html_content *htmlc);
 void html_fire_load(html_content *htmlc);
 
 /** How many scripts are being fetched that need not run before the page shows */
-unsigned int html_script_count_async(const html_content *htmlc);
+unsigned int html_script_count_late(const html_content *htmlc);
 
 /** Read the size of the window; true if it differs from the last time */
 bool html_get_dimensions(html_content *htmlc);
