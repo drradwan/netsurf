@@ -90,8 +90,10 @@ typedef enum {
 	IS_REPLACED = 1 << 12,	/* box is a replaced element */
 	REMAKE      = 1 << 13,	/* contents are about to be made again */
 	REMAKE_WITHIN = 1 << 14,	/* so are those of a box it is in */
-	RATIO_DIM   = 1 << 15	/* REPLACE_DIM, but the height is by the ratio
-				 * of its attributes: see html_object_done() */
+	RATIO_DIM   = 1 << 15,	/* REPLACE_DIM, but the height is by the
+				 * aspect-ratio: see html_object_done() */
+	RATIO_HINT  = 1 << 16	/* that is by the attributes of an image, whose
+				 * own ratio goes before it */
 } box_flags;
 
 

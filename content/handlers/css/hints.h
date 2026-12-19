@@ -23,6 +23,8 @@
 
 #include <libcss/libcss.h>
 
+struct dom_node;
+
 nserror css_hint_init(void);
 void css_hint_fini(void);
 
@@ -51,5 +53,15 @@ css_error node_presentational_hint(
  * \return true on success, false on invalid input
  */
 bool nscss_parse_colour(const char *data, css_color *result);
+
+/**
+ * Get the proportions of an image by its width and height attributes
+ *
+ * They are its aspect-ratio until it comes, unless the page gives one.
+ *
+ * \return false if it does not have both
+ */
+bool css_hint_image_ratio(struct dom_node *node, css_fixed *width,
+		css_fixed *height);
 
 #endif

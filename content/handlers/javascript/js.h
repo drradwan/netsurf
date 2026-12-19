@@ -190,6 +190,11 @@ struct js_mutation {
 void js_document_changed(jsthread *thread, const struct js_mutation *mutation);
 
 /**
+ * Whether js_document_changed() has anything to do for now
+ */
+bool js_observes_changes(jsthread *thread);
+
+/**
  * The document was laid out or scrolled, which script may observe
  *
  * This runs no script; that happens once control is back in the main loop.

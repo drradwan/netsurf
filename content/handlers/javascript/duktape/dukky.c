@@ -1695,3 +1695,8 @@ void js_layout_changed(jsthread *thread)
 {
 	(void)thread; /* nothing here observes the layout */
 }
+
+bool js_observes_changes(jsthread *thread)
+{
+	return false;
+}

@@ -864,6 +864,8 @@ bool html_wants_mutation(dom_mutation_what what, struct dom_node *target,
 
 	if (dom_node_get_node_type(target, &type) != DOM_NO_ERR)
 		return true;
+	if (htmlc->jsthread != NULL && js_observes_changes(htmlc->jsthread))
+		return true;
 
 	switch (what) {
 	case DOM_MUTATION_OF_CHILD:

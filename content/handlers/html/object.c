@@ -119,6 +119,8 @@ static bool has_expected_ratio(const struct box *box)
 	css_unit unit;
 	int64_t shown, expected;
 
+	if ((box->flags & RATIO_HINT) == 0)
+		return true;	/* the page says so, whatever the image is */
 	if (width <= 0 || height <= 0 || css_computed_aspect_ratio(box->style,
 			&ratio_width, &ratio_height) !=
 			CSS_ASPECT_RATIO_RATIO || ratio_width <= 0)

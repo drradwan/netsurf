@@ -1192,48 +1192,44 @@ static void css_hint_width(
 	}
 }
 
+/* exported interface documented in content/handlers/css/hints.h */
+bool css_hint_image_ratio(dom_node *node, css_fixed *width, css_fixed *height)
+{
+	dom_string *w_attr = NULL;
+	dom_string *h_attr = NULL;
+	size_t consumed;
+	bool known = false;
+
+	if (dom_element_get_attribute(node, corestring_dom_width, &w_attr) !=
+			DOM_NO_ERR || w_attr == NULL)
+		return false;
+	if (dom_element_get_attribute(node, corestring_dom_height, &h_attr) ==
+			DOM_NO_ERR && h_attr != NULL) {
+		known = parse_number((const char *) dom_string_data(w_attr),
+				false, false, width, &consumed) &&
+			parse_number((const char *) dom_string_data(h_attr),
+				false, false, height, &consumed) &&
+			*width > 0 && *height > 0;
+		dom_string_unref(h_attr);
+	}
+	dom_string_unref(w_attr);
+	return known;
+}
+
 static void css_hint_aspect_ratio_img(
 		nscss_select_ctx *ctx,
 		dom_node *node)
 {
 	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
-	dom_string *w_attr = NULL;
-	dom_string *h_attr = NULL;
-	dom_exception err;
+	css_fixed width, height;
 
-	err = dom_element_get_attribute(node,
-			corestring_dom_width, &w_attr);
-	if (err != DOM_NO_ERR || w_attr == NULL)
-		return;
-
-	err = dom_element_get_attribute(node,
-			corestring_dom_height, &h_attr);
-	if (err != DOM_NO_ERR || h_attr == NULL) {
-		dom_string_unref(w_attr);
-		return;
+	if (css_hint_image_ratio(node, &width, &height)) {
+		hint->prop = CSS_PROP_ASPECT_RATIO;
+		hint->data.position.h.value = width;
+		hint->data.position.v.value = height;
+		hint->status = CSS_ASPECT_RATIO_RATIO;
+		css_hint_advance(&hint);
 	}
-
-	{
-		css_fixed w_val, h_val;
-		size_t w_consumed, h_consumed;
-
-		if (parse_number(
-				(const char *)dom_string_data(w_attr),
-				false, false, &w_val, &w_consumed) &&
-		    parse_number(
-				(const char *)dom_string_data(h_attr),
-				false, false, &h_val, &h_consumed) &&
-		    w_val > 0 && h_val > 0) {
-			hint->prop = CSS_PROP_ASPECT_RATIO;
-			hint->data.position.h.value = w_val;
-			hint->data.position.v.value = h_val;
-			hint->status = CSS_ASPECT_RATIO_RATIO;
-			css_hint_advance(&hint);
-		}
-	}
-
-	dom_string_unref(h_attr);
-	dom_string_unref(w_attr);
 }
 
 static void css_hint_height_width_textarea(

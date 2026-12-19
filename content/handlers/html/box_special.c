@@ -1166,6 +1166,7 @@ box_image(dom_node *n,
 	enum css_width_e wtype;
 	enum css_height_e htype;
 	css_fixed value = 0;
+	css_fixed width, height, ratio_width, ratio_height;
 	css_unit wunit = CSS_UNIT_PX;
 	css_unit hunit = CSS_UNIT_PX;
 
@@ -1216,6 +1217,12 @@ box_image(dom_node *n,
 	box->flags |= IS_REPLACED;
 	ok = html_fetch_object(content, url, box, image_types, false);
 	nsurl_unref(url);
+
+	if (css_computed_aspect_ratio(box->style, &ratio_width,
+			&ratio_height) == CSS_ASPECT_RATIO_RATIO &&
+			css_hint_image_ratio(n, &width, &height) &&
+			width == ratio_width && height == ratio_height)
+		box->flags |= RATIO_HINT;
 
 	wtype = css_computed_width(box->style, &value, &wunit);
 	htype = css_computed_height(box->style, &value, &hunit);
