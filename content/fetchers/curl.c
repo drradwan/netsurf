@@ -52,6 +52,7 @@
 #include "utils/useragent.h"
 #include "utils/file.h"
 #include "utils/string.h"
+#include "utils/stage.h"
 #include "netsurf/fetch.h"
 #include "netsurf/misc.h"
 #include "desktop/gui_internal.h"
@@ -1643,6 +1644,7 @@ static void fetch_curl_done(CURL *curl_handle, CURLcode result)
  */
 static void fetch_curl_poll(lwc_string *scheme_ignored)
 {
+	STAGE(NETWORK);
 	int running, queue;
 	CURLMcode codem;
 	CURLMsg *curl_msg;

@@ -41,6 +41,7 @@
 #include "utils/utils.h"
 #include "utils/nsoption.h"
 #include "utils/corestrings.h"
+#include "utils/stage.h"
 #include "netsurf/content.h"
 #include "netsurf/browser_window.h"
 #include "netsurf/plotters.h"
@@ -171,6 +172,7 @@ bool html_redraw(struct content *c, struct content_redraw_data *data,
 	if (ctx->interactive && html->painted == false) {
 		html->painted = true;
 		NSLOG(netsurf, INFO, "first painted (content %p)", html);
+		stage_pages_painted++;
 	}
 
 	return result;

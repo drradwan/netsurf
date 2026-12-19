@@ -30,6 +30,7 @@
 #include "utils/log.h"
 #include "utils/messages.h"
 #include "utils/corestrings.h"
+#include "utils/stage.h"
 #include "netsurf/browser_window.h"
 #include "netsurf/bitmap.h"
 #include "netsurf/content.h"
@@ -92,6 +93,21 @@ static void content_convert(struct content *c)
 }
 
 
+/** What the browser is doing while a content takes its data */
+static enum stage stage_of(struct content *c)
+{
+	switch (c->handler->type()) {
+	case CONTENT_HTML:
+		return STAGE_HTML;
+	case CONTENT_CSS:
+		return STAGE_CSS;
+	case CONTENT_IMAGE:
+		return STAGE_IMAGES;
+	default:
+		return stage_now;
+	}
+}
+
 /**
  * Handler for low-level cache events
  *
@@ -105,6 +121,7 @@ content_llcache_callback(llcache_handle *llcache,
 			 const llcache_event *event, void *pw)
 {
 	struct content *c = pw;
+	STAGE_OF(stage_of(c));
 	union content_msg_data msg_data;
 	nserror error = NSERROR_OK;
 

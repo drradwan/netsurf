@@ -36,6 +36,7 @@
 #include "utils/ascii.h"
 #include "utils/nsurl.h"
 #include "utils/utils.h"
+#include "utils/stage.h"
 #include "netsurf/misc.h"
 #include "css/select.h"
 #include "desktop/gui_internal.h"
@@ -1236,6 +1237,7 @@ static nserror construct_boxes(struct box_construct_ctx *ctx, dom_node *top)
 /* exported function documented in html/box_construct.h */
 nserror box_make_tree(dom_node *root, html_content *c)
 {
+	STAGE(BOXES);
 	struct box_construct_ctx ctx;
 	nserror error;
 
@@ -1263,6 +1265,7 @@ nserror box_make_tree(dom_node *root, html_content *c)
 /* exported function documented in html/box_construct.h */
 nserror box_make_contents(struct box *box, html_content *c)
 {
+	STAGE(BOXES);
 	struct box_construct_ctx ctx;
 	dom_html_element_type type;
 	dom_node *first = NULL;

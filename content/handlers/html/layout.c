@@ -49,6 +49,7 @@
 #include "utils/nsoption.h"
 #include "utils/corestrings.h"
 #include "utils/nsurl.h"
+#include "utils/stage.h"
 #include "netsurf/inttypes.h"
 #include "netsurf/content.h"
 #include "netsurf/browser_window.h"
@@ -5553,6 +5554,7 @@ static void layout_calculate_descendant_bboxes(
 /* exported function documented in html/layout.h */
 bool layout_document(html_content *content, int width, int height)
 {
+	STAGE(LAYOUT);
 	bool ret;
 	struct box *doc = content->layout;
 	const struct gui_layout_table *font_func = content->font_func;

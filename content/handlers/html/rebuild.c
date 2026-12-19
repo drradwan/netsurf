@@ -25,6 +25,7 @@
 #include "utils/nsoption.h"
 #include "utils/talloc.h"
 #include "utils/utils.h"
+#include "utils/stage.h"
 #include "netsurf/misc.h"
 #include "content/content_protected.h"
 #include "css/select.h"
@@ -165,6 +166,7 @@ static void outdate_children(dom_node *n)
 static css_select_results *make_style(html_content *c, dom_node *n,
 		css_select_results *parent, bool select)
 {
+	STAGE(STYLE);
 	dom_string *s = NULL;
 	css_stylesheet *inline_style = NULL;
 	css_select_results *styles;
@@ -616,6 +618,7 @@ void html_text_changed(html_content *c, dom_node *text)
  */
 static bool renew_select_ctx(html_content *c)
 {
+	STAGE(STYLE);
 	css_select_ctx *select_ctx;
 	nserror error = html_css_new_selection_context(c, &select_ctx);
 
@@ -724,6 +727,7 @@ void html_rule_changed(html_content *c, const char *text)
  */
 static void look_at_changed_rules(html_content *c)
 {
+	STAGE(STYLE);
 	char *text = c->changed_rules;
 	css_stylesheet *sheet;
 
@@ -885,6 +889,7 @@ static bool style_differs(html_content *c, dom_node *element)
 static bool find_containers(html_content *c, struct box ***boxes,
 		unsigned int *count)
 {
+	STAGE(STYLE);
 	struct box **found;
 	unsigned int i, n = 0, kept = 0;
 	bool all = false;

@@ -30,6 +30,7 @@
 #include "netsurf/inttypes.h"
 #include "utils/utils.h"
 #include "utils/log.h"
+#include "utils/stage.h"
 #include "netsurf/misc.h"
 #include "netsurf/bitmap.h"
 #include "content/llcache.h"
@@ -345,6 +346,7 @@ static void image_cache__background_update(void *p)
 /* exported interface documented in image_cache.h */
 struct bitmap *image_cache_get_bitmap(const struct content *c)
 {
+	STAGE(IMAGES);
 	struct image_cache_entry_s *centry;
 
 	centry = image_cache__find(c);
@@ -812,6 +814,7 @@ bool image_cache_redraw(struct content *c,
 
 	if (centry->bitmap == NULL) {
 		if (centry->convert != NULL) {
+			STAGE(IMAGES);
 			centry->bitmap = centry->convert(centry->content);
 		}
 

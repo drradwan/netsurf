@@ -168,4 +168,9 @@ void js_event_cleanup(jsthread *thread, struct dom_event *evt);
  */
 void js_layout_changed(jsthread *thread);
 
+/**
+ * How much memory the scripts of a heap use, in bytes. It walks the heap.
+ */
+size_t js_heap_used(jsheap *heap);
+
 #endif /* NETSURF_JAVASCRIPT_JS_H_ */

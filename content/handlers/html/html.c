@@ -42,6 +42,7 @@
 #include "utils/nsoption.h"
 #include "utils/string.h"
 #include "utils/ascii.h"
+#include "utils/stage.h"
 #include "netsurf/content.h"
 #include "netsurf/browser_window.h"
 #include "netsurf/utf8.h"
@@ -885,6 +886,7 @@ bool html_can_begin_conversion(html_content *htmlc)
 bool
 html_begin_conversion(html_content *htmlc)
 {
+	STAGE(HTML);
 	bool first;
 	dom_string *loaded;
 	dom_node *html;

@@ -15,6 +15,7 @@ S_UTILS := \
 	nsoption.c \
 	punycode.c \
 	ssl_certs.c \
+	stage.c \
 	talloc.c \
 	time.c \
 	url.c \
