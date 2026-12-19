@@ -1041,52 +1041,6 @@ css_error node_has_id(void *pw, void *node,
 }
 
 /**
- * Callback to determine if a node has an attribute with the given name.
- *
- * \param pw     HTML document
- * \param node   DOM node
- * \param qname  Name to match
- * \param match  Pointer to location to receive result
- * \return CSS_OK on success,
- *         CSS_NOMEM on memory exhaustion.
- *
- * \post \a match will contain true if the node matches and false otherwise.
- */
-css_error node_has_attribute(void *pw, void *node,
-		const css_qname *qname, bool *match)
-{
-	dom_node *n = node;
-	dom_string *name;
-	dom_exception err;
-
-	err = dom_string_create_interned(
-			(const uint8_t *) lwc_string_data(qname->name),
-			lwc_string_length(qname->name), &name);
-	if (err != DOM_NO_ERR)
-		return CSS_NOMEM;
-
-	err = dom_element_has_attribute(n, name, match);
-	if (err != DOM_NO_ERR) {
-		dom_string_unref(name);
-		return CSS_OK;
-	}
-
-	dom_string_unref(name);
-
-	return CSS_OK;
-}
-
-/** The comparisons an attribute selector can ask for */
-enum attribute_test {
-	ATTRIBUTE_EQUAL,
-	ATTRIBUTE_DASHMATCH,
-	ATTRIBUTE_INCLUDES,
-	ATTRIBUTE_PREFIX,
-	ATTRIBUTE_SUFFIX,
-	ATTRIBUTE_SUBSTRING
-};
-
-/**
  * Tell whether an HTML attribute's value is matched ignoring ASCII case
  *
  * All others are case-sensitive. The list is that of the HTML standard,
@@ -1117,6 +1071,95 @@ static bool attribute_value_is_caseless(lwc_string *name)
 	return false;
 }
 
+/**
+ * Get a name in a selector as the document has it
+ *
+ * Making it anew each time means to look it up among all strings, which took a
+ * tenth of the time of selecting. The table is of any size: it only has to
+ * hold most of the attributes and elements that a page's selectors name.
+ *
+ * \param name  The name
+ * \param out   Updated to it, for the caller to unref
+ * \param caseless  Updated to whether the case of its values does not matter,
+ *                  if it is an attribute; may be NULL
+ * \return DOM_NO_ERR on success, appropriate error otherwise
+ */
+static dom_exception dom_name(lwc_string *name, dom_string **out,
+		bool *caseless)
+{
+	static struct {
+		lwc_string *name;
+		dom_string *string;
+		bool caseless;
+	} names[256];
+	unsigned int i = lwc_string_hash_value(name) % 256;
+	dom_string *string;
+	dom_exception err;
+
+	if (names[i].name != name) {
+		err = dom_string_create_interned(
+				(const uint8_t *) lwc_string_data(name),
+				lwc_string_length(name), &string);
+		if (err != DOM_NO_ERR)
+			return err;
+		if (names[i].name != NULL) {
+			lwc_string_unref(names[i].name);
+			dom_string_unref(names[i].string);
+		}
+		names[i].name = lwc_string_ref(name);
+		names[i].string = string;
+		names[i].caseless = attribute_value_is_caseless(name);
+	}
+	*out = dom_string_ref(names[i].string);
+	if (caseless != NULL)
+		*caseless = names[i].caseless;
+	return DOM_NO_ERR;
+}
+
+/**
+ * Callback to determine if a node has an attribute with the given name.
+ *
+ * \param pw     HTML document
+ * \param node   DOM node
+ * \param qname  Name to match
+ * \param match  Pointer to location to receive result
+ * \return CSS_OK on success,
+ *         CSS_NOMEM on memory exhaustion.
+ *
+ * \post \a match will contain true if the node matches and false otherwise.
+ */
+css_error node_has_attribute(void *pw, void *node,
+		const css_qname *qname, bool *match)
+{
+	dom_node *n = node;
+	dom_string *name;
+	dom_exception err;
+
+	err = dom_name(qname->name, &name, NULL);
+	if (err != DOM_NO_ERR)
+		return CSS_NOMEM;
+
+	err = dom_element_has_attribute(n, name, match);
+	if (err != DOM_NO_ERR) {
+		dom_string_unref(name);
+		return CSS_OK;
+	}
+
+	dom_string_unref(name);
+
+	return CSS_OK;
+}
+
+/** The comparisons an attribute selector can ask for */
+enum attribute_test {
+	ATTRIBUTE_EQUAL,
+	ATTRIBUTE_DASHMATCH,
+	ATTRIBUTE_INCLUDES,
+	ATTRIBUTE_PREFIX,
+	ATTRIBUTE_SUFFIX,
+	ATTRIBUTE_SUBSTRING
+};
+
 /** Whether c is ASCII whitespace, which separates the words of a value */
 static bool is_word_space(char c)
 {
@@ -1136,9 +1179,8 @@ static bool is_word_space(char c)
 static css_error attribute_value_match(dom_node *node, const css_qname *qname,
 		lwc_string *value, enum attribute_test test, bool *match)
 {
-	int (*compare)(const char *, const char *, size_t) =
-			attribute_value_is_caseless(qname->name) ?
-					strncasecmp : strncmp;
+	int (*compare)(const char *, const char *, size_t);
+	bool caseless;
 	const char *want = lwc_string_data(value);
 	const size_t wlen = lwc_string_length(value);
 	const char *data;
@@ -1155,11 +1197,10 @@ static css_error attribute_value_match(dom_node *node, const css_qname *qname,
 			test != ATTRIBUTE_DASHMATCH)
 		return CSS_OK;
 
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
+	err = dom_name(qname->name, &name, &caseless);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
+	compare = caseless ? strncasecmp : strncmp;
 
 	err = dom_element_get_attribute(node, name, &atr_val);
 	dom_string_unref(name);

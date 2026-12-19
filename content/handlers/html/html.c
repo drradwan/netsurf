@@ -644,6 +644,8 @@ html_create_html_data(html_content *c, const http_parameter *params)
 
 		return libdom_hubbub_error_to_nserror(error);
 	}
+	dom_document_set_mutation_interest(c->document, html_wants_mutation,
+			c);
 
 	err = dom_node_set_user_data(c->document,
 				     corestring_dom___ns_key_html_content_data,
@@ -790,6 +792,9 @@ html_process_encoding_change(struct content *c,
 		}
 
 	}
+
+	dom_document_set_mutation_interest(html->document,
+			html_wants_mutation, html);
 
 	/* The document is another one now, which must be found to be ours too */
 	if (dom_node_set_user_data(html->document,
@@ -1429,6 +1434,8 @@ static void html_destroy(struct content *c)
 	}
 
 	if (html->document != NULL) {
+		/* script can keep it for longer */
+		dom_document_set_mutation_interest(html->document, NULL, NULL);
 		dom_node_unref(html->document);
 		html->document = NULL;
 	}

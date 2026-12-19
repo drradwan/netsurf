@@ -854,6 +854,49 @@ dom_default_action_finished_cb(struct dom_event *evt, void *pw)
 }
 
 
+/* exported interface documented in html/dom_event.h */
+bool html_wants_mutation(dom_mutation_what what, struct dom_node *target,
+		void *pw)
+{
+	html_content *htmlc = pw;
+	dom_html_element_type tag_type;
+	dom_node_type type;
+
+	if (dom_node_get_node_type(target, &type) != DOM_NO_ERR)
+		return true;
+
+	switch (what) {
+	case DOM_MUTATION_OF_CHILD:
+		/* an attribute is told of as DOMAttrModified too */
+		return type == DOM_ELEMENT_NODE ||
+				(type != DOM_ATTRIBUTE_NODE &&
+				 html_follows_changes(htmlc));
+
+	case DOM_MUTATION_OF_ANCESTOR:
+		return type == DOM_ELEMENT_NODE;
+
+	case DOM_MUTATION_OF_ATTRIBUTE:
+	case DOM_MUTATION_OF_TEXT:
+		return html_follows_changes(htmlc);
+
+	case DOM_MUTATION_OF_SUBTREE:
+		if (target == htmlc->title)
+			return true;
+		if (type != DOM_ELEMENT_NODE || dom_html_element_get_tag_type(
+				target, &tag_type) != DOM_NO_ERR)
+			return false;
+		/* those in dom_default_action_DOMSubtreeModified_cb() */
+		return tag_type == DOM_HTML_ELEMENT_TYPE_STYLE ||
+				tag_type == DOM_HTML_ELEMENT_TYPE_LINK ||
+				tag_type == DOM_HTML_ELEMENT_TYPE_IMG ||
+				tag_type == DOM_HTML_ELEMENT_TYPE_SCRIPT ||
+				tag_type == DOM_HTML_ELEMENT_TYPE_TEXTAREA ||
+				tag_type == DOM_HTML_ELEMENT_TYPE_INPUT;
+	}
+	return true;
+}
+
+
 /* exported interface documented in html/dom_event.c */
 dom_default_action_callback
 html_dom_event_fetcher(dom_string *type,

@@ -144,6 +144,9 @@ typedef struct html_content {
 	unsigned int changed_size;
 	/** Raised when no style that was selected before holds any more */
 	uint32_t style_generation;
+	/** Nothing changed since the styles were selected that like elements
+	 * are given (css_select_ctx_forget_shared()) */
+	bool styles_shared;
 	/** The boxes are yet to be laid out */
 	bool layout_wanted;
 	/** Boxes and controls that were replaced, to be freed */

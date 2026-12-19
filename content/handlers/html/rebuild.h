@@ -40,6 +40,13 @@ css_select_results *html_style_of(struct html_content *c, dom_node *n,
 		css_select_results *parent);
 
 /**
+ * Whether changes of the document have to be told here, as they come
+ *
+ * If not, asking is enough.
+ */
+bool html_follows_changes(struct html_content *c);
+
+/**
  * An attribute of an element changes
  *
  * \param name  Its name, or NULL if that is not known

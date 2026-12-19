@@ -45,4 +45,10 @@ struct html_content;
 /** Whether a node is in the tree of the content's document */
 bool html_node_is_in_document(struct html_content *htmlc, dom_node *node);
 
+/**
+ * Which mutation events html_dom_event_fetcher() has something to do for
+ */
+bool html_wants_mutation(dom_mutation_what what, struct dom_node *target,
+		void *pw);
+
 #endif

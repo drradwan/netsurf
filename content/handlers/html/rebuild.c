@@ -203,6 +203,11 @@ static css_select_results *make_style(html_content *c, dom_node *n,
 			return NULL;
 	}
 
+	if (c->styles_shared == false) {
+		/* Something changed since the last time */
+		css_select_ctx_forget_shared(c->select_ctx);
+		c->styles_shared = true;
+	}
 	nscss_forget_node(n);
 	styles = nscss_get_style(&ctx, n, &c->media, &c->unit_len_ctx,
 			inline_style);
@@ -288,6 +293,13 @@ void html_note_asked_empty(dom_node *n)
 static bool is_followed(html_content *c)
 {
 	return c->select_ctx != NULL && c->reflowing == false;
+}
+
+/* exported interface documented in html/rebuild.h */
+bool html_follows_changes(html_content *c)
+{
+	c->styles_shared = false;
+	return is_followed(c);
 }
 
 static void note_change(html_content *c, dom_node *element, enum change change)
@@ -457,6 +469,7 @@ void html_attribute_changed(html_content *c, dom_node *element,
 	enum change change = CHANGED_BOX;
 	uint32_t scope;
 
+	c->styles_shared = false;
 	if (is_followed(c) == false || node_style(element, false) == NULL)
 		return;
 	if (name == NULL) {
@@ -508,6 +521,7 @@ void html_state_changed(html_content *c, dom_node *element, const char *pseudo)
 {
 	uint32_t scope;
 
+	c->styles_shared = false;
 	if (is_followed(c) == false)
 		return;
 	scope = scope_of(c, CSS_NAME_PSEUDO_CLASS, pseudo, strlen(pseudo));
@@ -542,6 +556,7 @@ void html_child_changed(html_content *c, dom_node *parent, dom_node *child,
 	dom_node *n;
 	size_t i;
 
+	c->styles_shared = false;
 	if (is_followed(c) == false)
 		return;
 	if (is_element(parent) == false) {
@@ -600,6 +615,7 @@ void html_text_changed(html_content *c, dom_node *text)
 {
 	dom_node *parent;
 
+	c->styles_shared = false;
 	if (is_followed(c) == false)
 		return;
 	parent = step_up(dom_node_ref(text));
