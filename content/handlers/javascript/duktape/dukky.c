@@ -1682,6 +1682,15 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
 	return true;
 }
 
+void js_document_changed(jsthread *thread, const struct js_mutation *mutation)
+{
+}
+
+bool js_is_running(void)
+{
+	return false; /* not kept track of here */
+}
+
 void js_layout_changed(jsthread *thread)
 {
 	(void)thread; /* nothing here observes the layout */

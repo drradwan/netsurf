@@ -162,6 +162,34 @@ void js_handle_new_element(jsthread *thread, struct dom_element *node);
 void js_event_cleanup(jsthread *thread, struct dom_event *evt);
 
 /**
+ * Whether script is running, of any page
+ *
+ * What changes in a document meanwhile is its doing, not the parser's.
+ */
+bool js_is_running(void);
+
+/** What changes in a document */
+enum js_mutation_kind {
+	JS_MUTATION_CHILDREN,	/**< Comes after a node is added, and before
+				 * one is taken out */
+	JS_MUTATION_ATTRIBUTE,
+	JS_MUTATION_TEXT,
+	JS_MUTATION_DONE	/**< All of one operation on target was told */
+};
+
+struct js_mutation {
+	enum js_mutation_kind kind;
+	struct dom_node *target;
+	struct dom_node *child;
+	bool added;
+	struct dom_string *name, *ns;	/**< Of the attribute; ns may be NULL */
+	struct dom_string *old;		/**< Value before, or NULL for none */
+};
+
+/** The document changed, which script may observe; this runs no script */
+void js_document_changed(jsthread *thread, const struct js_mutation *mutation);
+
+/**
  * The document was laid out or scrolled, which script may observe
  *
  * This runs no script; that happens once control is back in the main loop.

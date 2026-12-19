@@ -570,6 +570,14 @@ static void html_process_inserted(html_content *htmlc, dom_node *node)
 }
 
 
+/** Tell script of a change, if it may observe the document */
+static void tell_script(html_content *htmlc, const struct js_mutation *m)
+{
+	if (htmlc->jsthread != NULL)
+		js_document_changed(htmlc->jsthread, m);
+}
+
+
 /** Pass on that a node was put into another or is taken out of it */
 static void tell_of_child(html_content *htmlc, struct dom_event *evt,
 		bool inserted)
@@ -585,6 +593,14 @@ static void tell_of_child(html_content *htmlc, struct dom_event *evt,
 			type != DOM_ATTRIBUTE_NODE) {
 		dom_mutation_event_get_related_node(evt, &parent);
 		if (parent != NULL) {
+			struct js_mutation m = {
+				.kind = JS_MUTATION_CHILDREN,
+				.target = parent,
+				.child = (dom_node *) node,
+				.added = inserted
+			};
+
+			tell_script(htmlc, &m);
 			html_child_changed(htmlc, parent, (dom_node *) node,
 					inserted);
 			dom_node_unref(parent);
@@ -680,6 +696,11 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 
 	exc = dom_event_get_target(evt, &node);
 	if ((exc == DOM_NO_ERR) && (node != NULL)) {
+		struct js_mutation m = {
+			.kind = JS_MUTATION_DONE, .target = (dom_node *) node
+		};
+
+		tell_script(htmlc, &m);
 		if (htmlc->title == (dom_node *)node) {
 			/* Node is our title node */
 			html_process_title(htmlc, (dom_node *)node);
@@ -715,8 +736,7 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 			case DOM_HTML_ELEMENT_TYPE_IMG:
 				/* The parser sets src before it inserts the
 				 * element, which then starts the fetch */
-				if (htmlc->parse_completed ||
-						htmlc->current_script != NULL)
+				if (htmlc->parse_completed || js_is_running())
 					html_image_update(htmlc,
 							(dom_node *)node);
 				break;
@@ -745,7 +765,10 @@ static void
 dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
 {
 	dom_event_target *node = NULL;
-	dom_string *name = NULL, *prev = NULL, *next = NULL;
+	dom_string *name = NULL, *prev = NULL, *next = NULL, *ns = NULL;
+	dom_node *attr = NULL;
+	struct js_mutation m = { .kind = JS_MUTATION_ATTRIBUTE };
+	html_content *htmlc = pw;
 
 	if (dom_event_get_target(evt, &node) != DOM_NO_ERR || node == NULL)
 		return;
@@ -753,7 +776,22 @@ dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
 	dom_mutation_event_get_prev_value(evt, &prev);
 	dom_mutation_event_get_new_value(evt, &next);
 
-	html_attribute_changed(pw, (dom_node *) node, name, prev, next);
+	dom_mutation_event_get_related_node(evt, &attr);
+	if (attr != NULL) {
+		dom_node_get_namespace(attr, &ns);
+		dom_node_unref(attr);
+	}
+
+	m.target = (dom_node *) node;
+	m.name = name;
+	m.ns = ns;
+	m.old = prev;
+	if (name != NULL)
+		tell_script(htmlc, &m);
+	html_attribute_changed(htmlc, (dom_node *) node, name, prev, next);
+
+	if (ns != NULL)
+		dom_string_unref(ns);
 
 	if (name != NULL)
 		dom_string_unref(name);
@@ -772,6 +810,14 @@ dom_default_action_DOMCharacterDataModified_cb(struct dom_event *evt, void *pw)
 	dom_event_target *node = NULL;
 
 	if (dom_event_get_target(evt, &node) == DOM_NO_ERR && node != NULL) {
+		struct js_mutation m = {
+			.kind = JS_MUTATION_TEXT, .target = (dom_node *) node
+		};
+
+		dom_mutation_event_get_prev_value(evt, &m.old);
+		tell_script(pw, &m);
+		if (m.old != NULL)
+			dom_string_unref(m.old);
 		html_text_changed(pw, (dom_node *) node);
 		dom_node_unref(node);
 	}

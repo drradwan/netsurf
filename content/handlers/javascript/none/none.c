@@ -79,6 +79,15 @@ void js_event_cleanup(jsthread *thread, struct dom_event *evt)
 {
 }
 
+void js_document_changed(jsthread *thread, const struct js_mutation *mutation)
+{
+}
+
+bool js_is_running(void)
+{
+	return false;
+}
+
 void js_layout_changed(jsthread *thread)
 {
 	(void)thread; /* nothing here observes the layout */
