@@ -964,9 +964,19 @@ framebuffer_finalise(void)
     nsfb_free(nsfb);
 }
 
+/* What was set last: a surface need not draw it */
+static const struct fbtk_bitmap *cursor_shown;
+
+/* documented in framebuffer.h */
+const struct fbtk_bitmap *framebuffer_get_cursor(void)
+{
+    return cursor_shown;
+}
+
 bool
 framebuffer_set_cursor(struct fbtk_bitmap *bm)
 {
+    cursor_shown = bm;
     return nsfb_cursor_set(nsfb, (nsfb_colour_t *)bm->pixdata, bm->width, bm->height, bm->width, bm->hot_x, bm->hot_y);
 }
 

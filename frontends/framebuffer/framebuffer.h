@@ -31,6 +31,9 @@ bool framebuffer_resize(nsfb_t *nsfb, int width, int height, int bpp);
 void framebuffer_finalise(void);
 bool framebuffer_set_cursor(struct fbtk_bitmap *bm);
 
+/** The cursor that was set last, for who shows the surface to draw it */
+const struct fbtk_bitmap *framebuffer_get_cursor(void);
+
 /** Set framebuffer surface to render into
  *
  * @return return old surface
