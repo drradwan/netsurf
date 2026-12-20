@@ -184,7 +184,12 @@ fb_new_face(const char *option, const char *resname, const char *fontname)
         if (option != NULL) {
                 newf->fontfile = strdup(option);
         } else {
-		filepath_sfind(respaths, buf, fontname);
+		if (filepath_sfind(respaths, buf, fontname) == NULL) {
+			NSLOG(netsurf, INFO, "Could not find font %s",
+					fontname);
+			free(newf);
+			return NULL;
+		}
                 newf->fontfile = strdup(buf);
         }
 

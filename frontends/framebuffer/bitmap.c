@@ -25,6 +25,7 @@
 #include <sys/types.h>
 #include <stdbool.h>
 #include <assert.h>
+#include <string.h>
 #include <libnsfb.h>
 #include <libnsfb_plot.h>
 
@@ -65,6 +66,14 @@ static void *bitmap_create(int width, int height, enum gui_bitmap_flags flags)
 	if (nsfb_init(bm) == -1) {
 		nsfb_free(bm);
 		return NULL;
+	}
+
+	if (flags & BITMAP_CLEAR) {
+		unsigned char *pixels;
+		int stride;
+
+		nsfb_get_buffer(bm, &pixels, &stride);
+		memset(pixels, 0, (size_t)stride * height);
 	}
 
 	return bm;

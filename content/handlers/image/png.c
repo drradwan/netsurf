@@ -199,8 +199,9 @@ static void info_callback(png_structp png_s, png_infop info)
 		longjmp(png_jmpbuf(png_s), CBERR_NOPRE);
 	}
 
-	/* Claim the required memory for the converted PNG */
-	png_c->bitmap = guit->bitmap->create(width, height, BITMAP_NONE);
+	/* Claim the required memory for the converted PNG; a damaged one does
+	 * not write to all of it */
+	png_c->bitmap = guit->bitmap->create(width, height, BITMAP_CLEAR);
 	if (png_c->bitmap == NULL) {
 		/* Failed to create bitmap skip pre-conversion */
 		longjmp(png_jmpbuf(png_s), CBERR_NOPRE);
@@ -519,8 +520,9 @@ png_cache_convert(struct content *c)
 	width = png_get_image_width(png_ptr, info_ptr);
 	height = png_get_image_height(png_ptr, info_ptr);
 
-	/* Claim the required memory for the converted PNG */
-	bitmap = guit->bitmap->create(width, height, BITMAP_NONE);
+	/* Claim the required memory for the converted PNG; a damaged one does
+	 * not write to all of it */
+	bitmap = guit->bitmap->create(width, height, BITMAP_CLEAR);
 	if (bitmap == NULL) {
 		/* cleanup and bail */
 		goto png_cache_convert_error;
