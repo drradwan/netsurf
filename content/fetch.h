@@ -219,6 +219,9 @@ bool fetch_can_fetch(const nsurl *url);
  */
 void fetch_change_callback(struct fetch *fetch, fetch_callback callback, void *p);
 
+/** Whether the user asked for this, rather than a page */
+bool fetch_is_verifiable(const struct fetch *fetch);
+
 /**
  * Get the HTTP response code.
  */

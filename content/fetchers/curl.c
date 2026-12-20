@@ -1573,9 +1573,11 @@ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
 		return true;
 	}
 
-	/* A page is not given the body of an error: images and stylesheets
-	 * would be read from it. FETCH_ERROR would have it fetched again. */
-	if (strncmp(nsurl_access(f->url), "http", 4) == 0 &&
+	/* What a page asks for is not given the body of an error: images and
+	 * stylesheets would be read from it. FETCH_ERROR would have it fetched
+	 * again. What the user asked for is: it says what went wrong. */
+	if (fetch_is_verifiable(f->fetch_handle) == false &&
+	    strncmp(nsurl_access(f->url), "http", 4) == 0 &&
 	    (HTTP_RESPONSE_IS_2XX(http_code) == false)) {
 		NSLOG(netsurf, INFO, "status %li for %s: without its body",
 		      http_code, nsurl_access(f->url));

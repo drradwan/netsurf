@@ -1266,6 +1266,27 @@ bool html_update_layout(html_content *htmlc)
 }
 
 
+/** Tell script that the window has another size (scheduled callback) */
+static void fire_resize(void *pw)
+{
+	html_content *htmlc = pw;
+
+	if (htmlc->jsthread != NULL)
+		js_fire_event(htmlc->jsthread, "resize", htmlc->document,
+				NULL);
+}
+
+
+/** Select all styles again after media queries may have other answers */
+static void html_styles_by_size(html_content *htmlc)
+{
+	htmlc->style_generation++;
+	htmlc->styles_shared = false;
+	htmlc->remake_boxes = true;
+	html_dom_changed(htmlc);
+}
+
+
 /**
  * Reformat a CONTENT_HTML to a new width.
  */
@@ -1283,6 +1304,10 @@ static void html_reformat(struct content *c, int width, int height)
 	if (htmlc->had_initial_layout == false) {
 		htmlc->had_initial_layout = true;
 		html_focus_show(htmlc);
+	} else if (htmlc->style_generation != 0 &&
+			html_get_dimensions(htmlc)) {
+		html_styles_by_size(htmlc);
+		guit->misc->schedule(0, fire_resize, htmlc);
 	}
 
 	/* calculate next reflow time at three times what it took to reflow */
@@ -1402,6 +1427,7 @@ static void html_destroy(struct content *c)
 	NSLOG(netsurf, INFO, "content %p", c);
 
 	html_rebuild_free(html);
+	guit->misc->schedule(-1, fire_resize, html);
 
 	selection_destroy(html->sel);
 

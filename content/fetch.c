@@ -710,6 +710,12 @@ void fetch_change_callback(struct fetch *fetch,
 }
 
 /* exported interface documented in content/fetch.h */
+bool fetch_is_verifiable(const struct fetch *fetch)
+{
+	return fetch->verifiable;
+}
+
+/* exported interface documented in content/fetch.h */
 http_response_code fetch_http_code(struct fetch *fetch)
 {
 	return fetch->http_code;

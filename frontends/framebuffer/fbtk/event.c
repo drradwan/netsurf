@@ -302,6 +302,11 @@ fbtk_keycode_to_ucs4(int code, fbtk_modifier_type mods)
 {
 	int ucs4 = -1;
 
+	/* A character that was typed, not a key: NSFB_API_TEXT of nsfbrowser.
+	 * No modifier changes it any more. */
+	if (code & 0x1000000)
+		return code & 0x1fffff;
+
 	if (mods & FBTK_MOD_LSHIFT || mods & FBTK_MOD_RSHIFT) {
 		if ((code >= 0) && (code < (int) NOF_ELEMENTS(sh_keymap)))
 			ucs4 = sh_keymap[code];

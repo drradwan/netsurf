@@ -2325,6 +2325,7 @@ void gui_resize(fbtk_widget_t *root, int width, int height)
 {
 	struct gui_window *gw;
 	nsfb_t *nsfb = fbtk_get_nsfb(root);
+	enum nsfb_format_e format;
 
 	/* Enforce a minimum */
 	if (width < 300)
@@ -2332,7 +2333,10 @@ void gui_resize(fbtk_widget_t *root, int width, int height)
 	if (height < 200)
 		height = 200;
 
-	if (framebuffer_resize(nsfb, width, height, febpp) == false) {
+	/* In the format it has: febpp is only known if the command line was
+	 * read, which an embedded browser does not have */
+	if (nsfb_get_geometry(nsfb, NULL, NULL, &format) != 0 ||
+			nsfb_set_geometry(nsfb, width, height, format) != 0) {
 		return;
 	}
 
