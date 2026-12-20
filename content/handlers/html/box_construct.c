@@ -109,8 +109,8 @@ static const box_type box_map[] = {
 	BOX_NONE,            /* CSS_DISPLAY_NONE */
 	BOX_FLEX,            /* CSS_DISPLAY_FLEX */
 	BOX_INLINE_FLEX,     /* CSS_DISPLAY_INLINE_FLEX */
-	BOX_BLOCK,           /* CSS_DISPLAY_GRID */
-	BOX_INLINE_BLOCK,    /* CSS_DISPLAY_INLINE_GRID */
+	BOX_FLEX,            /* CSS_DISPLAY_GRID */
+	BOX_INLINE_FLEX,     /* CSS_DISPLAY_INLINE_GRID */
 };
 
 
@@ -274,6 +274,13 @@ construct_generate(dom_node *n,
 
 	/* create box for this element */
 	computed_display = ns_computed_display(style, box_is_root(n));
+	/** \todo these are containers without items, which is seldom seen */
+	if (computed_display == CSS_DISPLAY_GRID ||
+			computed_display == CSS_DISPLAY_FLEX)
+		computed_display = CSS_DISPLAY_BLOCK;
+	else if (computed_display == CSS_DISPLAY_INLINE_GRID ||
+			computed_display == CSS_DISPLAY_INLINE_FLEX)
+		computed_display = CSS_DISPLAY_INLINE_BLOCK;
 	if (computed_display == CSS_DISPLAY_BLOCK ||
 			computed_display == CSS_DISPLAY_TABLE ||
 			computed_display == CSS_DISPLAY_INLINE ||
@@ -592,7 +599,8 @@ construct_element(struct box_construct_ctx *ctx,
 			(css_display == CSS_DISPLAY_INLINE ||
 			 css_display == CSS_DISPLAY_INLINE_BLOCK ||
 			 css_display == CSS_DISPLAY_INLINE_TABLE ||
-			 css_display == CSS_DISPLAY_INLINE_FLEX)) {
+			 css_display == CSS_DISPLAY_INLINE_FLEX ||
+			 css_display == CSS_DISPLAY_INLINE_GRID)) {
 		/* Special case for absolute positioning: make absolute inlines
 		 * into inline block so that the boxes are constructed in an
 		 * inline container as if they were not absolutely positioned.
@@ -614,6 +622,7 @@ construct_element(struct box_construct_ctx *ctx,
 			case BOX_INLINE_FLEX:
 				box->type = BOX_FLEX;
 				break;
+			case BOX_INLINE:
 			case BOX_INLINE_BLOCK:
 				box->type = BOX_BLOCK;
 				break;

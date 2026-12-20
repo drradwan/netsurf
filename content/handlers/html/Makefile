@@ -21,6 +21,7 @@ S_HTML := activation.c	\
 	interaction.c		\
 	layout.c		\
 	layout_flex.c		\
+	layout_grid.c		\
 	object.c		\
 	rebuild.c		\
 	redraw.c		\

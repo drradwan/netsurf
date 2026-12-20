@@ -66,7 +66,7 @@ typedef enum {
 	BOX_TEXT,
 	BOX_INLINE_END,
 	BOX_NONE,
-	BOX_FLEX,
+	BOX_FLEX,		/**< also display: grid, see layout_grid.c */
 	BOX_INLINE_FLEX,
 } box_type;
 

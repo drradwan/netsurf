@@ -68,6 +68,52 @@ bool layout_flex(
 		int available_width,
 		html_content *content);
 
+/** Layout a grid container, as layout_flex
+ *
+ * \param height  its height if it has been stretched, otherwise AUTO
+ */
+bool layout_grid(
+		struct box *grid,
+		int available_width,
+		int height,
+		html_content *content);
+
+/**
+ * Find the least and the greatest width of the contents of a grid container
+ *
+ * Those of its children have to be known.
+ */
+bool layout_minmax_grid(
+		struct box *grid,
+		const html_content *content,
+		int *min_width,
+		int *max_width);
+
+/**
+ * Layout an item of a flex or grid container, whose width is known
+ *
+ * \param height  its height if it has been stretched, otherwise AUTO; only a
+ *                container in it looks at this
+ */
+bool layout_item_box(
+		struct box *box,
+		int available_width,
+		int height,
+		html_content *content);
+
+/** Give an item that has been laid out another height */
+bool layout_stretch_item(
+		struct box *box,
+		int height,
+		html_content *content);
+
+/** Find the size of an object from its own and the limits */
+void layout_get_object_dimensions(
+		struct box *box,
+		int *width, int *height,
+		int min_width, int max_width,
+		int min_height, int max_height);
+
 typedef uint8_t (*css_len_func)(
 		const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
@@ -114,6 +160,18 @@ static inline bool lh__box_is_flex_container(const struct box *b)
 {
 	return b->type == BOX_FLEX ||
 	       b->type == BOX_INLINE_FLEX;
+}
+
+/** Layout helper: Check whether box is a grid container. */
+static inline bool lh__box_is_grid_container(const struct box *b)
+{
+	uint8_t display;
+
+	if (lh__box_is_flex_container(b) == false || b->style == NULL)
+		return false;
+	display = css_computed_display_static(b->style);
+	return display == CSS_DISPLAY_GRID ||
+	       display == CSS_DISPLAY_INLINE_GRID;
 }
 
 /** Layout helper: Check whether box takes part in inline flow. */
@@ -283,6 +341,34 @@ static inline bool lh__box_size_cross_is_auto(
 		return css_computed_width(b->style,
 				&length, &unit) == CSS_WIDTH_AUTO;
 	}
+}
+
+enum axis_e { COLUMNS, ROWS };
+
+/**
+ * The gap between the columns or rows of a flex or grid container
+ *
+ * \param size  Of the container on this axis, negative if not known
+ */
+static inline int lh__gap(
+		const struct box *b,
+		const css_unit_ctx *unit_len_ctx,
+		enum axis_e axis,
+		int size)
+{
+	css_fixed value = 0;
+	css_unit unit = CSS_UNIT_PX;
+
+	if (axis == COLUMNS ?
+			css_computed_column_gap(b->style, &value, &unit) !=
+				CSS_COLUMN_GAP_SET :
+			css_computed_row_gap(b->style, &value, &unit) !=
+				CSS_ROW_GAP_SET)
+		return 0;
+	if (unit == CSS_UNIT_PCT)
+		return size < 0 ? 0 : FPCT_OF_INT_TOINT(value, size);
+	return FIXTOINT(css_unit_len2device_px(b->style, unit_len_ctx, value,
+			unit));
 }
 
 static inline enum css_align_self_e lh__box_align_self(

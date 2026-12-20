@@ -119,6 +119,9 @@ struct flex_ctx {
 	} line;
 };
 
+static bool layout_container(struct box *flex, int available_width, int height,
+		html_content *content);
+
 /**
  * Destroy a flex layout context
  *
@@ -209,34 +212,25 @@ static enum box_side layout_flex__main_end_side(
 	}
 }
 
-/**
- * Perform layout on a flex item
- *
- * \param[in] ctx              Flex layout context
- * \param[in] item             Item to lay out
- * \param[in] available_width  Available width for item in pixels
- * \return true on success false on failure
- */
-static bool layout_flex_item(
-		const struct flex_ctx *ctx,
-		const struct flex_item_data *item,
-		int available_width)
+/* Documented in layout_internal.h */
+bool layout_item_box(struct box *b, int available_width, int height,
+		html_content *content)
 {
 	bool success;
-	struct box *b = item->box;
 
 	switch (b->type) {
 	case BOX_BLOCK:
-		success = layout_block_context(b, -1, ctx->content);
+		success = layout_block_context(b, -1, content);
 		break;
 	case BOX_TABLE:
 		b->float_container = b->parent;
-		success = layout_table(b, available_width, ctx->content);
+		success = layout_table(b, available_width, content);
 		b->float_container = NULL;
 		break;
 	case BOX_FLEX:
 		b->float_container = b->parent;
-		success = layout_flex(b, available_width, ctx->content);
+		success = layout_container(b, available_width, height,
+				content);
 		b->float_container = NULL;
 		break;
 	default:
@@ -250,6 +244,35 @@ static bool layout_flex_item(
 	}
 
 	return success;
+}
+
+/* Documented in layout_internal.h */
+bool layout_stretch_item(struct box *b, int height, html_content *content)
+{
+	/* Nothing in a block depends on a height its style does not give, so
+	 * it need not be laid out again: containers in containers would be
+	 * laid out twice as often with each level */
+	if (b->type != BOX_BLOCK &&
+			layout_item_box(b, b->width, height, content) == false)
+		return false;
+	b->height = height;
+	return true;
+}
+
+/**
+ * Perform layout on a flex item
+ *
+ * \param[in] ctx              Flex layout context
+ * \param[in] item             Item to lay out
+ * \param[in] available_width  Available width for item in pixels
+ * \return true on success false on failure
+ */
+static bool layout_flex_item(
+		const struct flex_ctx *ctx,
+		const struct flex_item_data *item,
+		int available_width)
+{
+	return layout_item_box(item->box, available_width, AUTO, ctx->content);
 }
 
 /**
@@ -981,7 +1004,17 @@ static void layout_flex__place_line_items_cross(struct flex_ctx *ctx,
 		switch (lh__box_align_self(ctx->flex, b)) {
 		default:
 		case CSS_ALIGN_SELF_STRETCH:
-			if (lh__box_size_cross_is_auto(ctx->horizontal, b)) {
+			if (ctx->horizontal && b->type != BOX_TABLE &&
+					lh__box_size_cross_is_auto(true, b)) {
+				if (cross_free_space != 0 &&
+						!layout_stretch_item(b,
+						*box_size_cross +
+						cross_free_space,
+						ctx->content)) {
+					return;
+				}
+			} else if (lh__box_size_cross_is_auto(ctx->horizontal,
+					b)) {
 				*box_size_cross += cross_free_space;
 
 				/* Relayout children for stretch. */
@@ -1062,15 +1095,19 @@ static void layout_flex__place_lines(struct flex_ctx *ctx)
  *
  * \param[in] flex             table to layout
  * \param[in] available_width  width of containing block
+ * \param[in] height           height if it has been stretched, otherwise AUTO
  * \param[in] content          memory pool for any new boxes
  * \return  true on success, false on memory exhaustion
  */
-bool layout_flex(struct box *flex, int available_width,
+static bool layout_container(struct box *flex, int available_width, int height,
 		html_content *content)
 {
 	int max_height, min_height;
 	struct flex_ctx *ctx;
 	bool success = false;
+
+	if (lh__box_is_grid_container(flex))
+		return layout_grid(flex, available_width, height, content);
 
 	ctx = layout_flex_ctx__create(content, flex);
 	if (ctx == NULL) {
@@ -1086,6 +1123,8 @@ bool layout_flex(struct box *flex, int available_width,
 			flex, flex->style, NULL, &flex->height,
 			NULL, NULL, &max_height, &min_height,
 			flex->margin, flex->padding, flex->border);
+	if (height != AUTO)
+		flex->height = height;
 
 	available_width = min(available_width, flex->width);
 
@@ -1098,26 +1137,10 @@ bool layout_flex(struct box *flex, int available_width,
 	}
 
 	{
-		css_fixed gap_len = 0;
-		css_unit gap_unit = CSS_UNIT_PX;
-		int col_gap = 0;
-		int row_gap = 0;
-
-		if (css_computed_column_gap(flex->style,
-				&gap_len, &gap_unit) == CSS_COLUMN_GAP_SET) {
-			col_gap = FIXTOINT(css_unit_len2device_px(
-					flex->style, ctx->unit_len_ctx,
-					gap_len, gap_unit));
-		}
-
-		gap_len = 0;
-		gap_unit = CSS_UNIT_PX;
-		if (css_computed_row_gap(flex->style,
-				&gap_len, &gap_unit) == CSS_ROW_GAP_SET) {
-			row_gap = FIXTOINT(css_unit_len2device_px(
-					flex->style, ctx->unit_len_ctx,
-					gap_len, gap_unit));
-		}
+		int col_gap = lh__gap(flex, ctx->unit_len_ctx, COLUMNS,
+				available_width);
+		int row_gap = lh__gap(flex, ctx->unit_len_ctx, ROWS,
+				flex->height);
 
 		if (ctx->horizontal) {
 			ctx->main_gap = col_gap;
@@ -1167,4 +1190,11 @@ cleanup:
 			success ? "success" : "failure",
 			flex->width, flex->height);
 	return success;
+}
+
+/* Documented in layout_internal.h */
+bool layout_flex(struct box *flex, int available_width,
+		html_content *content)
+{
+	return layout_container(flex, available_width, AUTO, content);
 }

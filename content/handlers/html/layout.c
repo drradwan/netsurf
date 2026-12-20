@@ -131,7 +131,7 @@ static void layout_minmax_block(
  *
  * See CSS 2.1 sections 10.3 and 10.6.
  */
-static void
+void
 layout_get_object_dimensions(struct box *box,
 			     int *width, int *height,
 			     int min_width, int max_width,
@@ -486,21 +486,21 @@ static void layout_minmax_table(struct box *table,
 }
 
 /**
- * Helper to check if a box has percentage max width.
+ * Whether a replaced box can be as narrow as its container makes it
  *
- * \param[in]  b  Box to check.
- * \return true iff box has percnetage max width.
+ * Its least width is then 0 (CSS Sizing 3, 5.2.2), or a photo with width: 100%
+ * would push the column it is in as wide as it is itself.
  */
-static inline bool box_has_percentage_max_width(struct box *b)
+static inline bool box_is_compressible(const struct box *b)
 {
 	css_unit unit = CSS_UNIT_PX;
-	enum css_max_width_e type;
 	css_fixed value = 0;
 
-	assert(b != NULL);
-
-	type = css_computed_max_width(b->style, &value, &unit);
-	return ((type == CSS_MAX_WIDTH_SET) && (unit == CSS_UNIT_PCT));
+	if (css_computed_max_width(b->style, &value, &unit) ==
+			CSS_MAX_WIDTH_SET && unit == CSS_UNIT_PCT)
+		return true;
+	return css_computed_width(b->style, &value, &unit) == CSS_WIDTH_SET &&
+			unit == CSS_UNIT_PCT;
 }
 
 /**
@@ -833,7 +833,7 @@ layout_minmax_line(struct box *first,
 						INTTOFIX(1), CSS_UNIT_EM));
 		}
 
-		if (min < width && !box_has_percentage_max_width(b))
+		if (min < width && !box_is_compressible(b))
 			min = width;
 		if (width > 0)
 			max += width;
@@ -1080,7 +1080,9 @@ static void layout_minmax_block(
 				continue;
 			}
 
-			if (lh__box_is_flex_container(block) &&
+			if (lh__box_is_grid_container(block)) {
+				/* below, for all of them */
+			} else if (lh__box_is_flex_container(block) &&
 			    lh__flex_main_is_horizontal(block)) {
 				if (block->style != NULL &&
 				    css_computed_flex_wrap(block->style) ==
@@ -1103,6 +1105,10 @@ static void layout_minmax_block(
 			if (child_has_height)
 				block->flags |= HAS_HEIGHT;
 		}
+		if (lh__box_is_grid_container(block)) {
+			layout_minmax_grid(block, content, &min, &max);
+			block->flags |= HAS_HEIGHT;
+		}
 	}
 
 	if (max < min) {
@@ -1111,7 +1117,8 @@ static void layout_minmax_block(
 	}
 
 	/* fixed width takes priority */
-	if (block->type != BOX_TABLE_CELL && !lh__box_is_flex_item(block)) {
+	if (block->type != BOX_TABLE_CELL && (!lh__box_is_flex_item(block) ||
+			lh__box_is_grid_container(block->parent))) {
 		bool border_box = bs == CSS_BOX_SIZING_BORDER_BOX;
 		enum css_max_width_e max_type;
 		enum css_min_width_e min_type;
@@ -1147,6 +1154,11 @@ static void layout_minmax_block(
 				using_max_border_box = border_box;
 			}
 		}
+	}
+
+	if (lh__box_is_replace(block) && box_is_compressible(block)) {
+		min = 0;
+		using_min_border_box = false;
 	}
 
 	if (htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT &&
