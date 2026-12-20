@@ -54,7 +54,9 @@
 #include "content/fetchers.h"
 #include "content/fetchers/resource.h"
 #include "content/fetchers/about/about.h"
+#ifdef WITH_CURL
 #include "content/fetchers/curl.h"
+#endif
 #include "content/fetchers/blob.h"
 #include "content/fetchers/blocked.h"
 #include "content/fetchers/data.h"
