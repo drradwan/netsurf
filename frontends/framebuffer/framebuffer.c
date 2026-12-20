@@ -45,13 +45,6 @@
 /* netsurf framebuffer library handle */
 static nsfb_t *nsfb;
 
-/* The opacity group blend below reads XRGB8888 pixels as little endian
- * 0x00RRGGBB, the layout libnsfb writes on a little endian target;
- * elsewhere no group is started and groups are plotted opaque. */
-#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__)
-#define FB_GROUP_UNBLENDED
-#endif
-
 
 /**
  * A group of objects painted as a whole with an opacity (CSS opacity).
@@ -653,13 +646,13 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 #endif
 
 
-#ifndef FB_GROUP_UNBLENDED
 /**
  * Blend a group's layer onto its target with the group's opacity.
  *
  * Each layer pixel is the group's colour over the backdrop copy; it
  * takes the place of the target pixel (the backdrop) to the extent of
- * the opacity. Pixels are XRGB8888, little endian 0x00RRGGBB.
+ * the opacity. Pixels are XRGB8888; their four bytes are blended alike,
+ * in whichever order the machine has them.
  *
  * \param group the group to blend
  */
@@ -693,13 +686,12 @@ fb_group_blend(struct fb_group *group)
 				((((l & 0xff00ff) * layer_weight +
 				   (t & 0xff00ff) * target_weight) >> 8) &
 				 0xff00ff) |
-				((((l & 0x00ff00) * layer_weight +
-				   (t & 0x00ff00) * target_weight) >> 8) &
-				 0x00ff00);
+				((((l >> 8) & 0xff00ff) * layer_weight +
+				  ((t >> 8) & 0xff00ff) * target_weight) &
+				 0xff00ff00);
 		}
 	}
 }
-#endif
 
 
 /**
@@ -719,9 +711,6 @@ framebuffer_plot_group_opacity_start(const struct redraw_context *ctx,
 		const struct rect *area,
 		unsigned int opacity)
 {
-#ifdef FB_GROUP_UNBLENDED
-	return NSERROR_NOT_IMPLEMENTED;
-#else
 	enum nsfb_format_e format;
 	nsfb_bbox_t clip;
 	nsfb_bbox_t layer_clip;
@@ -822,7 +811,6 @@ framebuffer_plot_group_opacity_start(const struct redraw_context *ctx,
 	nsfb_plot_set_clip(nsfb, &layer_clip);
 
 	return NSERROR_OK;
-#endif
 }
 
 
@@ -836,9 +824,6 @@ framebuffer_plot_group_opacity_start(const struct redraw_context *ctx,
 static nserror
 framebuffer_plot_group_opacity_end(const struct redraw_context *ctx)
 {
-#ifdef FB_GROUP_UNBLENDED
-	return NSERROR_OK;
-#else
 	struct fb_group *group;
 
 	if (fb_group_depth == 0) {
@@ -852,7 +837,6 @@ framebuffer_plot_group_opacity_end(const struct redraw_context *ctx)
 	nsfb_free(group->layer);
 
 	return NSERROR_OK;
-#endif
 }
 
 
@@ -915,6 +899,9 @@ framebuffer_initialise(const char *fename, int width, int height, int bpp)
 {
     enum nsfb_type_e fbtype;
     enum nsfb_format_e fbfmt;
+
+    /* libnsfb takes images as arrays of nsfb_colour_t, 0xAABBGGRR */
+    bitmap_set_format(&(bitmap_fmt_t) { .layout = BITMAP_LAYOUT_ABGR8888 });
 
     /* bpp is a proxy for the framebuffer format */
     if (framebuffer_format_from_bpp(bpp, &fbfmt) == false) {

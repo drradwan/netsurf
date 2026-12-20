@@ -41,8 +41,9 @@
 
 static const char magic[8] = "NSFBLK01";
 
-/** Sorted hashes of the names; pages of the file that the system can drop */
-static const uint64_t *hosts;
+/** Sorted hashes of the names, the lowest byte first; pages of the file that the
+ * system can drop */
+static const uint8_t (*hosts)[sizeof(uint64_t)];
 static size_t host_count;
 
 /** Sites on which nothing is blocked */
@@ -62,17 +63,28 @@ static uint64_t hash(const char *name)
 	return h;
 }
 
+static uint64_t host_at(size_t i)
+{
+	uint64_t h = 0;
+	size_t byte;
+
+	for (byte = sizeof(h); byte > 0; byte--)
+		h = h << 8 | hosts[i][byte - 1];
+	return h;
+}
+
 static bool is_listed(const char *name)
 {
 	const uint64_t h = hash(name);
 	size_t low = 0, high = host_count;
 
 	while (low < high) {
-		size_t middle = low + (high - low) / 2;
+		const size_t middle = low + (high - low) / 2;
+		const uint64_t at = host_at(middle);
 
-		if (hosts[middle] == h)
+		if (at == h)
 			return true;
-		if (hosts[middle] < h)
+		if (at < h)
 			low = middle + 1;
 		else
 			high = middle;
@@ -223,7 +235,7 @@ nserror blocked_init(const char *hosts_path, const char *sites_path)
 		munmap((void *) data, st.st_size);
 		return NSERROR_INVALID;
 	}
-	hosts = (const uint64_t *) (const void *) (data + sizeof(magic));
+	hosts = (const void *) (data + sizeof(magic));
 	host_count = (st.st_size - sizeof(magic)) / sizeof(*hosts);
 
 	sites_file = strdup(sites_path);
