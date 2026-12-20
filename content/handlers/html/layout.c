@@ -928,6 +928,55 @@ layout_minmax_inline_container(struct box *inline_container,
 }
 
 /**
+ * Find what a flex item adds to the widths of its container
+ *
+ * Its own min_width and max_width are those of its content, from which
+ * flex-shrink starts; width, min-width and max-width are not in them.
+ */
+static void layout_minmax_flex_item(const struct box *item,
+		const html_content *content, int *min_width, int *max_width)
+{
+	const css_unit_ctx *unit_ctx = &content->unit_len_ctx;
+	css_fixed value = 0;
+	css_unit unit = CSS_UNIT_PX;
+	int fixed = 0, size;
+	float frac = 0;
+
+	*min_width = item->min_width;
+	*max_width = item->max_width;
+	if (item->style == NULL)
+		return;
+	calculate_mbp_width(unit_ctx, item->style, LEFT, true, true, true,
+			&fixed, &frac);
+	calculate_mbp_width(unit_ctx, item->style, RIGHT, true, true, true,
+			&fixed, &frac);
+
+	if (css_computed_width_px(item->style, unit_ctx, -1, &size) ==
+			CSS_WIDTH_SET) {
+		layout_handle_box_sizing(unit_ctx, item, 0, true, &size);
+		*min_width = *max_width = size + fixed;
+	}
+	if (css_computed_max_width(item->style, &value, &unit) ==
+			CSS_MAX_WIDTH_SET && unit != CSS_UNIT_PCT) {
+		size = FIXTOINT(css_unit_len2device_px(item->style, unit_ctx,
+				value, unit));
+		layout_handle_box_sizing(unit_ctx, item, 0, true, &size);
+		*min_width = min(*min_width, size + fixed);
+		*max_width = min(*max_width, size + fixed);
+	}
+	if (css_computed_min_width(item->style, &value, &unit) ==
+			CSS_MIN_WIDTH_SET && unit != CSS_UNIT_PCT) {
+		size = FIXTOINT(css_unit_len2device_px(item->style, unit_ctx,
+				value, unit));
+		layout_handle_box_sizing(unit_ctx, item, 0, true, &size);
+		*min_width = max(*min_width, size + fixed);
+		*max_width = max(*max_width, size + fixed);
+	}
+	*min_width = max(*min_width, 0);
+	*max_width = max(*max_width, *min_width);
+}
+
+/**
  * Calculate minimum and maximum width of a block.
  *
  * \param block  box of type BLOCK, INLINE_BLOCK, or TABLE_CELL
@@ -1082,18 +1131,27 @@ static void layout_minmax_block(
 
 			if (lh__box_is_grid_container(block)) {
 				/* below, for all of them */
-			} else if (lh__box_is_flex_container(block) &&
-			    lh__flex_main_is_horizontal(block)) {
-				if (block->style != NULL &&
-				    css_computed_flex_wrap(block->style) ==
-						CSS_FLEX_WRAP_NOWRAP) {
-					min += child->min_width;
-				} else {
-					if (min < child->min_width)
-						min = child->min_width;
-				}
-				max += child->max_width;
+			} else if (lh__box_is_flex_container(block)) {
+				int child_min, child_max;
 
+				layout_minmax_flex_item(child, content,
+						&child_min, &child_max);
+				if (lh__flex_main_is_horizontal(block)) {
+					int gap = max > 0 ? lh__gap(block,
+							&content->unit_len_ctx,
+							COLUMNS, -1) : 0;
+
+					if (css_computed_flex_wrap(
+							block->style) ==
+							CSS_FLEX_WRAP_NOWRAP)
+						min += child_min + gap;
+					else
+						min = max(min, child_min);
+					max += child_max + gap;
+				} else {
+					min = max(min, child_min);
+					max = max(max, child_max);
+				}
 			} else {
 				if (min < child->min_width)
 					min = child->min_width;
