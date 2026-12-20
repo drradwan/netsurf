@@ -56,6 +56,7 @@
 #include "content/fetchers/about/about.h"
 #include "content/fetchers/curl.h"
 #include "content/fetchers/blob.h"
+#include "content/fetchers/blocked.h"
 #include "content/fetchers/data.h"
 #include "content/fetchers/file/file.h"
 #include "javascript/fetcher.h"
@@ -301,6 +302,11 @@ nserror fetcher_init(void)
 		return ret;
 	}
 
+	ret = fetch_blocked_register();
+	if (ret != NSERROR_OK) {
+		return ret;
+	}
+
 	ret = fetch_blob_register();
 	if (ret != NSERROR_OK) {
 		return ret;
@@ -518,7 +524,14 @@ start_fetch(nsurl *url,
 	fetch->options = options;
 
 	/* The URL we're fetching must have a scheme */
-	scheme = nsurl_get_component(url, NSURL_SCHEME);
+	if (blocked_is_blocked(url, referer, verifiable)) {
+		NSLOG(fetch, INFO, "blocked %s", nsurl_access(url));
+		if (lwc_intern_string(BLOCKED_SCHEME, strlen(BLOCKED_SCHEME),
+				&scheme) != lwc_error_ok)
+			scheme = NULL;
+	} else {
+		scheme = nsurl_get_component(url, NSURL_SCHEME);
+	}
 	assert(scheme != NULL);
 
 	/* try and obtain a fetcher for this scheme */

@@ -140,9 +140,13 @@ static void hlcache_clean(void *force_clean_flag)
 			continue;
 
 		if (content__get_status(entry->content) == CONTENT_STATUS_LOADING) {
-			if (force_clean == false)
+			/* A page that was left does not wait for what it
+			 * asked for: a host that does not answer would keep
+			 * all of it for as long as the fetch tries */
+			if (force_clean == false &&
+					is_page(entry->content) == false)
 				continue;
-			NSLOG(netsurf, DEBUG, "Forcing content cleanup during shutdown");
+			NSLOG(netsurf, DEBUG, "Cleaning up what is loading");
 			content_abort(entry->content);
 			content_set_error(entry->content);
 		}
