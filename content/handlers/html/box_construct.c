@@ -263,13 +263,11 @@ construct_generate(dom_node *n,
 	if (box->type != BOX_BLOCK && !flex && box->type != BOX_INLINE)
 		return;
 
-	/* To determine if an element has a pseudo element, we select
-	 * for it and test to see if the returned style's content
-	 * property is set to normal. */
+	/* A pseudo element is there only when its content is a list: normal
+	 * and none make no box, and leave c_item unset */
 	if (style == NULL ||
-			css_computed_content(style, &c_item) ==
-			CSS_CONTENT_NORMAL) {
-		/* No pseudo element */
+			css_computed_content(style, &c_item) !=
+			CSS_CONTENT_SET) {
 		return;
 	}
 
