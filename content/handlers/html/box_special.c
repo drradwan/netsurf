@@ -1191,6 +1191,385 @@ box_iframe(dom_node *n,
 
 
 /**
+ * Flag what a replaced box's style says of its size before its object comes
+ */
+static void replaced_dims(struct box *box)
+{
+	enum css_width_e wtype;
+	enum css_height_e htype;
+	css_fixed value = 0;
+	css_unit wunit = CSS_UNIT_PX;
+	css_unit hunit = CSS_UNIT_PX;
+
+	wtype = css_computed_width(box->style, &value, &wunit);
+	htype = css_computed_height(box->style, &value, &hunit);
+
+	if (wtype == CSS_WIDTH_SET &&
+	    wunit != CSS_UNIT_PCT &&
+	    htype == CSS_HEIGHT_SET &&
+	    hunit != CSS_UNIT_PCT) {
+		/* We know the dimensions the image will be shown at
+		 * before it's fetched. */
+		box->flags |= REPLACE_DIM;
+	} else if (wtype == CSS_WIDTH_SET &&
+		   wunit != CSS_UNIT_PCT &&
+		   htype == CSS_HEIGHT_AUTO &&
+		   css_computed_aspect_ratio(box->style, &value, &value) ==
+				CSS_ASPECT_RATIO_RATIO) {
+		/* We expect to know them. This keeps its place free, so that
+		 * the page does not move when it comes. */
+		box->flags |= REPLACE_DIM | RATIO_DIM;
+	} else if ((wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT) ||
+		   (htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT)) {
+		/* An image that will come is a replaced element of the size
+		 * its style gives (HTML 15.4.2), not a line of alt text */
+		box->flags |= REPLACE_DIM | PENDING_DIM;
+	}
+}
+
+
+/** Text being written for an inline svg element */
+struct svg_writer {
+	char *data;
+	size_t len, size;
+	bool failed;
+	dom_node *root;		/**< the svg element */
+	dom_string **ids;	/**< what it refers to outside itself */
+	unsigned int n_ids;
+};
+
+static void svg_put(struct svg_writer *w, const char *text, size_t len)
+{
+	if (w->failed)
+		return;
+	if (w->len + len + 1 > w->size) {
+		size_t size = (w->len + len + 1) * 2;
+		char *data = realloc(w->data, size);
+
+		if (data == NULL) {
+			w->failed = true;
+			return;
+		}
+		w->data = data;
+		w->size = size;
+	}
+	memcpy(w->data + w->len, text, len);
+	w->len += len;
+	w->data[w->len] = '\0';
+}
+
+static void svg_puts(struct svg_writer *w, const char *text)
+{
+	svg_put(w, text, strlen(text));
+}
+
+static void svg_put_escaped(struct svg_writer *w, dom_string *str)
+{
+	const char *text = dom_string_data(str);
+	size_t len = dom_string_byte_length(str), i, from = 0;
+
+	for (i = 0; i != len; i++) {
+		const char *with = text[i] == '&' ? "&amp;" :
+				text[i] == '<' ? "&lt;" :
+				text[i] == '>' ? "&gt;" :
+				text[i] == '"' ? "&quot;" : NULL;
+		if (with == NULL)
+			continue;
+		svg_put(w, text + from, i - from);
+		svg_puts(w, with);
+		from = i + 1;
+	}
+	svg_put(w, text + from, len - from);
+}
+
+static bool svg_is_inside(dom_node *node, dom_node *root)
+{
+	dom_node *n = dom_node_ref(node), *parent;
+
+	while (n != NULL) {
+		if (n == root) {
+			dom_node_unref(n);
+			return true;
+		}
+		if (dom_node_get_parent_node(n, &parent) != DOM_NO_ERR)
+			parent = NULL;
+		dom_node_unref(n);
+		n = parent;
+	}
+	return false;
+}
+
+/** Note an id an attribute refers to (#id, url(#id)) */
+static void svg_note_ids(struct svg_writer *w, dom_string *name,
+		dom_string *value)
+{
+	const char *v = dom_string_data(value);
+	size_t len = dom_string_byte_length(value);
+	const char *n = dom_string_data(name);
+	const char *at = NULL, *end;
+	dom_string *id, **ids;
+	unsigned int i;
+
+	if ((strcmp(n, "href") == 0 || strcmp(n, "xlink:href") == 0) &&
+			len > 1 && v[0] == '#')
+		at = v + 1;
+	else if ((at = strstr(v, "url(#")) != NULL)
+		at += 5;
+	if (at == NULL)
+		return;
+	for (end = at; end < v + len && *end != ')' && *end != '"' &&
+			*end != '\'' && *end != ' '; end++)
+		;
+	if (end == at || dom_string_create((const uint8_t *) at, end - at,
+			&id) != DOM_NO_ERR)
+		return;
+	for (i = 0; i != w->n_ids; i++) {
+		if (dom_string_isequal(w->ids[i], id)) {
+			dom_string_unref(id);
+			return;
+		}
+	}
+	ids = realloc(w->ids, (w->n_ids + 1) * sizeof(*ids));
+	if (ids == NULL) {
+		dom_string_unref(id);
+		return;
+	}
+	w->ids = ids;
+	w->ids[w->n_ids++] = id;
+}
+
+static void svg_put_node(struct svg_writer *w, dom_node *node, bool root,
+		const char *color);
+
+static void svg_put_children(struct svg_writer *w, dom_node *node)
+{
+	dom_node *child = NULL, *next;
+
+	if (dom_node_get_first_child(node, &child) != DOM_NO_ERR)
+		return;
+	while (child != NULL) {
+		svg_put_node(w, child, false, NULL);
+		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(child);
+		child = next;
+	}
+}
+
+static void svg_put_node(struct svg_writer *w, dom_node *node, bool root,
+		const char *color)
+{
+	dom_node_type type;
+	dom_string *name = NULL, *value = NULL;
+	dom_namednodemap *attrs = NULL;
+	dom_ulong n = 0, i;
+	bool styled = false;
+
+	if (dom_node_get_node_type(node, &type) != DOM_NO_ERR)
+		return;
+	if (type == DOM_TEXT_NODE || type == DOM_CDATA_SECTION_NODE) {
+		if (dom_characterdata_get_data(node, &value) == DOM_NO_ERR &&
+				value != NULL) {
+			svg_put_escaped(w, value);
+			dom_string_unref(value);
+		}
+		return;
+	}
+	if (type != DOM_ELEMENT_NODE ||
+			dom_node_get_node_name(node, &name) != DOM_NO_ERR ||
+			name == NULL)
+		return;
+
+	svg_puts(w, "<");
+	svg_put(w, dom_string_data(name), dom_string_byte_length(name));
+	if (root)
+		svg_puts(w, " xmlns=\"http://www.w3.org/2000/svg\""
+				" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
+	if (dom_node_get_attributes(node, &attrs) == DOM_NO_ERR &&
+			attrs != NULL)
+		dom_namednodemap_get_length(attrs, &n);
+	for (i = 0; i != n; i++) {
+		dom_attr *attr = NULL;
+		dom_string *an = NULL, *av = NULL;
+
+		if (dom_namednodemap_item(attrs, i, (void *) &attr) !=
+				DOM_NO_ERR || attr == NULL)
+			continue;
+		if (dom_attr_get_name(attr, &an) == DOM_NO_ERR && an != NULL &&
+				dom_attr_get_value(attr, &av) == DOM_NO_ERR &&
+				av != NULL &&
+				strcmp(dom_string_data(an), "xmlns") != 0 &&
+				strncmp(dom_string_data(an), "xmlns:", 6) != 0) {
+			svg_note_ids(w, an, av);
+			svg_puts(w, " ");
+			svg_put(w, dom_string_data(an),
+					dom_string_byte_length(an));
+			svg_puts(w, "=\"");
+			if (color != NULL &&
+					strcmp(dom_string_data(an), "style") == 0) {
+				/* currentColor is the page's color here */
+				svg_puts(w, color);
+				styled = true;
+			}
+			svg_put_escaped(w, av);
+			svg_puts(w, "\"");
+		}
+		if (an != NULL)
+			dom_string_unref(an);
+		if (av != NULL)
+			dom_string_unref(av);
+		dom_node_unref(attr);
+	}
+	if (attrs != NULL)
+		dom_namednodemap_unref(attrs);
+	if (color != NULL && !styled) {
+		svg_puts(w, " style=\"");
+		svg_puts(w, color);
+		svg_puts(w, "\"");
+	}
+	svg_puts(w, ">");
+
+	if (root) {
+		/* what it refers to outside itself, e.g. a sprite's symbols:
+		 * each found one can refer to more */
+		size_t at = w->len;
+		unsigned int done = 0;
+		dom_document *doc = NULL;
+
+		svg_put_children(w, node);
+		if (dom_node_get_owner_document(node, &doc) == DOM_NO_ERR &&
+				doc != NULL) {
+			char *inside = w->failed ? NULL :
+					strdup(w->data + at);
+
+			w->len = at;
+			if (w->data != NULL)
+				w->data[at] = '\0';
+			svg_puts(w, "<defs>");
+			while (done != w->n_ids) {
+				dom_element *el = NULL;
+
+				dom_document_get_element_by_id(doc,
+						w->ids[done++], &el);
+				if (el == NULL)
+					continue;
+				if (!svg_is_inside((dom_node *) el, w->root))
+					svg_put_node(w, (dom_node *) el,
+							false, NULL);
+				dom_node_unref(el);
+			}
+			svg_puts(w, "</defs>");
+			if (inside != NULL)
+				svg_puts(w, inside);
+			else
+				w->failed = true;
+			free(inside);
+			dom_node_unref(doc);
+		}
+	} else {
+		svg_put_children(w, node);
+	}
+
+	svg_puts(w, "</");
+	svg_put(w, dom_string_data(name), dom_string_byte_length(name));
+	svg_puts(w, ">");
+	dom_string_unref(name);
+}
+
+
+/** Whether an element is an svg element of the SVG namespace */
+static bool is_svg_root(dom_node *n)
+{
+	dom_string *ns = NULL, *name = NULL;
+	bool is = false;
+
+	if (dom_node_get_namespace(n, &ns) == DOM_NO_ERR && ns != NULL &&
+			dom_string_isequal(ns, dom_namespaces[DOM_NAMESPACE_SVG]) &&
+			dom_node_get_local_name(n, &name) == DOM_NO_ERR &&
+			name != NULL)
+		is = strcmp(dom_string_data(name), "svg") == 0;
+	if (ns != NULL)
+		dom_string_unref(ns);
+	if (name != NULL)
+		dom_string_unref(name);
+	return is;
+}
+
+
+/**
+ * An svg element in HTML: a replaced box showing its drawing
+ *
+ * Its elements are written as an SVG document, with what it refers to
+ * outside itself (sprites, gradients), currentColor the page's color there,
+ * and shown as image/svg+xml.
+ */
+static bool
+box_svg(dom_node *n, html_content *content, struct box *box,
+		bool *convert_children)
+{
+	static const char b64[] =
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	static const char prefix[] = "data:image/svg+xml;base64,";
+	struct svg_writer w = { .root = n };
+	char color[32], *url_text;
+	css_color c = 0xff000000;
+	nsurl *url = NULL;
+	size_t i, o;
+	bool ok = true;
+
+	*convert_children = false;
+	if (box->style && ns_computed_display(box->style,
+			box_is_root(n)) == CSS_DISPLAY_NONE)
+		return true;
+	if (nsoption_bool(foreground_images) == false)
+		return true;
+
+	if (box->style != NULL)
+		css_computed_color(box->style, &c);
+	snprintf(color, sizeof color, "color:#%06x;", (unsigned) (c & 0xffffff));
+	svg_put_node(&w, n, true, color);
+	for (i = 0; i != w.n_ids; i++)
+		dom_string_unref(w.ids[i]);
+	free(w.ids);
+	if (w.failed || w.data == NULL) {
+		free(w.data);
+		return true;
+	}
+
+	url_text = malloc(sizeof prefix + (w.len + 2) / 3 * 4);
+	if (url_text == NULL) {
+		free(w.data);
+		return false;
+	}
+	memcpy(url_text, prefix, sizeof prefix - 1);
+	o = sizeof prefix - 1;
+	for (i = 0; i < w.len; i += 3) {
+		uint32_t v = (uint8_t) w.data[i] << 16;
+
+		if (i + 1 < w.len)
+			v |= (uint8_t) w.data[i + 1] << 8;
+		if (i + 2 < w.len)
+			v |= (uint8_t) w.data[i + 2];
+		url_text[o++] = b64[(v >> 18) & 63];
+		url_text[o++] = b64[(v >> 12) & 63];
+		url_text[o++] = i + 1 < w.len ? b64[(v >> 6) & 63] : '=';
+		url_text[o++] = i + 2 < w.len ? b64[v & 63] : '=';
+	}
+	url_text[o] = '\0';
+	free(w.data);
+
+	if (nsurl_create(url_text, &url) == NSERROR_OK) {
+		box->flags |= IS_REPLACED;
+		ok = html_fetch_object(content, url, box, image_types, false);
+		nsurl_unref(url);
+		replaced_dims(box);
+	}
+	free(url_text);
+	return ok;
+}
+
+
+/**
  * Embedded image [13.2].
  */
 static bool
@@ -1203,12 +1582,7 @@ box_image(dom_node *n,
 	dom_string *s;
 	dom_exception err;
 	nsurl *url;
-	enum css_width_e wtype;
-	enum css_height_e htype;
-	css_fixed value = 0;
 	css_fixed width, height, ratio_width, ratio_height;
-	css_unit wunit = CSS_UNIT_PX;
-	css_unit hunit = CSS_UNIT_PX;
 
 	if (box->style && ns_computed_display(box->style,
 			box_is_root(n)) == CSS_DISPLAY_NONE)
@@ -1264,30 +1638,7 @@ box_image(dom_node *n,
 			width == ratio_width && height == ratio_height)
 		box->flags |= RATIO_HINT;
 
-	wtype = css_computed_width(box->style, &value, &wunit);
-	htype = css_computed_height(box->style, &value, &hunit);
-
-	if (wtype == CSS_WIDTH_SET &&
-	    wunit != CSS_UNIT_PCT &&
-	    htype == CSS_HEIGHT_SET &&
-	    hunit != CSS_UNIT_PCT) {
-		/* We know the dimensions the image will be shown at
-		 * before it's fetched. */
-		box->flags |= REPLACE_DIM;
-	} else if (wtype == CSS_WIDTH_SET &&
-		   wunit != CSS_UNIT_PCT &&
-		   htype == CSS_HEIGHT_AUTO &&
-		   css_computed_aspect_ratio(box->style, &value, &value) ==
-				CSS_ASPECT_RATIO_RATIO) {
-		/* We expect to know them. This keeps its place free, so that
-		 * the page does not move when it comes. */
-		box->flags |= REPLACE_DIM | RATIO_DIM;
-	} else if ((wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT) ||
-		   (htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT)) {
-		/* An image that will come is a replaced element of the size
-		 * its style gives (HTML 15.4.2), not a line of alt text */
-		box->flags |= REPLACE_DIM | PENDING_DIM;
-	}
+	replaced_dims(box);
 
 	return ok;
 }
@@ -1982,6 +2333,9 @@ convert_special_elements(dom_node *node,
 	dom_exception exc;
 	dom_html_element_type tag_type;
 	bool res;
+
+	if (is_svg_root(node))
+		return box_svg(node, content, box, convert_children);
 
 	exc = dom_html_element_get_tag_type(node, &tag_type);
 	if (exc != DOM_NO_ERR) {
