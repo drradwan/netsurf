@@ -2875,6 +2875,297 @@ static int line_height(
 }
 
 
+
+/**
+ * Where an inline-block's baseline is, from the top of its margin box: that
+ * of its last line box, or its bottom margin edge when it has none or does
+ * not show what overflows (CSS 2.1 10.8.1).
+ */
+static int layout_block_baseline(const struct box *box, int *baseline);
+
+static int layout_inline_block_baseline(const struct box *d)
+{
+	int above = d->margin[TOP] + d->border[TOP].width;
+	int r;
+
+	if (d->style != NULL &&
+			css_computed_overflow_y(d->style) ==
+					CSS_OVERFLOW_VISIBLE &&
+			d->object == NULL && d->gadget == NULL &&
+			layout_block_baseline(d, &r))
+		return above + r;
+	return above + d->padding[TOP] + d->height + d->padding[BOTTOM] +
+			d->border[BOTTOM].width + d->margin[BOTTOM];
+}
+
+/* the baseline of a block's last line, from its padding box's top */
+static int layout_block_baseline(const struct box *box, int *baseline)
+{
+	const struct box *c;
+
+	for (c = box->last; c != NULL; c = c->prev) {
+		int r;
+
+		if (c->type == BOX_INLINE_CONTAINER) {
+			if (c->children == NULL)
+				continue;
+			*baseline = c->y + c->line_baseline;
+			return true;
+		}
+		if (c->type != BOX_BLOCK || c->style == NULL ||
+				css_computed_position(c->style) ==
+						CSS_POSITION_ABSOLUTE ||
+				css_computed_position(c->style) ==
+						CSS_POSITION_FIXED ||
+				css_computed_overflow_y(c->style) !=
+						CSS_OVERFLOW_VISIBLE)
+			continue;
+		if (layout_block_baseline(c, &r)) {
+			*baseline = c->y + r;
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * How far vertical-align moves a box's baseline up from its parent's
+ * (CSS 2.1 10.8.1), but for top and bottom, which the line box places.
+ *
+ * \param above  the box's height above its own baseline
+ * \param below  its height below its baseline
+ * \param pa     the ascent of the parent's font
+ * \param pd     the descent of the parent's font
+ */
+static int layout_vertical_shift(const css_unit_ctx *unit_len_ctx,
+		const css_computed_style *style, int above, int below,
+		int pa, int pd)
+{
+	css_fixed value = 0;
+	css_unit unit = CSS_UNIT_PX;
+
+	switch (css_computed_vertical_align(style, &value, &unit)) {
+	case CSS_VERTICAL_ALIGN_SET:
+		if (unit == CSS_UNIT_PCT)
+			return FPCT_OF_INT_TOINT(value,
+					line_height(unit_len_ctx, style));
+		return FIXTOINT(css_unit_len2device_px(style, unit_len_ctx,
+				value, unit));
+	case CSS_VERTICAL_ALIGN_SUB:
+		/* below by the parent font's descent */
+		return -pd;
+	case CSS_VERTICAL_ALIGN_SUPER:
+		/* up by a third of the parent's em (its ascent and descent) */
+		return (pa + pd) / 3;
+	case CSS_VERTICAL_ALIGN_TEXT_TOP:
+		/* the top at the top of the parent's font */
+		return pa - above;
+	case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
+		/* the bottom at the bottom of the parent's font */
+		return below - pd;
+	case CSS_VERTICAL_ALIGN_MIDDLE:
+		/* the middle half the parent's x-height above the baseline;
+		 * the font tells no x-height: half its ascent */
+		return pa / 4 + (below - above) / 2;
+	default:
+		return 0;
+	}
+}
+
+static bool layout_vertical_top_or_bottom(const css_computed_style *style,
+		bool *top)
+{
+	css_fixed value = 0;
+	css_unit unit = CSS_UNIT_PX;
+
+	switch (css_computed_vertical_align(style, &value, &unit)) {
+	case CSS_VERTICAL_ALIGN_TOP:
+		*top = true;
+		return true;
+	case CSS_VERTICAL_ALIGN_BOTTOM:
+		*top = false;
+		return true;
+	default:
+		return false;
+	}
+}
+
+/**
+ * Place the boxes of a line on their baselines and make the line box as
+ * high as they reach (CSS 2.1 10.8).
+ *
+ * Each box has a height above its baseline and below it: text and inline
+ * boxes their font's ascent and descent and the half-leading of their
+ * line-height, inline-blocks and replaced boxes their margin box. Inline
+ * boxes move what is in them with them. The strut, of the block's font and
+ * line-height, starts the line.
+ *
+ * \param first   first box of the line
+ * \param end     box after its last
+ * \param y       top of the line
+ * \param height  height of the line so far (floats it was moved below)
+ * \param strut   whether the line has a strut
+ * \return the height of the line box
+ */
+static int layout_line_align(struct box *first, struct box *end, int y,
+		int height, bool strut, html_content *content)
+{
+	enum { DEPTH = 32 };	/* safety: inlines deeper move no further */
+	const css_unit_ctx *unit_len_ctx = &content->unit_len_ctx;
+	const struct gui_layout_table *font_func = content->font_func;
+	const css_computed_style *block = first->parent->parent->style;
+	const css_computed_style *parent[DEPTH];
+	int shift[DEPTH];
+	int depth = 0;
+	int top = 0, bottom = 0;	/* of the line, from the baseline */
+	int pa, pd;
+	plot_font_style_t fstyle;
+	struct box *d;
+	int pass;
+
+	font_plot_style_from_css(unit_len_ctx, block, &fstyle);
+	html_font_metrics(font_func, &fstyle, &pa, &pd);
+	if (strut) {
+		int l = line_height(unit_len_ctx, block);
+		int half = (l - (pa + pd)) / 2;
+
+		top = -(pa + half);
+		bottom = l - (pa + half);
+	}
+	parent[0] = block;
+	shift[0] = 0;
+
+	/* pass 0: each box's baseline (kept in y for now, from the line's
+	 * baseline) and the line's extent; pass 1: the top and bottom ones
+	 * and the boxes' places */
+	for (pass = 0; pass < 2; pass++) {
+		depth = 0;
+		for (d = first; d != end; d = d->next) {
+			const css_computed_style *ps = parent[depth];
+			int above, below, base;
+			bool at_top;
+
+			if (lh__box_is_float_box(d) || d->style == NULL)
+				continue;
+			if (d->type == BOX_INLINE_BLOCK &&
+					(css_computed_position(d->style) ==
+						CSS_POSITION_ABSOLUTE ||
+					 css_computed_position(d->style) ==
+						CSS_POSITION_FIXED))
+				continue;
+
+			font_plot_style_from_css(unit_len_ctx, ps, &fstyle);
+			html_font_metrics(font_func, &fstyle, &pa, &pd);
+
+			if (d->type == BOX_INLINE_BLOCK ||
+					d->type == BOX_INLINE_FLEX ||
+					(d->type == BOX_INLINE &&
+					 lh__box_is_replace(d))) {
+				int h = d->margin[TOP] + d->border[TOP].width +
+						d->padding[TOP] + d->height +
+						d->padding[BOTTOM] +
+						d->border[BOTTOM].width +
+						d->margin[BOTTOM];
+
+				above = d->type == BOX_INLINE ? h :
+						layout_inline_block_baseline(d);
+				below = h - above;
+				if (pass == 0) {
+					base = shift[depth] -
+						layout_vertical_shift(
+							unit_len_ctx, d->style,
+							above, below, pa, pd);
+					if (layout_vertical_top_or_bottom(
+							d->style, &at_top)) {
+						if (above + below >
+								bottom - top)
+							bottom = top +
+								above + below;
+						d->y = INT_MIN;
+						continue;
+					}
+					d->y = base;
+					if (base - above < top)
+						top = base - above;
+					if (base + below > bottom)
+						bottom = base + below;
+				} else {
+					if (d->y == INT_MIN)
+						d->y = layout_vertical_top_or_bottom(
+							d->style, &at_top) &&
+							at_top ? top + above :
+							bottom - below;
+					base = d->y;
+					d->y = y + base - above - top +
+							d->margin[TOP] +
+							d->border[TOP].width;
+				}
+				continue;
+			}
+
+			/* text, inline boxes and their ends, br */
+			{
+				int a, ds, l, own = shift[depth];
+
+				font_plot_style_from_css(unit_len_ctx,
+						d->style, &fstyle);
+				html_font_metrics(font_func, &fstyle, &a, &ds);
+				l = line_height(unit_len_ctx, d->style);
+
+				if (d->type == BOX_INLINE &&
+						d->inline_end != NULL) {
+					/* an inline box: its vertical-align
+					 * moves it and what is in it; text
+					 * shares its style */
+					own -= layout_vertical_shift(
+							unit_len_ctx, d->style,
+							a, ds, pa, pd);
+					if (depth + 1 < DEPTH) {
+						depth++;
+						parent[depth] = d->style;
+						shift[depth] = own;
+					}
+				} else if (d->type == BOX_INLINE_END &&
+						depth > 0) {
+					/* placed as the inline it ends */
+					depth--;
+				}
+
+				if (pass == 0) {
+					int half = (l - (a + ds)) / 2;
+
+					if (own - (a + half) < top)
+						top = own - (a + half);
+					if (own + l - (a + half) > bottom)
+						bottom = own + l - (a + half);
+					continue;
+				}
+
+				if (d->type == BOX_TEXT || d->type == BOX_BR) {
+					/* as tall as its line-height, its
+					 * baseline html_font_baseline() */
+					d->height = l;
+					d->y = y + own - top -
+						html_font_baseline(font_func,
+							&fstyle, l);
+				} else {
+					/* an inline box's content area is its
+					 * font's ascent and descent */
+					d->height = a + ds;
+					d->y = y + own - top - a -
+							d->padding[TOP];
+				}
+			}
+		}
+	}
+
+	/* y is from the top of the inline container */
+	first->parent->line_baseline = y - top;
+	if (height < bottom - top)
+		height = bottom - top;
+	return height;
+}
+
 /**
  * Position a line of boxes in inline formatting context.
  *
@@ -3605,61 +3896,12 @@ layout_line(struct box *first,
 
 	assert(b != first || (move_y && 0 < used_height && (left || right)));
 
-	/* handle vertical-align by adjusting box y values */
-	/** \todo  proper vertical alignment handling */
-	for (d = first; d != b; d = d->next) {
-		if ((d->type == BOX_INLINE && d->inline_end) ||
-				d->type == BOX_BR ||
-				d->type == BOX_TEXT ||
-				d->type == BOX_INLINE_END) {
-			css_fixed value = 0;
-			css_unit unit = CSS_UNIT_PX;
-			switch (css_computed_vertical_align(d->style, &value,
-					&unit)) {
-			case CSS_VERTICAL_ALIGN_SUPER:
-			case CSS_VERTICAL_ALIGN_TOP:
-			case CSS_VERTICAL_ALIGN_TEXT_TOP:
-				/* already at top */
-				break;
-			case CSS_VERTICAL_ALIGN_SUB:
-			case CSS_VERTICAL_ALIGN_BOTTOM:
-			case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
-				d->y += used_height - d->height;
-				break;
-			default:
-			case CSS_VERTICAL_ALIGN_BASELINE:
-				d->y += 0.75 * (used_height - d->height);
-				break;
-			}
-		} else if (d->type == BOX_INLINE && lh__box_is_replace(d)) {
-			/* CSS2.1 §10.8.1: replaced inline elements also need
-			 * vertical alignment within the line box. The strut
-			 * establishes the line box height; align the replaced
-			 * element (e.g. img) within it. */
-			css_fixed value = 0;
-			css_unit unit = CSS_UNIT_PX;
-			int h = d->margin[TOP] + d->border[TOP].width +
-					d->padding[TOP] + d->height +
-					d->padding[BOTTOM] +
-					d->border[BOTTOM].width +
-					d->margin[BOTTOM];
-			switch (css_computed_vertical_align(d->style, &value,
-					&unit)) {
-			case CSS_VERTICAL_ALIGN_TOP:
-			case CSS_VERTICAL_ALIGN_TEXT_TOP:
-				/* already at top */
-				break;
-			case CSS_VERTICAL_ALIGN_BOTTOM:
-			case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
-				d->y += used_height - h;
-				break;
-			default:
-			case CSS_VERTICAL_ALIGN_BASELINE:
-				d->y += 0.75 * (used_height - h);
-				break;
-			}
-		}
-	}
+	/* vertical alignment: the line box (CSS 2.1 10.8) */
+	if (b != first)
+		used_height = layout_line_align(first, b, *y, used_height,
+				has_text_children ||
+				first->parent->parent->gadget != NULL,
+				content);
 
 	/* handle clearance for br */
 	if (br_box && css_computed_clear(br_box->style) != CSS_CLEAR_NONE) {

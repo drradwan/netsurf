@@ -317,6 +317,12 @@ struct box {
 	int descendant_y1;  /**< bottom edge of descendants */
 
 	/**
+	 * Inline container: where the baseline of its last line is, from
+	 * its top (layout_line()), for the baseline of an inline-block.
+	 */
+	int line_baseline;
+
+	/**
 	 * Margin: TOP, RIGHT, BOTTOM, LEFT.
 	 */
 	int margin[4];

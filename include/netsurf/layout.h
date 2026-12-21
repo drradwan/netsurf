@@ -103,6 +103,19 @@ struct gui_layout_table
 	 * \return NSERROR_OK when the font can be used, else an error
 	 */
 	nserror (*add_font)(const char *name, const uint8_t *data, size_t length);
+
+	/**
+	 * The ascent and descent of a font style, in pixels: where the
+	 * baseline is in a line (CSS 2.1 10.8.1).
+	 *
+	 * optional, may be NULL: a share of the size is guessed then.
+	 *
+	 * \param[in] fstyle plot style for the font
+	 * \param[out] ascent above the baseline
+	 * \param[out] descent below the baseline
+	 * \return NSERROR_OK, or an error when the font says nothing
+	 */
+	nserror (*metrics)(const struct plot_font_style *fstyle, int *ascent, int *descent);
 };
 
 #endif

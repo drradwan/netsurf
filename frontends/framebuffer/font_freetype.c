@@ -706,11 +706,28 @@ fb_font_split(const plot_font_style_t *fstyle,
 	return NSERROR_OK;
 }
 
+/* exported through the layout table: the face's own ascender and
+ * descender at the style's size */
+static nserror
+fb_font_metrics(const plot_font_style_t *fstyle, int *ascent, int *descent)
+{
+	FTC_ScalerRec srec;
+	FT_Size size;
+
+	fb_fill_scalar(fstyle, &srec);
+	if (FTC_Manager_LookupSize(ft_cmanager, &srec, &size) != 0)
+		return NSERROR_NOT_FOUND;
+	*ascent = (size->metrics.ascender + 32) >> 6;
+	*descent = (-size->metrics.descender + 32) >> 6;
+	return NSERROR_OK;
+}
+
 static struct gui_layout_table layout_table = {
 	.width = fb_font_width,
 	.position = fb_font_position,
 	.split = fb_font_split,
 	.add_font = fb_font_add_web_font,
+	.metrics = fb_font_metrics,
 };
 
 struct gui_layout_table *framebuffer_layout_table = &layout_table;

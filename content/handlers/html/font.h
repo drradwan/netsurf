@@ -40,4 +40,21 @@ void font_plot_style_from_css(const css_unit_ctx *unit_len_ctx,
 			      const css_computed_style *css,
 			      struct plot_font_style *fstyle);
 
+struct gui_layout_table;
+
+/**
+ * The ascent and descent of a font style, in pixels: the font's own, or
+ * a share of its size when the front end cannot tell.
+ */
+void html_font_metrics(const struct gui_layout_table *font_func,
+		const struct plot_font_style *fstyle,
+		int *ascent, int *descent);
+
+/**
+ * Where the baseline of text of a font style is in a box of a height (its
+ * line-height): below the half-leading and the ascent (CSS 2.1 10.8.1).
+ */
+int html_font_baseline(const struct gui_layout_table *font_func,
+		const struct plot_font_style *fstyle, int height);
+
 #endif

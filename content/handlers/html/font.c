@@ -25,6 +25,8 @@
 #include "utils/nsoption.h"
 #include "netsurf/css.h"
 #include "netsurf/plot_style.h"
+#include "netsurf/layout.h"
+#include "netsurf/browser.h"
 #include "css/utils.h"
 
 #include "html/font.h"
@@ -193,4 +195,35 @@ void font_plot_style_from_css(
 					INTTOFIX(PLOT_STYLE_SCALE)));
 		}
 	}
+}
+
+
+/* exported interface documented in html/font.h */
+void html_font_metrics(const struct gui_layout_table *font_func,
+		const plot_font_style_t *fstyle, int *ascent, int *descent)
+{
+	int px;
+
+	if (font_func != NULL && font_func->metrics != NULL &&
+			font_func->metrics(fstyle, ascent, descent) ==
+					NSERROR_OK &&
+			*ascent + *descent > 0)
+		return;
+
+	/* the font says nothing: about the share of
+	 * the em above the baseline that common Latin faces have (DejaVu
+	 * Sans 0.93/0.24, Arial 0.91/0.21) */
+	px = (fstyle->size * browser_get_dpi()) / (72 * PLOT_STYLE_SCALE);
+	*ascent = (px * 4) / 5;
+	*descent = px - *ascent;
+}
+
+/* exported interface documented in html/font.h */
+int html_font_baseline(const struct gui_layout_table *font_func,
+		const plot_font_style_t *fstyle, int height)
+{
+	int ascent, descent;
+
+	html_font_metrics(font_func, fstyle, &ascent, &descent);
+	return (height - (ascent + descent)) / 2 + ascent;
 }

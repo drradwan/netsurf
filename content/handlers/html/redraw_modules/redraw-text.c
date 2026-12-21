@@ -107,6 +107,9 @@ text_redraw(const char *utf8_text,
 	bool highlighted = false;
 	plot_font_style_t plot_fstyle = *fstyle;
 	nserror res;
+	/* where layout_line_align() put it */
+	const int baseline = (int)(html_font_baseline(guit->layout, fstyle,
+			height) * scale);
 
 	/* Need scaled text size to pass to plotters */
 	plot_fstyle.size *= scale;
@@ -123,7 +126,7 @@ text_redraw(const char *utf8_text,
 				&shadow_fstyle,
 				x + (int)(plot_style_fixed_to_double(
 						fstyle->shadow_x) * scale),
-				y + (int)(height * 0.75 * scale) +
+				y + baseline +
 					(int)(plot_style_fixed_to_double(
 						fstyle->shadow_y) * scale),
 				utf8_text,
@@ -206,7 +209,7 @@ text_redraw(const char *utf8_text,
 			    (ctx->plot->text(ctx,
 					     &plot_fstyle,
 					     x,
-					     y + (int)(height * 0.75 * scale),
+					     y + baseline,
 					     utf8_text,
 					     start_idx) != NSERROR_OK))
 				return false;
@@ -252,7 +255,7 @@ text_redraw(const char *utf8_text,
 			    (ctx->plot->text(ctx,
 					     &fstyle_hback,
 					     x,
-					     y + (int)(height * 0.75 * scale),
+					     y + baseline,
 					     utf8_text,
 					     endtxt_idx) != NSERROR_OK)) {
 				return false;
@@ -277,7 +280,7 @@ text_redraw(const char *utf8_text,
 					res = ctx->plot->text(ctx,
 							      &plot_fstyle,
 							      x,
-							      y + (int)(height * 0.75 * scale),
+							      y + baseline,
 							      utf8_text,
 							      utf8_len);
 					if (res != NSERROR_OK) {
@@ -297,7 +300,7 @@ text_redraw(const char *utf8_text,
 		res = ctx->plot->text(ctx,
 				      &plot_fstyle,
 				      x,
-				      y + (int) (height * 0.75 * scale),
+				      y + baseline,
 				      utf8_text,
 				      utf8_len);
 		if (res != NSERROR_OK) {
