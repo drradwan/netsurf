@@ -253,13 +253,14 @@ construct_generate(dom_node *n,
 		       struct box *box,
 		       const css_computed_style *style)
 {
-	struct box *gen = NULL;
+	struct box *gen = NULL, *block = box, *line = NULL;
 	enum css_display_e computed_display;
 	const css_computed_content_item *c_item;
+	bool flex = box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX;
 
-	/* Generate pseudo-elements for block and flex containers */
-	if (box->type != BOX_BLOCK && box->type != BOX_FLEX &&
-			box->type != BOX_INLINE_FLEX)
+	/* Generate pseudo-elements for blocks, flex containers and inline
+	 * boxes */
+	if (box->type != BOX_BLOCK && !flex && box->type != BOX_INLINE)
 		return;
 
 	/* To determine if an element has a pseudo element, we select
@@ -281,28 +282,41 @@ construct_generate(dom_node *n,
 	else if (computed_display == CSS_DISPLAY_INLINE_GRID ||
 			computed_display == CSS_DISPLAY_INLINE_FLEX)
 		computed_display = CSS_DISPLAY_INLINE_BLOCK;
-	if (computed_display == CSS_DISPLAY_BLOCK ||
-			computed_display == CSS_DISPLAY_TABLE ||
-			computed_display == CSS_DISPLAY_INLINE ||
-			computed_display == CSS_DISPLAY_INLINE_BLOCK) {
+	if (computed_display != CSS_DISPLAY_BLOCK &&
+			computed_display != CSS_DISPLAY_TABLE &&
+			computed_display != CSS_DISPLAY_INLINE &&
+			computed_display != CSS_DISPLAY_INLINE_BLOCK)
+		return;
 
-		/** \todo Not wise to drop const from the computed style */
-		gen = box_create(NULL, (css_computed_style *) style,
-				false, NULL, NULL, NULL, NULL, content->bctx);
-		if (gen == NULL) {
-			return;
+	/** \todo Not wise to drop const from the computed style */
+	gen = box_create(NULL, (css_computed_style *) style,
+			false, NULL, NULL, NULL, NULL, content->bctx);
+	if (gen == NULL)
+		return;
+	gen->type = box_map[computed_display];
+	if (gen->type == BOX_TABLE)
+		gen->type = BOX_BLOCK;	/* \todo a table without rows */
+
+	/* A flex item is a block (CSS Flexbox 1, 4): layout gives up on
+	 * the document at any other type */
+	if (flex) {
+		gen->type = BOX_BLOCK;
+		box_add_child(box, gen);
+	} else {
+		/* the block the generated box is in, or whose lines it is
+		 * on: an inline box's is the block its line is in */
+		if (box->type == BOX_INLINE) {
+			if (box->parent == NULL ||
+					box->parent->parent == NULL)
+				return;
+			block = box->parent->parent;
 		}
-
-		/* set box type from computed display;
-		 * treat inline as block for pseudo-elements */
-		gen->type = box_map[computed_display];
-		if (gen->type == BOX_INLINE)
-			gen->type = BOX_BLOCK;
-
-		if (gen->type == BOX_INLINE_BLOCK && box->type == BOX_BLOCK) {
-			/* On a line, with the text next to it */
-			struct box *line = box->last;
-
+		if (gen->type == BOX_BLOCK) {
+			box_add_child(block, gen);
+		} else {
+			/* on the last line of the block, with the text
+			 * next to it */
+			line = block->last;
 			if (line == NULL ||
 					line->type != BOX_INLINE_CONTAINER) {
 				line = box_create(NULL, NULL, false, NULL,
@@ -311,56 +325,61 @@ construct_generate(dom_node *n,
 				if (line == NULL)
 					return;
 				line->type = BOX_INLINE_CONTAINER;
-				box_add_child(box, line);
+				box_add_child(block, line);
 			}
 			box_add_child(line, gen);
-		} else {
-			/* A flex item is a block (CSS Flexbox 1, 4). Layout
-			 * gives up on the document at any other type. */
-			if (gen->type == BOX_INLINE_BLOCK)
-				gen->type = BOX_BLOCK;
-			box_add_child(box, gen);
 		}
+	}
 
-		/* Populate generated box with content items */
-		while (c_item->type != CSS_COMPUTED_CONTENT_NONE) {
-			if (c_item->type == CSS_COMPUTED_CONTENT_STRING) {
-				const char *str =
-					lwc_string_data(c_item->data.string);
-				size_t len =
-					lwc_string_length(c_item->data.string);
+	/* Populate generated box with content items: an inline's text is on
+	 * its line, between it and its end; a block's in a line of its own */
+	if (gen->type != BOX_INLINE) {
+		struct box *ic = box_create(NULL, NULL, false, NULL, NULL,
+				NULL, NULL, content->bctx);
+		if (ic == NULL)
+			return;
+		ic->type = BOX_INLINE_CONTAINER;
+		box_add_child(gen, ic);
+		line = ic;
+	}
+	while (c_item->type != CSS_COMPUTED_CONTENT_NONE) {
+		if (c_item->type == CSS_COMPUTED_CONTENT_STRING) {
+			const char *str =
+				lwc_string_data(c_item->data.string);
+			size_t len =
+				lwc_string_length(c_item->data.string);
 
-				if (len > 0) {
-					struct box *ic, *tb;
+			if (len > 0) {
+				struct box *tb = box_create(NULL,
+					(css_computed_style *) style,
+					false, NULL, NULL, NULL,
+					NULL, content->bctx);
+				if (tb == NULL)
+					return;
 
-					ic = box_create(NULL, NULL, false,
-						NULL, NULL, NULL, NULL,
-						content->bctx);
-					if (ic == NULL)
-						return;
+				tb->type = BOX_TEXT;
+				tb->text = talloc_strdup(
+					content->bctx, str);
+				if (tb->text == NULL)
+					return;
+				tb->length = len;
 
-					ic->type = BOX_INLINE_CONTAINER;
-					box_add_child(gen, ic);
-
-					tb = box_create(NULL,
-						(css_computed_style *) style,
-						false, NULL, NULL, NULL,
-						NULL, content->bctx);
-					if (tb == NULL)
-						return;
-
-					tb->type = BOX_TEXT;
-					tb->text = talloc_strdup(
-						content->bctx, str);
-					if (tb->text == NULL)
-						return;
-					tb->length = len;
-
-					box_add_child(ic, tb);
-				}
+				box_add_child(line, tb);
 			}
-			c_item++;
 		}
+		c_item++;
+	}
+
+	if (gen->type == BOX_INLINE) {
+		struct box *end = box_create(NULL,
+				(css_computed_style *) style, false, NULL,
+				NULL, NULL, NULL, content->bctx);
+		if (end == NULL)
+			return;
+		end->type = BOX_INLINE_END;
+		box_add_child(line, end);
+		gen->inline_end = end;
+		end->inline_end = gen;
 	}
 }
 
@@ -639,8 +658,9 @@ construct_element(struct box_construct_ctx *ctx,
 		return false;
 	}
 
-	/* Handle the :before pseudo element */
-	if (!(box->flags & IS_REPLACED)) {
+	/* Handle the :before pseudo element (an inline's once it is on its
+	 * line) */
+	if (!(box->flags & IS_REPLACED) && box->type != BOX_INLINE) {
 		box_construct_generate(ctx->n, ctx->content, box,
 				box->styles->styles[CSS_PSEUDO_ELEMENT_BEFORE]);
 	}
@@ -738,6 +758,9 @@ construct_element(struct box_construct_ctx *ctx,
 		assert(props.inline_container != NULL);
 
 		box_add_child(props.inline_container, box);
+		if (box->type == BOX_INLINE && !(box->flags & IS_REPLACED))
+			box_construct_generate(ctx->n, ctx->content, box,
+				box->styles->styles[CSS_PSEUDO_ELEMENT_BEFORE]);
 	} else {
 		if (ns_computed_display(box->style, props.node_is_root) ==
 				CSS_DISPLAY_LIST_ITEM) {
@@ -818,6 +841,11 @@ static void box_construct_element_after(dom_node *n, html_content *content)
 		int *outer;
 		bool has_children;
 		dom_exception err;
+
+		/* the :after pseudo element, before the inline's end */
+		if (box->type == BOX_INLINE && !(box->flags & IS_REPLACED))
+			box_construct_generate(n, content, box,
+				box->styles->styles[CSS_PSEUDO_ELEMENT_AFTER]);
 
 		err = dom_node_has_child_nodes(n, &has_children);
 		if (err != DOM_NO_ERR)

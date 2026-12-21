@@ -5464,6 +5464,17 @@ layout_position_absolute(struct box *box,
 				if (!layout_absolute(c, viewport,
 						vx, vy, content))
 					return false;
+			} else if (containing_block == content->layout &&
+					(containing_block->style == NULL ||
+					 css_computed_position(
+						containing_block->style) ==
+						CSS_POSITION_STATIC)) {
+				/* no positioned box around it: the initial
+				 * containing block, the viewport's size at
+				 * the page's corner (CSS 2.1 10.1) */
+				if (!layout_absolute(c, viewport,
+						vx, vy, content))
+					return false;
 			} else if (!layout_absolute(c, containing_block,
 					cx, cy, content)) {
 				return false;
