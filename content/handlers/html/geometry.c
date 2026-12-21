@@ -271,7 +271,11 @@ unsigned int html_element_rects(html_content *c, dom_node *element,
 			border_box(box, r);
 	}
 
-	html_window_scrolled(c, &sx, &sy);
+	/* the window's, not the page's (CSS 2.1 9.6.1) */
+	if (box_in_fixed(box))
+		sx = sy = 0;
+	else
+		html_window_scrolled(c, &sx, &sy);
 	for (i = 0; i < list.n; i++) {
 		list.r[i].x0 -= sx;
 		list.r[i].x1 -= sx;

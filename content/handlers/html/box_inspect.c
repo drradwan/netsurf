@@ -545,21 +545,58 @@ box_nearest_text_box(struct box *box,
 }
 
 
+/**
+ * Whether a box is a position: fixed one: a block-level one, as layout
+ * places them; anonymous and text boxes may share the style of one.
+ */
+static bool box_is_fixed(const struct box *box)
+{
+	return box->style != NULL &&
+			css_computed_position(box->style) ==
+					CSS_POSITION_FIXED &&
+			(box->type == BOX_BLOCK ||
+			 box->type == BOX_INLINE_BLOCK ||
+			 box->type == BOX_TABLE ||
+			 box->type == BOX_FLEX ||
+			 box->type == BOX_INLINE_FLEX);
+}
+
+
 /* Exported function documented in html/box.h */
 void box_coords(struct box *box, int *x, int *y)
 {
+	bool fixed = box_in_fixed(box);
+
 	*x = box->x;
 	*y = box->y;
 	while (box->parent) {
+		if (box_is_fixed(box))
+			fixed = false;
 		if (box_is_float(box)) {
 			assert(box->float_container);
 			box = box->float_container;
 		} else {
 			box = box->parent;
 		}
-		*x += box->x - box_scrolled_x(box);
-		*y += box->y - box_scrolled_y(box);
+		*x += box->x;
+		*y += box->y;
+		if (!fixed) {
+			*x -= box_scrolled_x(box);
+			*y -= box_scrolled_y(box);
+		}
 	}
+}
+
+
+/* Exported function documented in html/box_inspect.h */
+bool box_in_fixed(const struct box *box)
+{
+	for (; box != NULL; box = box_is_float(box) ?
+			box->float_container : box->parent) {
+		if (box_is_fixed(box))
+			return true;
+	}
+	return false;
 }
 
 

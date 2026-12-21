@@ -39,12 +39,149 @@
 #include "html/private.h"
 #include "html/layout.h"
 #include "html/object.h"
+#include "html/geometry.h"
 
 #include "html/redraw_modules/redraw-box.h"
 
 /* the box whose opacity group is being plotted: the box is plotted a
  * second time, into its group, and that pass must not open one again */
 static struct box *opacity_group_box = NULL;
+
+/* CSS 2.1 Appendix E: a positioned box paints after the in-flow content of
+ * the box whose layer it is in (step 8), in tree order, those of a higher
+ * z-index later (step 9). The root and every positioned box own a layer,
+ * which keeps tree order without numbering the tree. Boxes of a negative
+ * z-index still paint where they come. */
+struct redraw_later {
+	struct box *box;
+	int x_parent, y_parent;
+	struct rect clip;
+	colour background;
+	int32_t z;
+	size_t order;
+};
+struct redraw_layer {
+	struct redraw_later *boxes;
+	size_t count, size;
+};
+static struct redraw_layer *redraw_layer = NULL;
+/* fixed boxes in the one being painted: they are in its layer; the others
+ * the root paints, at the window, as the boxes around them may be scrolled
+ * or clipped away (CSS 2.1 9.6.1) */
+static unsigned int redraw_in_fixed = 0;
+
+static bool redraw_positioned(const struct box *box)
+{
+	return box->style != NULL &&
+			css_computed_position(box->style) !=
+					CSS_POSITION_STATIC &&
+			(box->type == BOX_BLOCK ||
+			 box->type == BOX_INLINE_BLOCK ||
+			 box->type == BOX_TABLE ||
+			 box->type == BOX_FLEX ||
+			 box->type == BOX_INLINE_FLEX);
+}
+
+static bool redraw_fixed(const struct box *box)
+{
+	return redraw_positioned(box) && css_computed_position(box->style) ==
+			CSS_POSITION_FIXED;
+}
+
+static int32_t redraw_z(const struct box *box)
+{
+	int32_t z = 0;
+
+	if (css_computed_z_index(box->style, &z) != CSS_Z_INDEX_SET)
+		return 0;
+	return z;
+}
+
+static bool redraw_keep(struct redraw_layer *layer, struct box *box,
+		int x_parent, int y_parent, const struct rect *clip,
+		colour background)
+{
+	struct redraw_later *later;
+
+	if (layer->count == layer->size) {
+		size_t size = layer->size ? layer->size * 2 : 8;
+		later = realloc(layer->boxes, size * sizeof *later);
+		if (later == NULL)
+			return false;
+		layer->boxes = later;
+		layer->size = size;
+	}
+	later = &layer->boxes[layer->count++];
+	later->box = box;
+	later->x_parent = x_parent;
+	later->y_parent = y_parent;
+	later->clip = *clip;
+	later->background = background;
+	later->z = redraw_z(box);
+	later->order = layer->count;
+	return true;
+}
+
+/**
+ * Whether a child is painted later instead of now: true if it was kept
+ * for its layer, or is a fixed box the root paints.
+ */
+static bool redraw_later(struct box *box, int x_parent, int y_parent,
+		const struct rect *clip, colour background)
+{
+	if (!redraw_positioned(box))
+		return false;
+	if (redraw_fixed(box) && redraw_in_fixed == 0)
+		return true;
+	if (redraw_layer == NULL || redraw_z(box) < 0)
+		return false;
+	/* out of memory: painted now */
+	return redraw_keep(redraw_layer, box, x_parent, y_parent, clip,
+			background);
+}
+
+/**
+ * Keep the fixed boxes in the tree under a box which are not in another.
+ * (x, y) is where the page's origin is, at a scroll of 0.
+ */
+static bool redraw_keep_fixed(struct redraw_layer *layer, struct box *box,
+		int x, int y, const struct rect *clip, colour background)
+{
+	struct box *c;
+
+	for (c = box->children; c != NULL; c = c->next) {
+		if (redraw_fixed(c)) {
+			/* where its parent is: as box_coords(), but
+			 * no box around it scrolls it */
+			int px = x, py = y;
+			struct box *p = c->parent;
+
+			while (p != NULL) {
+				px += p->x;
+				py += p->y;
+				p = (p->type == BOX_FLOAT_LEFT ||
+						p->type == BOX_FLOAT_RIGHT) ?
+						p->float_container : p->parent;
+			}
+			if (!redraw_keep(layer, c, px, py, clip, background))
+				return false;
+		} else if (!redraw_keep_fixed(layer, c, x, y, clip,
+				background)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static int redraw_later_cmp(const void *a, const void *b)
+{
+	const struct redraw_later *la = a, *lb = b;
+
+	if (la->z != lb->z)
+		return la->z < lb->z ? -1 : 1;
+	/* tree order */
+	return la->order < lb->order ? -1 : la->order > lb->order;
+}
 
 /**
  * Draw the various children of a box.
@@ -145,6 +282,12 @@ bool html_redraw_box_children(const html_content *html, struct box *box,
 					box_has_inline_container_children(c))
 				continue;  /* handled in pass 3 */
 
+			if (redraw_later(c, x_parent + box->x -
+					box_scrolled_x(box),
+					y_parent + box->y -
+					box_scrolled_y(box),
+					clip, current_background_color))
+				continue;
 			if (!html_redraw_box(html, c,
 					x_parent + box->x -
 					box_scrolled_x(box),
@@ -158,7 +301,10 @@ bool html_redraw_box_children(const html_content *html, struct box *box,
 
 	/* Pass 2: float descendants (step 5) */
 	for (c = box->float_children; c; c = c->next_float)
-		if (!html_redraw_box(html, c,
+		if (!redraw_later(c, x_parent + box->x - box_scrolled_x(box),
+				y_parent + box->y - box_scrolled_y(box),
+				clip, current_background_color) &&
+				!html_redraw_box(html, c,
 				x_parent + box->x -
 				box_scrolled_x(box),
 				y_parent + box->y -
@@ -174,6 +320,10 @@ bool html_redraw_box_children(const html_content *html, struct box *box,
 		if (c->type != BOX_INLINE_CONTAINER &&
 				!box_has_inline_container_children(c))
 			continue;  /* already rendered in pass 1 */
+		if (redraw_later(c, x_parent + box->x - box_scrolled_x(box),
+				y_parent + box->y - box_scrolled_y(box),
+				clip, current_background_color))
+			continue;
 		if (!html_redraw_box(html, c,
 				x_parent + box->x -
 				box_scrolled_x(box),
@@ -203,7 +353,7 @@ bool html_redraw_box_children(const html_content *html, struct box *box,
  * x, y, clip_[xy][01] are in target coordinates.
  */
 
-bool html_redraw_box(const html_content *html, struct box *box,
+static bool redraw_box(const html_content *html, struct box *box,
 		int x_parent, int y_parent,
 		const struct rect *clip, const float scale,
 		colour current_background_color,
@@ -235,18 +385,8 @@ bool html_redraw_box(const html_content *html, struct box *box,
 
 	/* avoid trivial FP maths */
 	if (scale == 1.0) {
-		/* CSS2.1 §9.6.1: position:fixed boxes are positioned relative
-		 * to the viewport (initial containing block), so box->x/y are
-		 * already viewport-relative — do not accumulate parent offset. */
-		if (box->style != NULL &&
-				css_computed_position(box->style) ==
-						CSS_POSITION_FIXED) {
-			x = box->x;
-			y = box->y;
-		} else {
-			x = x_parent + box->x;
-			y = y_parent + box->y;
-		}
+		x = x_parent + box->x;
+		y = y_parent + box->y;
 		width = box->width;
 		height = box->height;
 		padding_left = box->padding[LEFT];
@@ -259,16 +399,8 @@ bool html_redraw_box(const html_content *html, struct box *box,
 		border_right = box->border[RIGHT].width;
 		border_bottom = box->border[BOTTOM].width;
 	} else {
-		/* Same viewport-relative treatment for scaled rendering */
-		if (box->style != NULL &&
-				css_computed_position(box->style) ==
-						CSS_POSITION_FIXED) {
-			x = box->x * scale;
-			y = box->y * scale;
-		} else {
-			x = (x_parent + box->x) * scale;
-			y = (y_parent + box->y) * scale;
-		}
+		x = (x_parent + box->x) * scale;
+		y = (y_parent + box->y) * scale;
 		width = box->width * scale;
 		height = box->height * scale;
 		/* left and top padding values are normally zero,
@@ -1072,3 +1204,59 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	return ((!plot->group_end) || (ctx->plot->group_end(ctx) == NSERROR_OK));
 }
 
+
+
+/**
+ * Recursively draw a box, the positioned ones in it after the rest.
+ *
+ * x, y, clip_[xy][01] are in target coordinates.
+ */
+bool html_redraw_box(const html_content *html, struct box *box,
+		int x_parent, int y_parent,
+		const struct rect *clip, const float scale,
+		colour current_background_color,
+		const struct redraw_context *ctx)
+{
+	struct redraw_layer layer = { NULL, 0, 0 };
+	struct redraw_layer *outer = redraw_layer;
+	unsigned int outer_in_fixed = redraw_in_fixed;
+	bool fixed = redraw_fixed(box);
+	bool ok;
+	size_t i;
+
+	if (box->parent != NULL && !redraw_positioned(box))
+		return redraw_box(html, box, x_parent, y_parent, clip, scale,
+				current_background_color, ctx);
+
+	if (box->parent == NULL)
+		redraw_in_fixed = 0;
+	redraw_layer = &layer;
+	if (fixed)
+		redraw_in_fixed++;
+	ok = redraw_box(html, box, x_parent, y_parent, clip, scale,
+			current_background_color, ctx);
+
+	if (ok && box->parent == NULL && html->layout_has_fixed) {
+		/* at the window, wherever the page is scrolled to */
+		int sx, sy;
+
+		html_window_scrolled((html_content *) html, &sx, &sy);
+		ok = redraw_keep_fixed(&layer, box, x_parent + sx,
+				y_parent + sy, clip, current_background_color);
+	}
+
+	if (layer.count > 1)
+		qsort(layer.boxes, layer.count, sizeof *layer.boxes,
+				redraw_later_cmp);
+	for (i = 0; ok && i < layer.count; i++) {
+		struct redraw_later *later = &layer.boxes[i];
+
+		ok = html_redraw_box(html, later->box,
+				later->x_parent, later->y_parent,
+				&later->clip, scale, later->background, ctx);
+	}
+	free(layer.boxes);
+	redraw_layer = outer;
+	redraw_in_fixed = outer_in_fixed;
+	return ok;
+}

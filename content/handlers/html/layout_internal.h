@@ -545,17 +545,15 @@ static inline void layout_find_dimensions(
 
 		if (htype == CSS_HEIGHT_SET) {
 			if (unit == CSS_UNIT_PCT) {
-				enum css_height_e cbhtype;
+				enum css_height_e cbhtype = CSS_HEIGHT_AUTO;
 
-				if (css_computed_position(box->style) ==
-						CSS_POSITION_ABSOLUTE &&
+				if (lh__box_is_absolute(box) &&
 						box->parent) {
 					/* Box is absolutely positioned */
 					assert(box->float_container);
 					containing_block = box->float_container;
 				} else if (box->float_container &&
-					css_computed_position(box->style) !=
-						CSS_POSITION_ABSOLUTE &&
+					!lh__box_is_absolute(box) &&
 					(css_computed_float(box->style) ==
 						CSS_FLOAT_LEFT ||
 					 css_computed_float(box->style) ==
@@ -578,7 +576,9 @@ static inline void layout_find_dimensions(
 					containing_block = box->parent->parent;
 				}
 
-				if (containing_block) {
+				/* the viewport, a fixed box's, has none */
+				if (containing_block &&
+						containing_block->style) {
 					css_fixed f = 0;
 					css_unit u = CSS_UNIT_PX;
 
@@ -589,8 +589,7 @@ static inline void layout_find_dimensions(
 
 				if (containing_block &&
 					containing_block->height != AUTO &&
-					(css_computed_position(box->style) ==
-							CSS_POSITION_ABSOLUTE ||
+					(lh__box_is_absolute(box) ||
 						cbhtype == CSS_HEIGHT_SET)) {
 					/* Box is absolutely positioned or its
 					 * containing block has a valid

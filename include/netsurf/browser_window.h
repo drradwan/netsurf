@@ -673,6 +673,15 @@ bool browser_window_can_search(struct browser_window *bw);
 bool browser_window_is_frameset(struct browser_window *bw);
 
 /**
+ * Whether a scroll of the window must paint it all again, as a page with
+ * position: fixed boxes needs: a copy of what was shown would move them.
+ *
+ * \param bw	browser window to look at
+ * \return true if a scroll may not copy what the window showed
+ */
+bool browser_window_scroll_redraws(struct browser_window *bw);
+
+/**
  * Get the browser window's scrollbar details.
  *
  * Vertical and horizontal scrollbars may be {YES|NO|AUTO}, although

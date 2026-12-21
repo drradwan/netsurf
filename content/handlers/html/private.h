@@ -192,6 +192,9 @@ typedef struct html_content {
 	int redraw_offset_x;
 	int redraw_offset_y;
 
+	/** The last layout placed a position: fixed box */
+	bool layout_has_fixed;
+
 	/** Font callback table */
 	const struct gui_layout_table *font_func;
 

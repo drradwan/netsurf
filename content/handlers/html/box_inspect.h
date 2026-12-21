@@ -49,11 +49,21 @@ static inline int box_scrolled_y(const struct box *box)
 /**
  * Find the absolute coordinates of a box.
  *
+ * A box in a position: fixed one is where it is at a scroll of the page
+ * of 0, and no box around the fixed one scrolls it: add the page's scroll
+ * where box_in_fixed() says so.
+ *
  * \param  box  the box to calculate coordinates of
  * \param  x    updated to x coordinate
  * \param  y    updated to y coordinate
  */
 void box_coords(struct box *box, int *x, int *y);
+
+/**
+ * Whether a box is a position: fixed one or in one, which stays where the
+ * window has it when the page or a box around it scrolls.
+ */
+bool box_in_fixed(const struct box *box);
 
 
 /**

@@ -1887,14 +1887,12 @@ bool layout_table(
 		if (unit == CSS_UNIT_PCT) {
 			/* This is the minimum height for the table
 			 * (see 17.5.3) */
-			if (css_computed_position(table->style) ==
-					CSS_POSITION_ABSOLUTE) {
+			if (lh__box_is_absolute(table)) {
 				/* Table is absolutely positioned */
 				assert(table->float_container);
 				containing_block = table->float_container;
 			} else if (table->float_container &&
-					css_computed_position(table->style) !=
-						CSS_POSITION_ABSOLUTE &&
+					!lh__box_is_absolute(table) &&
 					(css_computed_float(table->style) ==
 						CSS_FLOAT_LEFT ||
 					css_computed_float(table->style) ==
@@ -1915,7 +1913,8 @@ bool layout_table(
 				containing_block = table->parent->parent;
 			}
 
-			if (containing_block) {
+			/* the viewport, a fixed box's, has no style */
+			if (containing_block && containing_block->style) {
 				css_fixed ignored = 0;
 
 				htype = css_computed_height(
@@ -1925,8 +1924,7 @@ bool layout_table(
 
 			if (containing_block &&
 					containing_block->height != AUTO &&
-					(css_computed_position(table->style) ==
-							CSS_POSITION_ABSOLUTE ||
+					(lh__box_is_absolute(table) ||
 					htype == CSS_HEIGHT_SET)) {
 				/* Table is absolutely positioned or its
 				 * containing block has a valid specified
@@ -2332,8 +2330,7 @@ static bool layout_apply_minmax_height(
 	bool updated = false;
 
 	/* Find containing block for percentage heights */
-	if (box->style != NULL && css_computed_position(box->style) ==
-			CSS_POSITION_ABSOLUTE) {
+	if (box->style != NULL && lh__box_is_absolute(box)) {
 		/* Box is absolutely positioned */
 		assert(container);
 		containing_block = container;
@@ -2359,7 +2356,8 @@ static bool layout_apply_minmax_height(
 		css_unit unit = CSS_UNIT_PX;
 		int cb_height;
 
-		if (containing_block) {
+		/* the viewport, a fixed box's, has no style */
+		if (containing_block && containing_block->style) {
 			htype = css_computed_height(containing_block->style,
 					&value, &unit);
 		}
@@ -2384,8 +2382,7 @@ static bool layout_apply_minmax_height(
 			if (unit == CSS_UNIT_PCT) {
 				if (containing_block &&
 					containing_block->height != AUTO &&
-					(css_computed_position(box->style) ==
-							CSS_POSITION_ABSOLUTE ||
+					(lh__box_is_absolute(box) ||
 						htype == CSS_HEIGHT_SET)) {
 					/* Box is absolutely positioned or its
 					 * containing block has a valid
@@ -2415,8 +2412,7 @@ static bool layout_apply_minmax_height(
 			if (unit == CSS_UNIT_PCT) {
 				if (containing_block &&
 					containing_block->height != AUTO &&
-					(css_computed_position(box->style) ==
-							CSS_POSITION_ABSOLUTE ||
+					(lh__box_is_absolute(box) ||
 						htype == CSS_HEIGHT_SET)) {
 					/* Box is absolutely positioned or its
 					 * containing block has a valid
@@ -4168,8 +4164,7 @@ bool layout_block_context(
 				/* Apply any min-height and max-height to
 				 * boxes in normal flow */
 				if (box->style &&
-					css_computed_position(box->style) !=
-						CSS_POSITION_ABSOLUTE &&
+					!lh__box_is_absolute(box) &&
 						layout_apply_minmax_height(
 							&content->unit_len_ctx,
 							box, NULL)) {
@@ -4225,8 +4220,7 @@ bool layout_block_context(
 			layout_block_add_scrollbar(block, BOTTOM);
 	}
 
-	if (block->style && css_computed_position(block->style) !=
-			CSS_POSITION_ABSOLUTE) {
+	if (block->style && !lh__box_is_absolute(block)) {
 		/* Block is in normal flow */
 		layout_apply_minmax_height(&content->unit_len_ctx, block, NULL);
 	}
@@ -5196,6 +5190,7 @@ static bool
 layout_position_absolute(struct box *box,
 			 struct box *containing_block,
 			 int cx, int cy,
+			 struct box *viewport, int vx, int vy,
 			 html_content *content)
 {
 	struct box *c;
@@ -5209,30 +5204,26 @@ layout_position_absolute(struct box *box,
 						CSS_POSITION_ABSOLUTE ||
 				 css_computed_position(c->style) ==
 						CSS_POSITION_FIXED)) {
-			/* CSS2.1 §10.1: for position:fixed the containing
-			 * block is the viewport (initial containing block =
-			 * content->layout root box), not the nearest
-			 * positioned ancestor. */
-			struct box *abs_cb;
-			int abs_cx, abs_cy;
+			/* CSS 2.1 10.1: the containing block of a fixed box
+			 * is the viewport, not the html box; (vx, vy) is
+			 * where "box" is in it */
 			if (css_computed_position(c->style) ==
 					CSS_POSITION_FIXED) {
-				abs_cb = content->layout;
-				abs_cx = 0;
-				abs_cy = 0;
-			} else {
-				abs_cb = containing_block;
-				abs_cx = cx;
-				abs_cy = cy;
-			}
-			if (!layout_absolute(c, abs_cb,
-					abs_cx, abs_cy, content))
+				content->layout_has_fixed = true;
+				if (!layout_absolute(c, viewport,
+						vx, vy, content))
+					return false;
+			} else if (!layout_absolute(c, containing_block,
+					cx, cy, content)) {
 				return false;
-			if (!layout_position_absolute(c, c, 0, 0, content))
+			}
+			if (!layout_position_absolute(c, c, 0, 0, viewport,
+					vx + c->x, vy + c->y, content))
 				return false;
 		} else if (c->style && css_computed_position(c->style) ==
 				CSS_POSITION_RELATIVE) {
-			if (!layout_position_absolute(c, c, 0, 0, content))
+			if (!layout_position_absolute(c, c, 0, 0, viewport,
+					vx + c->x, vy + c->y, content))
 				return false;
 		} else {
 			int px, py;
@@ -5259,7 +5250,8 @@ layout_position_absolute(struct box *box,
 				py = c->y;
 			}
 			if (!layout_position_absolute(c, containing_block,
-					cx + px, cy + py, content))
+					cx + px, cy + py, viewport,
+					vx + px, vy + py, content))
 				return false;
 		}
 	}
@@ -5355,6 +5347,9 @@ static void layout_compute_relative_offset(
  * \param  fy    y offset due to intervening relatively positioned boxes
  *               between current box, "root", and the block formatting context
  *               box, "fp", for float children of "root"
+ * \param  rx    x offset of the relatively positioned boxes "root" is in,
+ *               since the last fixed box: one in it is not moved by them
+ * \param  ry    y offset of the same
  */
 static void
 layout_position_relative(
@@ -5362,7 +5357,9 @@ layout_position_relative(
 		struct box *root,
 		struct box *fp,
 		int fx,
-		int fy)
+		int fy,
+		int rx,
+		int ry)
 {
 	struct box *box; /* for children of "root" */
 	struct box *fn;  /* for block formatting context box for children of
@@ -5422,8 +5419,22 @@ layout_position_relative(
 			fny = fy + y;
 		}
 
+		if (box->style && css_computed_position(box->style) ==
+					CSS_POSITION_FIXED &&
+				box->type != BOX_INLINE &&
+				box->type != BOX_TEXT &&
+				box->type != BOX_INLINE_END) {
+			/* its containing block is the viewport */
+			box->x -= rx;
+			box->y -= ry;
+			layout_position_relative(unit_len_ctx, box, fn,
+					fnx, fny, 0, 0);
+			continue;
+		}
+
 		/* recurse first */
-		layout_position_relative(unit_len_ctx, box, fn, fnx, fny);
+		layout_position_relative(unit_len_ctx, box, fn, fnx, fny,
+				rx + x, ry + y);
 
 		/* Ignore things we're not interested in. */
 		if (!box->style || (box->style &&
@@ -5674,6 +5685,7 @@ bool layout_document(html_content *content, int width, int height)
 	bool ret;
 	struct box *doc = content->layout;
 	const struct gui_layout_table *font_func = content->font_func;
+	int viewport_width = width;
 
 	NSLOG(layout, DEBUG, "Doing layout to %ix%i of %s",
 			width, height, nsurl_access(content_get_url(
@@ -5714,8 +5726,20 @@ bool layout_document(html_content *content, int width, int height)
 	}
 
 	layout_lists(content, doc);
-	layout_position_absolute(doc, doc, 0, 0, content);
-	layout_position_relative(&content->unit_len_ctx, doc, doc, 0, 0);
+	{
+		/* the initial containing block, for fixed boxes (CSS 2.1
+		 * 10.1): the window's width and height, at the page's
+		 * top left corner */
+		struct box viewport;
+		memset(&viewport, 0, sizeof viewport);
+		viewport.type = BOX_BLOCK;
+		viewport.width = viewport_width;
+		viewport.height = height;
+		content->layout_has_fixed = false;
+		layout_position_absolute(doc, doc, 0, 0, &viewport,
+				doc->x, doc->y, content);
+	}
+	layout_position_relative(&content->unit_len_ctx, doc, doc, 0, 0, 0, 0);
 
 	layout_calculate_descendant_bboxes(&content->unit_len_ctx, doc);
 

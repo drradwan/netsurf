@@ -252,9 +252,11 @@ fb_pan(fbtk_widget_t *widget,
 	x = fbtk_get_absx(widget);
 	y = fbtk_get_absy(widget);
 
-	/* if the pan exceeds the viewport size just redraw the whole area */
+	/* if the pan exceeds the viewport size, or the page has boxes that
+	 * stay where they are, just redraw the whole area */
 	if (bwidget->pany >= height || bwidget->pany <= -height ||
-	    bwidget->panx >= width || bwidget->panx <= -width) {
+	    bwidget->panx >= width || bwidget->panx <= -width ||
+	    browser_window_scroll_redraws(bw)) {
 
 		bwidget->scrolly += bwidget->pany;
 		bwidget->scrollx += bwidget->panx;

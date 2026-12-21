@@ -242,4 +242,10 @@ struct content_html_object *html_get_objects(struct hlcache_handle *h,
 bool html_get_id_offset(struct hlcache_handle *h, lwc_string *frag_id,
 		int *x, int *y);
 
+/**
+ * Whether the page has a position: fixed box, which stays where the
+ * window has it when the page scrolls: a scroll is not a copy then.
+ */
+bool html_has_fixed(struct hlcache_handle *h);
+
 #endif

@@ -2339,6 +2339,17 @@ bool html_get_id_offset(hlcache_handle *h, lwc_string *frag_id, int *x, int *y)
 	return false;
 }
 
+/* exported interface documented in html/html.h */
+bool html_has_fixed(hlcache_handle *h)
+{
+	html_content *c;
+
+	if (h == NULL || content_get_type(h) != CONTENT_HTML)
+		return false;
+	c = (html_content *) hlcache_handle_get_content(h);
+	return c != NULL && c->layout_has_fixed;
+}
+
 bool html_exec(struct content *c, const char *src, size_t srclen)
 {
 	html_content *htmlc = (html_content *)c;

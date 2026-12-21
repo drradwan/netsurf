@@ -2993,6 +2993,13 @@ bool browser_window_is_frameset(struct browser_window *bw)
 
 
 /* exported interface, documented in netsurf/browser_window.h */
+bool browser_window_scroll_redraws(struct browser_window *bw)
+{
+	return bw != NULL && html_has_fixed(bw->current_content);
+}
+
+
+/* exported interface, documented in netsurf/browser_window.h */
 nserror
 browser_window_get_scrollbar_type(struct browser_window *bw,
 				  browser_scrolling *h,
