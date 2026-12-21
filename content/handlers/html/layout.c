@@ -3213,12 +3213,20 @@ layout_line(struct box *first,
 				b->x += b->margin[LEFT] + b->border[LEFT].width;
 				x = b->x + b->padding[LEFT] + b->width;
 				/* Replaced inline with inline_end: add right MBP and
-				 * skip fallback children (same reason as pass 1). */
+				 * skip fallback children (same reason as pass 1).
+				 * The inline_end is placed as below: its place says
+				 * where the right padding and border are painted,
+				 * and it may be from a layout before the object
+				 * came. */
 				if (lh__box_is_replace(b) && b->inline_end) {
-					x += b->inline_end->padding[RIGHT] +
-							b->inline_end->border[RIGHT].width +
-							b->inline_end->margin[RIGHT];
-					b = b->inline_end;
+					struct box *end = b->inline_end;
+
+					end->x = x;
+					end->height = b->height;
+					x += end->padding[RIGHT] +
+							end->border[RIGHT].width +
+							end->margin[RIGHT];
+					b = end;
 				}
 			} else if (b->type == BOX_INLINE_END) {
 				b->height = b->inline_end->height;

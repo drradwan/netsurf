@@ -195,6 +195,7 @@ struct llcache_object {
 
 	llcache_header *headers;     /**< Fetch headers */
 	size_t num_headers;	     /**< Number of fetch headers */
+	long http_code;		     /**< HTTP status of the response, or 0 */
 
 	/* Instrumentation. These elements are strictly for information
 	 * to improve the cache performance and to provide performance
@@ -2564,6 +2565,7 @@ llcache_fetch_process_data(llcache_object *object,
 		 */
 		long http_code = fetch_http_code(object->fetch.fetch);
 
+		object->http_code = http_code;
 		if ((http_code != 200 && http_code != 203) ||
 		    (nsurl_has_component(object->url, NSURL_QUERY) &&
 		     (object->cache.max_age == INVALID_AGE &&
@@ -3154,6 +3156,10 @@ static void llcache_fetch_callback(const fetch_msg *msg, void *p)
 	{
 		uint8_t *temp;
 
+		/* An HTTP error ends without data (see curl.c) */
+		if (object->fetch.state != LLCACHE_FETCH_DATA)
+			object->http_code =
+				fetch_http_code(object->fetch.fetch);
 		object->fetch.state = LLCACHE_FETCH_COMPLETE;
 		object->fetch.fetch = NULL;
 
@@ -4237,6 +4243,12 @@ nserror llcache_handle_invalidate_cache_data(llcache_handle *handle)
 nsurl *llcache_handle_get_url(const llcache_handle *handle)
 {
 	return handle->object != NULL ? handle->object->url : NULL;
+}
+
+/* See llcache.h for documentation */
+long llcache_handle_get_http_code(const llcache_handle *handle)
+{
+	return handle->object != NULL ? handle->object->http_code : 0;
 }
 
 /* See llcache.h for documentation */

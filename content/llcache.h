@@ -256,6 +256,14 @@ nserror llcache_handle_invalidate_cache_data(llcache_handle *handle);
 nsurl *llcache_handle_get_url(const llcache_handle *handle);
 
 /**
+ * Retrieve the HTTP status of a low-level cache object's response
+ *
+ * \param handle  Handle to retrieve the status from
+ * \return HTTP status, or 0 if not fetched by HTTP (or unknown)
+ */
+long llcache_handle_get_http_code(const llcache_handle *handle);
+
+/**
  * Retrieve source data of a low-level cache object
  *
  * \param handle  Handle to retrieve source data from

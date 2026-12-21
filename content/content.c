@@ -1078,6 +1078,18 @@ content_type content_get_type(hlcache_handle *h)
 }
 
 
+/* exported interface documented in netsurf/content.h */
+long content_get_http_code(hlcache_handle *h)
+{
+	struct content *c = hlcache_handle_get_content(h);
+
+	if (c == NULL)
+		return 0;
+
+	return llcache_handle_get_http_code(c->llcache);
+}
+
+
 /* exported interface documented in content/content.h */
 lwc_string *content_get_mime_type(hlcache_handle *h)
 {

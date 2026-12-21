@@ -283,6 +283,20 @@ html_object_callback(hlcache_handle *object,
 
 	switch (event->type) {
 	case CONTENT_MSG_LOADING:
+		/* An HTTP error is a failed load: the object shows its
+		 * fallback content (HTML, the object element) */
+		if (content_get_http_code(object) != 0 &&
+		    (content_get_http_code(object) < 200 ||
+		     content_get_http_code(object) > 299)) {
+			NSLOG(netsurf, INFO, "object %s: status %ld",
+			      nsurl_access(hlcache_handle_get_url(object)),
+			      content_get_http_code(object));
+			hlcache_handle_release(object);
+			o->content = NULL;
+			html_object_arrived(c, o);
+			html_object_failed(box, c, o->background);
+			break;
+		}
 		if (c->base.status != CONTENT_STATUS_LOADING && c->bw != NULL)
 			content_open(object,
 					c->bw, &c->base,

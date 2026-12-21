@@ -114,6 +114,14 @@ const char *content_get_title(struct hlcache_handle *h);
  */
 content_type content_get_type(struct hlcache_handle *h);
 
+/**
+ * Retrieve the HTTP status of the response a content was made from
+ *
+ * \param h handle to the content
+ * \return HTTP status, or 0 if it did not come by HTTP
+ */
+long content_get_http_code(struct hlcache_handle *h);
+
 
 /**
  * Retrieve width of content
