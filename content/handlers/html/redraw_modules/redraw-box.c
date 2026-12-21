@@ -70,6 +70,35 @@ static struct redraw_layer *redraw_layer = NULL;
  * or clipped away (CSS 2.1 9.6.1) */
 static unsigned int redraw_in_fixed = 0;
 
+/* CSS 2.1 Appendix E steps 4, 5 and 7: in what a float container paints,
+ * the backgrounds and borders of its in-flow blocks come first, then its
+ * floats, then the inline content of those blocks. A block in flow is
+ * painted twice, once in each phase; anything else (floats, inline-blocks,
+ * tables, replaced and positioned boxes, boxes of an opacity of their own)
+ * is painted whole, in the phase of blocks. */
+enum redraw_phase {
+	PHASE_ALL,	/* the box whole */
+	PHASE_BLOCKS,	/* backgrounds and borders of blocks in flow */
+	PHASE_INLINE	/* what is in lines, of the same blocks */
+};
+static enum redraw_phase redraw_phase = PHASE_ALL;
+
+static bool redraw_positioned(const struct box *box);
+
+/** Whether a box is painted in both phases: a block in flow */
+static bool redraw_split(const struct box *box)
+{
+	css_fixed opacity;
+
+	if (box->type != BOX_BLOCK || box->style == NULL ||
+			box->object != NULL || box->gadget != NULL ||
+			(box->flags & (IFRAME | IS_REPLACED)) ||
+			redraw_positioned(box))
+		return false;
+	css_computed_opacity(box->style, &opacity);
+	return opacity >= INTTOFIX(1);
+}
+
 static bool redraw_positioned(const struct box *box)
 {
 	return box->style != NULL &&
@@ -197,17 +226,43 @@ static int redraw_later_cmp(const void *a, const void *b)
  * \return true if successful, false otherwise
  */
 
-/**
- * Return true if any direct child of \a box is a BOX_INLINE_CONTAINER.
- * Used for the CSS2.1 Appendix E three-pass paint ordering.
- */
-static bool box_has_inline_container_children(const struct box *box)
+/* paint a child in a phase: false on error */
+static bool redraw_child(const html_content *html, struct box *box,
+		struct box *c, int x_parent, int y_parent,
+		const struct rect *clip, float scale,
+		colour current_background_color,
+		const struct redraw_context *ctx, enum redraw_phase phase)
 {
-	const struct box *c;
-	for (c = box->children; c; c = c->next)
+	enum redraw_phase outer = redraw_phase;
+	int x = x_parent + box->x - box_scrolled_x(box);
+	int y = y_parent + box->y - box_scrolled_y(box);
+	bool ok;
+
+	if (redraw_positioned(c)) {
+		/* painted once, in the phase of blocks or the whole */
+		if (phase == PHASE_INLINE ||
+				redraw_later(c, x, y, clip,
+					current_background_color))
+			return true;
+		phase = PHASE_ALL;
+	} else if (phase == PHASE_BLOCKS) {
 		if (c->type == BOX_INLINE_CONTAINER)
 			return true;
-	return false;
+		if (!redraw_split(c))
+			phase = PHASE_ALL;
+	} else if (phase == PHASE_INLINE) {
+		if (c->type == BOX_INLINE_CONTAINER)
+			phase = PHASE_ALL;
+		else if (!redraw_split(c))
+			return true;
+	}
+
+	redraw_phase = phase;
+	ok = html_redraw_box(html, c, x_parent + box->x - box_scrolled_x(box),
+			y_parent + box->y - box_scrolled_y(box),
+			clip, scale, current_background_color, ctx);
+	redraw_phase = outer;
+	return ok;
 }
 
 bool html_redraw_box_children(const html_content *html, struct box *box,
@@ -218,69 +273,70 @@ bool html_redraw_box_children(const html_content *html, struct box *box,
 {
 	struct box *c;
 
-	/*
-	 * CSS2.1 Appendix E paint order — three-pass approach for block boxes:
-	 *
-	 *   Pass 1 (step 2): non-float block children that contain only block
-	 *                    content (no BOX_INLINE_CONTAINER children).
-	 *                    e.g. #eyes-c { background: red } — must paint first
-	 *                    so floats and inline content can layer above it.
-	 *
-	 *   Pass 2 (step 5): float descendants (box->float_children).
-	 *                    e.g. #eyes-b float { background: yellow } — paints
-	 *                    over block backgrounds, but below inline content.
-	 *
-	 *   Pass 3 (step 6): children that deliver inline content — either a
-	 *                    direct BOX_INLINE_CONTAINER, or a block box whose
-	 *                    direct children include a BOX_INLINE_CONTAINER.
-	 *                    e.g. #eyes-a block { contains inline eyes PNG }.
-	 *
-	 * For BOX_INLINE_CONTAINER boxes (when this function is called
-	 * recursively), none of the inline children (BOX_INLINE, BOX_TEXT,
-	 * BOX_INLINE_END) have BOX_INLINE_CONTAINER sub-children, so passes 1
-	 * and 3 collapse: everything goes to pass 1 (inline-box items), and
-	 * pass 3 is empty.  In that path the replaced_inline_end fallback-
-	 * suppression logic (needed for nested <object> fallback) is active.
-	 */
-
-	/* Pass 1: non-float, non-inline-content children (pure block boxes) */
-	{
-		/* Fallback-suppression state — only meaningful when iterating
-		 * over inline-level siblings inside a BOX_INLINE_CONTAINER.
-		 * Declared here so pass 1 handles the BOX_INLINE_CONTAINER case
-		 * (where all items go to pass 1). */
+	if (box->type == BOX_INLINE_CONTAINER || box->type == BOX_INLINE ||
+			box->type == BOX_FLOAT_LEFT ||
+			box->type == BOX_FLOAT_RIGHT) {
+		/* inline content, or a float's box: in the order they
+		 * come, each whole. An object's fallback, between an
+		 * inline replaced box and its inline_end, is not shown. */
 		struct box *replaced_inline_end = NULL;
+		enum redraw_phase outer = redraw_phase;
 
 		for (c = box->children; c; c = c->next) {
+			bool ok;
 
-			/* Inline fallback suppression (active in the
-			 * BOX_INLINE_CONTAINER path only). */
 			if (replaced_inline_end != NULL) {
-				if (c == replaced_inline_end) {
+				if (c == replaced_inline_end)
 					replaced_inline_end = NULL;
-				} else {
+				else
 					continue;
-				}
 			}
 			if (c->type == BOX_INLINE &&
 					(c->flags & IS_REPLACED) &&
 					c->object != NULL &&
-					c->inline_end != NULL) {
+					c->inline_end != NULL)
 				replaced_inline_end = c->inline_end;
-			}
-
 			if (c->type == BOX_FLOAT_LEFT ||
 					c->type == BOX_FLOAT_RIGHT)
-				continue;  /* handled in pass 2 */
+				continue;  /* their container paints them */
+			if (redraw_later(c, x_parent + box->x -
+					box_scrolled_x(box),
+					y_parent + box->y -
+					box_scrolled_y(box),
+					clip, current_background_color))
+				continue;
+			redraw_phase = PHASE_ALL;
+			ok = html_redraw_box(html, c,
+					x_parent + box->x - box_scrolled_x(box),
+					y_parent + box->y - box_scrolled_y(box),
+					clip, scale, current_background_color,
+					ctx);
+			redraw_phase = outer;
+			if (!ok)
+				return false;
+		}
+		return true;
+	}
 
-			/* Defer boxes that carry inline content to pass 3
-			 * so they paint above floats (CSS2.1 Appendix E step 6).
-			 * A direct BOX_INLINE_CONTAINER child always goes to pass 3.
-			 * A block child that contains a BOX_INLINE_CONTAINER also
-			 * goes to pass 3 (its inline content must be topmost). */
-			if (c->type == BOX_INLINE_CONTAINER ||
-					box_has_inline_container_children(c))
-				continue;  /* handled in pass 3 */
+	/* a box painted whole paints the blocks in it, its floats, then the
+	 * lines in those blocks; a block in flow paints its children in the
+	 * phase it is painted in, but floats its own float container must
+	 * still paint, before its lines */
+	if (redraw_phase != PHASE_BLOCKS) {
+		if (redraw_phase == PHASE_ALL)
+			for (c = box->children; c; c = c->next)
+				if (c->type != BOX_FLOAT_LEFT &&
+						c->type != BOX_FLOAT_RIGHT &&
+						!redraw_child(html, box, c,
+						x_parent, y_parent, clip,
+						scale,
+						current_background_color,
+						ctx, PHASE_BLOCKS))
+					return false;
+
+		for (c = box->float_children; c; c = c->next_float) {
+			enum redraw_phase outer = redraw_phase;
+			bool ok;
 
 			if (redraw_later(c, x_parent + box->x -
 					box_scrolled_x(box),
@@ -288,52 +344,25 @@ bool html_redraw_box_children(const html_content *html, struct box *box,
 					box_scrolled_y(box),
 					clip, current_background_color))
 				continue;
-			if (!html_redraw_box(html, c,
-					x_parent + box->x -
-					box_scrolled_x(box),
-					y_parent + box->y -
-					box_scrolled_y(box),
+			redraw_phase = PHASE_ALL;
+			ok = html_redraw_box(html, c,
+					x_parent + box->x - box_scrolled_x(box),
+					y_parent + box->y - box_scrolled_y(box),
 					clip, scale, current_background_color,
-					ctx))
+					ctx);
+			redraw_phase = outer;
+			if (!ok)
 				return false;
 		}
 	}
 
-	/* Pass 2: float descendants (step 5) */
-	for (c = box->float_children; c; c = c->next_float)
-		if (!redraw_later(c, x_parent + box->x - box_scrolled_x(box),
-				y_parent + box->y - box_scrolled_y(box),
-				clip, current_background_color) &&
-				!html_redraw_box(html, c,
-				x_parent + box->x -
-				box_scrolled_x(box),
-				y_parent + box->y -
-				box_scrolled_y(box),
-				clip, scale, current_background_color,
-				ctx))
+	for (c = box->children; c; c = c->next)
+		if (c->type != BOX_FLOAT_LEFT && c->type != BOX_FLOAT_RIGHT &&
+				!redraw_child(html, box, c, x_parent, y_parent,
+				clip, scale, current_background_color, ctx,
+				redraw_phase == PHASE_BLOCKS ?
+				PHASE_BLOCKS : PHASE_INLINE))
 			return false;
-
-	/* Pass 3: children with inline content (step 6) */
-	for (c = box->children; c; c = c->next) {
-		if (c->type == BOX_FLOAT_LEFT || c->type == BOX_FLOAT_RIGHT)
-			continue;
-		if (c->type != BOX_INLINE_CONTAINER &&
-				!box_has_inline_container_children(c))
-			continue;  /* already rendered in pass 1 */
-		if (redraw_later(c, x_parent + box->x - box_scrolled_x(box),
-				y_parent + box->y - box_scrolled_y(box),
-				clip, current_background_color))
-			continue;
-		if (!html_redraw_box(html, c,
-				x_parent + box->x -
-				box_scrolled_x(box),
-				y_parent + box->y -
-				box_scrolled_y(box),
-				clip, scale, current_background_color,
-				ctx))
-			return false;
-	}
-
 	return true;
 }
 
@@ -650,6 +679,19 @@ static bool redraw_box(const html_content *html, struct box *box,
 	 * inlines */
 
 	bg_box = html_redraw_find_bg_box(box);
+	if (redraw_phase == PHASE_INLINE) {
+		/* painted in the phase of blocks: only the colour under
+		 * the text is wanted */
+		if (bg_box != NULL && bg_box->style != NULL) {
+			css_color bgcol;
+
+			css_computed_background_color(bg_box->style, &bgcol);
+			if (nscss_color_is_transparent(bgcol) == false)
+				current_background_color =
+						nscss_color_to_ns(bgcol);
+		}
+		bg_box = NULL;
+	}
 
 	/* bg_box == NULL implies that this box should not have
 	* its background rendered. Otherwise filter out linebreaks,
@@ -706,7 +748,7 @@ static bool redraw_box(const html_content *html, struct box *box,
 	}
 
 	/* borders for block level content and replaced inlines */
-	if (box->style &&
+	if (redraw_phase != PHASE_INLINE && box->style &&
 	    box->type != BOX_TEXT &&
 	    box->type != BOX_INLINE_END &&
 	    (box->type != BOX_INLINE || box->object ||
@@ -920,7 +962,7 @@ static bool redraw_box(const html_content *html, struct box *box,
 	}
 
 	/* text decoration */
-	if ((box->type != BOX_TEXT) &&
+	if (redraw_phase != PHASE_BLOCKS && (box->type != BOX_TEXT) &&
 	    box->style &&
 	    css_computed_text_decoration(box->style) !=	CSS_TEXT_DECORATION_NONE) {
 		if (!html_redraw_text_decoration(box, x_parent, y_parent,
@@ -1145,7 +1187,7 @@ static bool redraw_box(const html_content *html, struct box *box,
 			return false;
 
 	/* list marker */
-	if (box->list_marker) {
+	if (redraw_phase != PHASE_BLOCKS && box->list_marker) {
 		if (!html_redraw_box(html, box->list_marker,
 				x_parent + box->x -
 				box_scrolled_x(box),
@@ -1156,7 +1198,8 @@ static bool redraw_box(const html_content *html, struct box *box,
 	}
 
 	/* scrollbars */
-	if (((box->style && box->type != BOX_BR &&
+	if (redraw_phase != PHASE_BLOCKS &&
+	    ((box->style && box->type != BOX_BR &&
 	      box->type != BOX_TABLE && box->type != BOX_INLINE &&
 	      (box->gadget == NULL || box->gadget->type != GADGET_TEXTAREA) &&
 	      (overflow_x == CSS_OVERFLOW_SCROLL ||
