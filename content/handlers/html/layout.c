@@ -145,19 +145,24 @@ layout_get_object_dimensions(
 	assert(width != NULL && height != NULL);
 
 	if (*width != AUTO && *height != AUTO) {
-		/* Both dimensions are specified (e.g. width from CSS
-		 * percentage, height from HTML attribute hint).
-		 * Recompute height to preserve intrinsic aspect ratio.
-		 * This is only reached when REPLACE_DIM is not set,
-		 * meaning at least one dimension involved a percentage
-		 * or was resolved from a non-fixed CSS value. */
+		/* Both known. One the style leaves auto was made by
+		 * layout_find_dimensions() from the ratio of the image's
+		 * attributes, and the image's own ratio goes before that
+		 * once it is here (CSS Sizing 4, aspect-ratio: auto w/h). One
+		 * the style sets is used as it is, whatever the image's
+		 * ratio: object-fit places it in them (CSS 2.1 10.3.2). */
 		int intrinsic_width = html_object_width(unit_len_ctx,
 				box->object);
 		int intrinsic_height = html_object_height(unit_len_ctx,
 				box->object);
-		css_fixed ar_w, ar_h;
+		css_fixed value, ar_w, ar_h;
+		css_unit unit;
+		bool auto_width = css_computed_width(box->style, &value,
+				&unit) == CSS_WIDTH_AUTO;
+		bool auto_height = css_computed_height(box->style, &value,
+				&unit) == CSS_HEIGHT_AUTO;
 
-		/* layout_find_dimensions() has used a ratio in the style */
+		/* a ratio the style gives stays */
 		if ((box->flags & RATIO_HINT) == 0 &&
 				css_computed_aspect_ratio(box->style,
 					&ar_w, &ar_h) ==
@@ -170,8 +175,12 @@ layout_get_object_dimensions(
 			*width = max_width;
 
 		if (intrinsic_width != 0 && intrinsic_height != 0) {
-			*height = (*width * intrinsic_height) /
-					intrinsic_width;
+			if (auto_height)
+				*height = (*width * intrinsic_height) /
+						intrinsic_width;
+			else if (auto_width)
+				*width = (*height * intrinsic_width) /
+						intrinsic_height;
 		}
 
 		if (min_height >  0 && min_height > *height)
