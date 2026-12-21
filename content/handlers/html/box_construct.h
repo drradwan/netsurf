@@ -72,6 +72,8 @@
 #ifndef NETSURF_HTML_BOX_CONSTRUCT_H
 #define NETSURF_HTML_BOX_CONSTRUCT_H
 
+struct html_content;
+
 /**
  * Construct all boxes of a document
  *

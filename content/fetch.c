@@ -637,6 +637,16 @@ fetch_start_with_options(nsurl *url,
 }
 
 /* exported interface documented in content/fetch.h */
+void fetch_poll_now(struct fetch *f)
+{
+	if (f->aborted)
+		return;
+	if (!f->fetch_is_active && !fetch_dispatch_job(f))
+		return;
+	fetchers[f->fetcherd].ops.poll(fetchers[f->fetcherd].scheme);
+}
+
+/* exported interface documented in content/fetch.h */
 void fetch_abort(struct fetch *f)
 {
 	assert(f);

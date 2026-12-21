@@ -4143,6 +4143,34 @@ nserror llcache_handle_clone(llcache_handle *handle, llcache_handle **result)
 }
 
 /* See llcache.h for documentation */
+nserror llcache_handle_load_now(llcache_handle *handle)
+{
+	llcache_object *object = handle->object;
+	llcache_fetch_state was = handle->state;
+	size_t had = handle->bytes;
+	llcache_object_user *user;
+	nserror error;
+
+	/* the handle's user keeps the object */
+	if (object->fetch.fetch != NULL)
+		fetch_poll_now(object->fetch.fetch);
+	error = llcache_object_notify_users(object);
+	if (error != NSERROR_OK)
+		return error;
+
+	/* its user may have let it go when told */
+	for (user = object->users; user != NULL; user = user->next)
+		if (user->handle == handle)
+			break;
+	if (user == NULL || handle->state == LLCACHE_FETCH_COMPLETE)
+		return NSERROR_OK;
+	/* a user that asked for it again (a type sniffed from the data)
+	 * takes another step */
+	return handle->state != was || handle->bytes != had ?
+			NSERROR_NEED_DATA : NSERROR_OK;
+}
+
+/* See llcache.h for documentation */
 nserror llcache_handle_abort(llcache_handle *handle)
 {
 	llcache_object_user *user = llcache_object_find_user(handle);

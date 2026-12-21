@@ -253,9 +253,6 @@ typedef struct html_content {
 	/** Frameset information */
 	struct content_html_frames *frameset;
 
-	/** Inline frame information */
-	struct content_html_iframe *iframe;
-
 	/** Content of type CONTENT_HTML containing this, or NULL if not an
 	 * object within a page. */
 	struct html_content *page;
@@ -519,5 +516,13 @@ extern struct dom_string *html_dom_string_polygon;
 extern struct dom_string *html_dom_string_text_javascript;
 extern struct dom_string *html_dom_string_type;
 extern struct dom_string *html_dom_string_src;
+
+struct content_html_iframe;
+
+/**
+ * What an iframe element asks of its window (box_special.c)
+ */
+nserror html_iframe_get_params(html_content *content, dom_node *n,
+		struct content_html_iframe *iframe);
 
 #endif

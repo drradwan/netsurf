@@ -828,6 +828,26 @@ struct content *hlcache_handle_get_content(const hlcache_handle *handle)
 }
 
 /* See hlcache.h for documentation */
+nserror hlcache_handle_load_now(hlcache_handle *handle)
+{
+	hlcache_retrieval_ctx *found = NULL;
+
+	if (handle->entry != NULL)
+		return llcache_handle_load_now((llcache_handle *)
+				content_get_llcache_handle(
+					handle->entry->content));
+	RING_ITERATE_START(struct hlcache_retrieval_ctx,
+			hlcache->retrieval_ctx_ring, ictx) {
+		if (ictx->handle == handle && ictx->migrate_target == false) {
+			found = ictx;
+			RING_ITERATE_STOP(hlcache->retrieval_ctx_ring, ictx);
+		}
+	} RING_ITERATE_END(hlcache->retrieval_ctx_ring, ictx);
+	return found != NULL ? llcache_handle_load_now(found->llcache) :
+			NSERROR_NOT_FOUND;
+}
+
+/* See hlcache.h for documentation */
 nserror hlcache_handle_abort(hlcache_handle *handle)
 {
 	struct hlcache_entry *entry = handle->entry;

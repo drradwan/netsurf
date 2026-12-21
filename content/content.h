@@ -143,6 +143,16 @@ union content_msg_data {
 	struct jsthread **jsthread;
 
 	/**
+	 * CONTENT_MSG_IFRAME - An iframe element of the page: its window,
+	 * made first when make is set (the element was inserted)
+	 */
+	struct {
+		struct dom_node *node;
+		bool make;
+		struct browser_window **window;
+	} iframe;
+
+	/**
 	 * CONTENT_MSG_GETDIMS - Get the viewport dimensions
 	 */
 	struct {

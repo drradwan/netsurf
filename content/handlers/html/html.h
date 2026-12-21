@@ -42,6 +42,8 @@ struct content;
 struct hlcache_handle;
 struct http_parameter;
 struct imagemap;
+struct jsthread;
+struct dom_node;
 struct object_params;
 struct plotters;
 struct textarea;
@@ -146,11 +148,9 @@ struct content_html_frames {
 };
 
 /**
- * Inline frame list (iframe tag)
+ * What an iframe element asks of its window (html_iframe_get_params())
  */
 struct content_html_iframe {
-	struct box *box;
-
 	int margin_width;	/** frame margin width */
 	int margin_height;	/** frame margin height */
 
@@ -161,8 +161,6 @@ struct content_html_iframe {
 	browser_scrolling scrolling;	/** scrolling characteristics */
 	bool border;	/** frame has a border */
 	colour border_colour;	/** frame border colour */
-
-	struct content_html_iframe *next;
 };
 
 /* entries in stylesheet_content */
@@ -194,26 +192,45 @@ void html_redraw_a_box(struct hlcache_handle *h, struct box *box);
 struct content_html_frames *html_get_frameset(struct hlcache_handle *h);
 
 /**
- * obtain html iframe content from handle
+ * What an iframe element of a page asks of its window: its address (NULL
+ * for one that would show the page itself) and how it is shown
  *
- * used by core browser
+ * \param h       The page
+ * \param node    Its iframe element
+ * \param iframe  Filled in; html_iframe_params_fini() frees what it holds
  */
-struct content_html_iframe *html_get_iframe(struct hlcache_handle *h);
+nserror html_get_iframe_params(struct hlcache_handle *h, struct dom_node *node,
+		struct content_html_iframe *iframe);
+void html_iframe_params_fini(struct content_html_iframe *iframe);
 
 /**
- * Fire a load event on an iframe DOM node in the parent content's JS context.
+ * The window of an iframe element, while the element is in its page's
+ * document and that page is a window's, shown or loading; else NULL
  *
- * \param parent_content  The parent html content handle
- * \param iframe_node     The iframe DOM element to fire load on
+ * \param node  The iframe element
+ * \param make  Make it first if it has none (the element was inserted)
  */
+struct browser_window *html_iframe_window(struct dom_node *node, bool make);
+
 /**
- * A frame of the page finished loading or went: the page's load event may
- * be due (it waits for its frames)
+ * Of the page an element is in, while the page is there, else NULL: its
+ * address, its base, its script
+ */
+struct nsurl *html_iframe_page_url(struct dom_node *node);
+struct nsurl *html_iframe_page_base(struct dom_node *node);
+struct jsthread *html_iframe_page_thread(struct dom_node *node);
+
+/**
+ * An iframe element's window loaded: load at the element, and its page's
+ * own load may come now (it waits for its frames)
+ */
+void html_iframe_loaded(struct dom_node *node);
+
+/**
+ * A frame of the page went: the page's load event may be due (it waits
+ * for its frames)
  */
 void html_frames_changed(struct hlcache_handle *h);
-
-void html_fire_iframe_onload(struct hlcache_handle *parent_content,
-		struct dom_node *iframe_node);
 
 /**
  * obtain html base target from handle

@@ -224,6 +224,16 @@ nserror llcache_handle_release(llcache_handle *handle);
 nserror llcache_handle_clone(llcache_handle *handle, llcache_handle **result);
 
 /**
+ * Bring a fetch and its users as far as it can go now, not on the next
+ * poll and catch up (llcache_catch_up_all_users())
+ *
+ * \param handle  Handle of the fetch
+ * \return NSERROR_NEED_DATA when it went on but not to its end, and another
+ *         call takes it further; NSERROR_OK when it went as far as it can
+ */
+nserror llcache_handle_load_now(llcache_handle *handle);
+
+/**
  * Abort a low-level fetch, informing all users of this action.
  *
  * \param handle  Handle to abort

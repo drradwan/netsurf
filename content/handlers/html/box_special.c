@@ -42,6 +42,9 @@
 #include "netsurf/plot_style.h"
 #include "css/hints.h"
 #include "desktop/frame_types.h"
+#include "netsurf/browser_window.h"
+#include "netsurf/mouse.h"
+#include "desktop/frames.h"
 #include "content/content_factory.h"
 
 #include "html/html.h"
@@ -481,23 +484,6 @@ box_create_frameset(struct content_html_frames *f,
 	}
 
 	return true;
-}
-
-
-/**
- * Destructor for content_html_iframe, for &lt;iframe&gt; elements
- *
- * \param f The iframe params being destroyed.
- * \return 0 to allow talloc to continue destroying the tree.
- */
-static int box_iframes_talloc_destructor(struct content_html_iframe *f)
-{
-	if (f->url != NULL) {
-		nsurl_unref(f->url);
-		f->url = NULL;
-	}
-
-	return 0;
 }
 
 
@@ -1071,33 +1057,18 @@ static nsurl *srcdoc_url(dom_string *s)
 	return url;
 }
 
-/**
- * Inline subwindow [16.5].
- */
-static bool
-box_iframe(dom_node *n,
-	   html_content *content,
-	   struct box *box,
-	   bool *convert_children)
+/* exported interface documented in html/private.h */
+nserror html_iframe_get_params(html_content *content, dom_node *n,
+		struct content_html_iframe *iframe)
 {
 	nsurl *url;
 	dom_string *s;
 	dom_exception err;
-	struct content_html_iframe *iframe;
 	bool srcdoc = false;
-	int i;
 
-	if (box->style && ns_computed_display(box->style,
-			box_is_root(n)) == CSS_DISPLAY_NONE)
-		return true;
-
-	if (box->style &&
-	    css_computed_visibility(box->style) == CSS_VISIBILITY_HIDDEN) {
-		/* Don't create iframe discriptors for invisible iframes
-		 * TODO: handle hidden iframes at browser_window generation
-		 * time instead? */
-		return true;
-	}
+	memset(iframe, 0, sizeof(*iframe));
+	iframe->scrolling = BW_SCROLLING_AUTO;
+	iframe->border = true;
 
 	/* what the frame shows: its srcdoc, else its src, else about:blank
 	 * (HTML, "process the iframe attributes") */
@@ -1108,7 +1079,7 @@ box_iframe(dom_node *n,
 		url = srcdoc_url(s);
 		dom_string_unref(s);
 		if (url == NULL)
-			return false;
+			return NSERROR_NOMEM;
 	} else {
 		url = NULL;
 		s = NULL;
@@ -1117,7 +1088,7 @@ box_iframe(dom_node *n,
 				box_extract_link(content, s, content->base_url,
 						&url) == false) {
 			dom_string_unref(s);
-			return false;
+			return NSERROR_NOMEM;
 		}
 		if (s != NULL)
 			dom_string_unref(s);
@@ -1127,44 +1098,22 @@ box_iframe(dom_node *n,
 		/* don't include ourself */
 		if (nsurl_compare(content->base_url, url, NSURL_COMPLETE)) {
 			nsurl_unref(url);
-			return true;
+			url = NULL;
 		}
 	}
-
-	/* create a new iframe */
-	/* It outlives neither the box, see forget_box(), nor the content */
-	iframe = talloc(NULL, struct content_html_iframe);
-	if (iframe == NULL) {
-		nsurl_unref(url);
-		return false;
-	}
-
-	talloc_set_destructor(iframe, box_iframes_talloc_destructor);
-
-	iframe->box = box;
-	iframe->margin_width = 0;
-	iframe->margin_height = 0;
-	iframe->name = NULL;
 	iframe->url = url;
 	iframe->srcdoc = srcdoc;
-	iframe->scrolling = BW_SCROLLING_AUTO;
-	iframe->border = true;
-
-	/* Add this iframe to the linked list of iframes */
-	iframe->next = content->iframe;
-	content->iframe = iframe;
 
 	/* fill in specified values */
 	err = dom_element_get_attribute(n, corestring_dom_name, &s);
 	if (err == DOM_NO_ERR && s != NULL) {
-		iframe->name = talloc_strdup(iframe, dom_string_data(s));
+		iframe->name = strdup(dom_string_data(s));
 		dom_string_unref(s);
 	}
 
 	err = dom_element_get_attribute(n, corestring_dom_frameborder, &s);
 	if (err == DOM_NO_ERR && s != NULL) {
-		i = atoi(dom_string_data(s));
-		iframe->border = (i != 0);
+		iframe->border = (atoi(dom_string_data(s)) != 0);
 		dom_string_unref(s);
 	}
 
@@ -1200,11 +1149,39 @@ box_iframe(dom_node *n,
 		iframe->margin_height = atoi(dom_string_data(s));
 		dom_string_unref(s);
 	}
+	return NSERROR_OK;
+}
 
-	/* box */
-	assert(box->style);
+
+/* exported interface documented in html/private.h */
+void html_iframe_params_fini(struct content_html_iframe *iframe)
+{
+	free(iframe->name);
+	iframe->name = NULL;
+	if (iframe->url != NULL)
+		nsurl_unref(iframe->url);
+	iframe->url = NULL;
+}
+
+
+/**
+ * Inline subwindow [16.5]: the frame's window is its element's, made when
+ * the element is inserted (desktop/frames.c); the box only shows it
+ */
+static bool
+box_iframe(dom_node *n,
+	   html_content *content,
+	   struct box *box,
+	   bool *convert_children)
+{
+	if (box->style && ns_computed_display(box->style,
+			box_is_root(n)) == CSS_DISPLAY_NONE)
+		return true;
+
 	box->flags |= IFRAME;
 	box->flags |= IS_REPLACED;
+	if (content->bw != NULL)
+		browser_window_iframe_show(content->bw, n, box);
 
 	/* Showing iframe, so don't show alternate content */
 	if (convert_children)

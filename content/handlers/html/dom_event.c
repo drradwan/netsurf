@@ -37,6 +37,7 @@
 
 #include "netsurf/bitmap.h"
 
+#include "html/html.h"
 #include "html/private.h"
 #include "html/object.h"
 #include "html/css.h"
@@ -517,6 +518,7 @@ static void html_process_inserted(html_content *htmlc, dom_node *node)
 
 	switch (tag_type) {
 	case DOM_HTML_ELEMENT_TYPE_BASE:
+	case DOM_HTML_ELEMENT_TYPE_IFRAME:
 	case DOM_HTML_ELEMENT_TYPE_IMG:
 	case DOM_HTML_ELEMENT_TYPE_LINK:
 	case DOM_HTML_ELEMENT_TYPE_META:
@@ -533,6 +535,11 @@ static void html_process_inserted(html_content *htmlc, dom_node *node)
 	switch (tag_type) {
 	case DOM_HTML_ELEMENT_TYPE_BASE:
 		html_process_inserted_base(htmlc, node);
+		break;
+
+	case DOM_HTML_ELEMENT_TYPE_IFRAME:
+		/* its window at once, also in a page that loads */
+		html_iframe_window(node, true);
 		break;
 
 	case DOM_HTML_ELEMENT_TYPE_IMG:

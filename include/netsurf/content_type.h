@@ -145,6 +145,9 @@ typedef enum {
 	/** Javascript thread */
 	CONTENT_MSG_GETTHREAD,
 
+	/** An iframe element's window, made or asked for */
+	CONTENT_MSG_IFRAME,
+
 	/** Get viewport dimensions. */
 	CONTENT_MSG_GETDIMS,
 

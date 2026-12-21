@@ -988,7 +988,6 @@ static void forget_changes(html_content *c)
 /** Something of a box that goes which the new box of its node takes over */
 struct box_heirloom {
 	dom_node *node;
-	struct browser_window *iframe;
 	int scroll_x, scroll_y;
 	struct box_heirloom *next;
 };
@@ -996,7 +995,6 @@ struct box_heirloom {
 /** Have nothing refer to a box and what is in it any more */
 static void forget_box(html_content *c, struct box *box)
 {
-	struct content_html_iframe **link;
 	struct box *child;
 
 	if (box->node != NULL && (box->flags & CLONE) == 0) {
@@ -1014,37 +1012,24 @@ static void forget_box(html_content *c, struct box *box)
 				corestring_dom___ns_key_box_node_data,
 				NULL, NULL, &old);
 		}
-		if (box->iframe != NULL || x != 0 || y != 0) {
+		if (x != 0 || y != 0) {
 			struct box_heirloom *h = calloc(1, sizeof(*h));
 
 			if (h != NULL) {
 				h->node = dom_node_ref(box->node);
-				h->iframe = box->iframe;
 				h->scroll_x = x;
 				h->scroll_y = y;
 				h->next = c->heirlooms;
 				c->heirlooms = h;
 			}
-			if (box->iframe != NULL)
-				box->iframe->box = NULL;
-			box->iframe = NULL;
 		}
 	}
+	/* the frame's window stays with its element: a new box of the
+	 * element shows it (box_iframe()) */
+	if (box->iframe != NULL)
+		browser_window_iframe_hide(box);
 	if (box->gadget != NULL && box->gadget->box == box)
 		box->gadget->box = NULL;
-
-	if (box->flags & IFRAME) {
-		for (link = &c->iframe; *link != NULL;) {
-			struct content_html_iframe *iframe = *link;
-
-			if (iframe->box == box) {
-				*link = iframe->next;
-				talloc_free(iframe);
-			} else {
-				link = &iframe->next;
-			}
-		}
-	}
 
 	if (box->list_marker != NULL)
 		forget_box(c, box->list_marker);
@@ -1063,9 +1048,6 @@ static void hand_down(html_content *c)
 		if (box != NULL) {
 			box->scroll_to_x = h->scroll_x;
 			box->scroll_to_y = h->scroll_y;
-			box->iframe = h->iframe;
-			if (h->iframe != NULL)
-				h->iframe->box = box;
 		}
 		dom_node_unref(h->node);
 		free(h);

@@ -131,6 +131,16 @@ nserror hlcache_handle_retrieve(nsurl *url, uint32_t flags,
 nserror hlcache_handle_release(hlcache_handle *handle);
 
 /**
+ * Bring a fetch as far as it goes now: for one that answers at once
+ * (about:blank), its content made and given what came, before this returns
+ *
+ * \param handle  Handle of the fetch
+ * \return NSERROR_NEED_DATA when another call takes it further,
+ *         NSERROR_OK when it went as far as it can now
+ */
+nserror hlcache_handle_load_now(hlcache_handle *handle);
+
+/**
  * Abort a high-level cache fetch
  *
  * \param handle  Handle to abort

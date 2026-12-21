@@ -779,7 +779,6 @@ static void browser_window_update(struct browser_window *bw, bool scroll_to_top)
 	case BROWSER_WINDOW_IFRAME:
 		/* Internal iframe browser window */
 		assert(bw->parent != NULL);
-		assert(bw->parent->current_content != NULL);
 
 		browser_window_update_extent(bw);
 
@@ -824,6 +823,35 @@ static void browser_window_update(struct browser_window *bw, bool scroll_to_top)
 	}
 }
 
+
+
+/**
+ * The address of the page a frame is of: its iframe element's page, which
+ * may still load, or its parent's current content (a frameset's frame)
+ */
+static struct nsurl *parent_page_url(struct browser_window *bw)
+{
+	if (bw->parent == NULL)
+		return NULL;
+	if (bw->iframe_node != NULL)
+		return html_iframe_page_url(bw->iframe_node);
+	return bw->parent->current_content != NULL ?
+			hlcache_handle_get_url(bw->parent->current_content) :
+			NULL;
+}
+
+/** That page's base, if it is HTML */
+static struct nsurl *parent_page_base(struct browser_window *bw)
+{
+	if (bw->parent == NULL)
+		return NULL;
+	if (bw->iframe_node != NULL)
+		return html_iframe_page_base(bw->iframe_node);
+	return bw->parent->current_content != NULL &&
+			content_get_type(bw->parent->current_content) ==
+			CONTENT_HTML ?
+			html_get_base_url(bw->parent->current_content) : NULL;
+}
 
 
 /** Drops the XML document parsed from the window's content. */
@@ -999,16 +1027,11 @@ browser_window_content_done(struct browser_window *bw)
 				     browser_window_refresh, bw);
 	}
 
-	/* Fire load event on iframe element for dynamic iframes */
-	if (bw->iframe_node != NULL &&
-			bw->parent != NULL &&
-			bw->parent->current_content != NULL) {
-		html_fire_iframe_onload(bw->parent->current_content,
-				bw->iframe_node);
-	}
-
-	/* the page's load waited for its frames */
-	if (bw->parent != NULL && bw->parent->current_content != NULL)
+	/* load at the iframe element, of the page it is in, which may
+	 * still load itself; that page's load waited for its frames */
+	if (bw->iframe_node != NULL)
+		html_iframe_loaded(bw->iframe_node);
+	else if (bw->parent != NULL && bw->parent->current_content != NULL)
 		html_frames_changed(bw->parent->current_content);
 
 	return NSERROR_OK;
@@ -1543,11 +1566,9 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 			if (content_get_type(c) == CONTENT_HTML &&
 					inherits_origin(bw,
 						hlcache_handle_get_url(c)) &&
-					content_get_type(bw->parent->
-						current_content) == CONTENT_HTML)
+					parent_page_base(bw) != NULL)
 				html_set_fallback_base_url(c,
-						html_get_base_url(bw->parent->
-							current_content));
+						parent_page_base(bw));
 		}
 		break;
 
@@ -1674,6 +1695,18 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 				 */
 				*(event->data.jsthread) = thread;
 			}
+		}
+		break;
+
+	case CONTENT_MSG_IFRAME:
+		/* of the page shown, or of the one that loads, whose script
+		 * runs while it is parsed */
+		if (c == bw->current_content || c == bw->loading_content) {
+			if (event->data.iframe.make)
+				browser_window_iframe_inserted(bw, c,
+						event->data.iframe.node);
+			*(event->data.iframe.window) = browser_window_iframe_of(
+					bw, event->data.iframe.node);
 		}
 		break;
 
@@ -3541,7 +3574,9 @@ browser_window_navigate(struct browser_window *bw,
 	}
 
 	if (parent != NULL) {
-		params.parent_charset = strdup(child.charset);
+		/* a page that loads may not know its own yet */
+		if (child.charset != NULL)
+			params.parent_charset = strdup(child.charset);
 		params.parent_quirks = child.quirks;
 	}
 
@@ -4069,7 +4104,7 @@ bool browser_window_frames_loading(struct browser_window *bw)
 /** Whether a frame's page is of its creator's origin */
 static bool inherits_origin(struct browser_window *bw, struct nsurl *url)
 {
-	return bw->parent != NULL && bw->parent->current_content != NULL &&
+	return parent_page_url(bw) != NULL &&
 			(nsurl_compare(url, corestring_nsurl_about_blank,
 				NSURL_COMPLETE) ||
 			 (bw->srcdoc_url != NULL && nsurl_compare(url,
@@ -4081,17 +4116,33 @@ struct nsurl *browser_window_origin(struct browser_window *bw,
 		struct nsurl *url)
 {
 	while (bw != NULL && url != NULL && inherits_origin(bw, url)) {
+		url = parent_page_url(bw);
 		bw = bw->parent;
-		url = hlcache_handle_get_url(bw->current_content);
 	}
 	return url;
+}
+
+/* exported interface documented in desktop/browser_private.h */
+struct hlcache_handle *browser_window_active_content(struct browser_window *bw)
+{
+	struct hlcache_handle *h = bw->loading_content;
+
+	/* before a frame's first page there is its initial about:blank,
+	 * made when the frame was (frames.c), shown once it is ready */
+	if (bw->current_content == NULL && h != NULL &&
+			hlcache_handle_get_content(h) != NULL &&
+			content_get_type(h) == CONTENT_HTML &&
+			nsurl_compare(hlcache_handle_get_url(h),
+				corestring_nsurl_about_blank, NSURL_COMPLETE))
+		return h;
+	return bw->current_content;
 }
 
 /* exported interface documented in desktop/browser_private.h */
 struct dom_document *browser_window_get_document(struct browser_window *bw,
 		struct nsurl *client)
 {
-	struct hlcache_handle *h = bw->current_content;
+	struct hlcache_handle *h = browser_window_active_content(bw);
 
 	/* another site's document is not the page's to see (HTML, the
 	 * iframe element: contentDocument) */

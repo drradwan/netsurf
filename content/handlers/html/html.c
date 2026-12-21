@@ -600,7 +600,6 @@ html_create_html_data(html_content *c, const http_parameter *params)
 	c->imagemaps = NULL;
 	c->bw = NULL;
 	c->frameset = NULL;
-	c->iframe = NULL;
 	c->page = NULL;
 	c->font_func = guit->layout;
 	c->drag_type = HTML_DRAG_NONE;
@@ -954,6 +953,15 @@ static bool html_convert(struct content *c)
 
 	htmlc->base.active--; /* the html fetch is no longer active */
 	NSLOG(netsurf, INFO, "%d fetches active (%p)", htmlc->base.active, c);
+
+	/* All of it came: the end of the input ends the document now (an
+	 * empty one gets its html, head and body: a frame's initial
+	 * about:blank is complete when it is inserted), unless the parser
+	 * waits for a script; html_begin_conversion() completes it then */
+	if (htmlc->xml == false && htmlc->parse_completed == false &&
+			dom_hubbub_parser_completed(htmlc->parser) ==
+			DOM_HUBBUB_OK)
+		htmlc->parse_completed = true;
 
 	/* The parse cannot be completed here because it may be paused
 	 * untill all the resources being fetched have completed.
@@ -1477,23 +1485,6 @@ static void html_destroy_frameset(struct content_html_frames *frameset)
 	}
 }
 
-static void html_destroy_iframe(struct content_html_iframe *iframe)
-{
-	struct content_html_iframe *next;
-	next = iframe;
-	while ((iframe = next) != NULL) {
-		next = iframe->next;
-		if (iframe->name)
-			talloc_free(iframe->name);
-		if (iframe->url) {
-			nsurl_unref(iframe->url);
-			iframe->url = NULL;
-		}
-		talloc_free(iframe);
-	}
-}
-
-
 static void html_free_layout(html_content *htmlc)
 {
 	if (htmlc->bctx != NULL) {
@@ -1593,12 +1584,6 @@ static void html_destroy(struct content *c)
 		html_destroy_frameset(html->frameset);
 		talloc_free(html->frameset);
 		html->frameset = NULL;
-	}
-
-	/* Free iframes */
-	if (html->iframe != NULL) {
-		html_destroy_iframe(html->iframe);
-		html->iframe = NULL;
 	}
 
 	/* Destroy selection context */
@@ -2340,19 +2325,85 @@ struct content_html_frames *html_get_frameset(hlcache_handle *h)
 	return c->frameset;
 }
 
-/**
- * Retrieve iframes used in an HTML document
- *
- * \param h  Content to inspect
- * \return Pointer to iframes, or NULL if none
- */
-struct content_html_iframe *html_get_iframe(hlcache_handle *h)
+/* exported interface documented in html/html.h */
+nserror html_get_iframe_params(hlcache_handle *h, dom_node *node,
+		struct content_html_iframe *iframe)
 {
 	html_content *c = (html_content *) hlcache_handle_get_content(h);
 
-	assert(c != NULL);
+	return html_iframe_get_params(c, node, iframe);
+}
 
-	return c->iframe;
+/** The page whose document a node is in, while that page is there */
+static html_content *page_of_node(dom_node *node)
+{
+	dom_document *doc = NULL;
+	html_content *htmlc = NULL;
+
+	if (node == NULL ||
+			dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+			doc == NULL)
+		return NULL;
+	if (dom_node_get_user_data(doc,
+			corestring_dom___ns_key_html_content_data,
+			(void **) &htmlc) != DOM_NO_ERR)
+		htmlc = NULL;
+	dom_node_unref(doc);
+	return htmlc;
+}
+
+/* exported interface documented in html/html.h */
+struct browser_window *html_iframe_window(dom_node *node, bool make)
+{
+	html_content *htmlc = page_of_node(node);
+	struct browser_window *window = NULL;
+	union content_msg_data msg_data;
+
+	/* the page's window: the one it is shown in, or loads in */
+	if (htmlc == NULL || !html_node_is_in_document(htmlc, node))
+		return NULL;
+	msg_data.iframe.node = node;
+	msg_data.iframe.make = make;
+	msg_data.iframe.window = &window;
+	content_broadcast(&htmlc->base, CONTENT_MSG_IFRAME, &msg_data);
+	return window;
+}
+
+/* exported interface documented in html/html.h */
+struct nsurl *html_iframe_page_url(dom_node *node)
+{
+	html_content *htmlc = page_of_node(node);
+
+	return htmlc != NULL ? content_get_url(&htmlc->base) : NULL;
+}
+
+/* exported interface documented in html/html.h */
+struct nsurl *html_iframe_page_base(dom_node *node)
+{
+	html_content *htmlc = page_of_node(node);
+
+	return htmlc != NULL ? htmlc->base_url : NULL;
+}
+
+/* exported interface documented in html/html.h */
+struct jsthread *html_iframe_page_thread(dom_node *node)
+{
+	html_content *htmlc = page_of_node(node);
+
+	return htmlc != NULL ? htmlc->jsthread : NULL;
+}
+
+/* exported interface documented in html/html.h */
+void html_iframe_loaded(dom_node *node)
+{
+	html_content *htmlc = page_of_node(node);
+
+	if (htmlc == NULL)
+		return;
+	if (htmlc->jsthread != NULL)
+		js_fire_event(htmlc->jsthread, "load", htmlc->document, node);
+	/* the page's load waited for its frames */
+	html_fire_load(htmlc);
 }
 
 /* exported function documented in html/html.h */
@@ -2361,24 +2412,6 @@ void html_frames_changed(struct hlcache_handle *h)
 {
 	if (h != NULL && content_get_type(h) == CONTENT_HTML)
 		html_fire_load((html_content *) hlcache_handle_get_content(h));
-}
-
-void html_fire_iframe_onload(hlcache_handle *parent_content,
-		dom_node *iframe_node)
-{
-	html_content *htmlc;
-
-	if (parent_content == NULL || iframe_node == NULL)
-		return;
-	if (content_get_type(parent_content) != CONTENT_HTML)
-		return;
-
-	htmlc = (html_content *)hlcache_handle_get_content(parent_content);
-	if (htmlc == NULL || htmlc->jsthread == NULL)
-		return;
-
-	js_fire_event(htmlc->jsthread, "load",
-		      htmlc->document, iframe_node);
 }
 
 /**

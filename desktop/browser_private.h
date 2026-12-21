@@ -444,6 +444,12 @@ nserror browser_window__reload_current_parameters(struct browser_window *bw);
 bool browser_window_frames_loading(struct browser_window *bw);
 
 /**
+ * The content whose document is the window's: its current content, or a
+ * frame's initial about:blank before that is ready
+ */
+struct hlcache_handle *browser_window_active_content(struct browser_window *bw);
+
+/**
  * The document a browser window shows to a page: its HTML content's, or
  * one parsed from an XML content's source (an SVG file in a frame).
  *

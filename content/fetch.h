@@ -201,6 +201,13 @@ nserror fetch_start_with_options(nsurl *url, nsurl *referer,
 const struct fetch_options *fetch_get_options(const struct fetch *fetch);
 
 /**
+ * Have a fetch's fetcher do what it can for it now, started first if it
+ * waits in the queue: for a fetch that answers at once (about:blank), whose
+ * answer is wanted before what called returns
+ */
+void fetch_poll_now(struct fetch *f);
+
+/**
  * Abort a fetch.
  */
 void fetch_abort(struct fetch *f);

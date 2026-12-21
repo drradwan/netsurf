@@ -27,6 +27,9 @@
 struct scrollbar_msg_data;
 struct content_html_iframe;
 struct content_html_frames;
+struct dom_node;
+struct box;
+struct hlcache_handle;
 
 /**
  * Create and open iframes for a browser window.
@@ -45,6 +48,34 @@ nserror browser_window_create_iframes(struct browser_window *bw);
  * \return NSERROR_OK or error code on faliure.
  */
 nserror browser_window_sync_iframes(struct browser_window *bw);
+
+/**
+ * Give an iframe element just inserted into a page its window at once
+ * (HTML, the iframe element's insertion steps), sent to its address
+ *
+ * \param bw    The browser window of the page
+ * \param page  The page: its current content, or the one that loads
+ * \param node  The iframe element
+ */
+nserror browser_window_iframe_inserted(struct browser_window *bw,
+		struct hlcache_handle *page, struct dom_node *node);
+
+/**
+ * The window of an iframe element of a window's page, or NULL
+ */
+struct browser_window *browser_window_iframe_of(struct browser_window *bw,
+		struct dom_node *node);
+
+/**
+ * Have a box show the window of its iframe element, if it has one
+ */
+void browser_window_iframe_show(struct browser_window *bw,
+		struct dom_node *node, struct box *box);
+
+/**
+ * A box that goes no longer shows its frame's window, which stays
+ */
+void browser_window_iframe_hide(struct box *box);
 
 /**
  * Recalculate iframe positions following a resize.

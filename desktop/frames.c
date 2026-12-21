@@ -34,11 +34,14 @@
 #include "utils/log.h"
 #include "utils/utils.h"
 #include "utils/nsurl.h"
+#include "utils/corestrings.h"
 #include "netsurf/content.h"
 #include "content/hlcache.h"
 #include "html/html.h"
 #include "html/box.h"
 #include "html/box_inspect.h"
+#include "html/box_construct.h"
+#include "html/html_save.h"
 
 #include "desktop/browser_private.h"
 #include "desktop/frames.h"
@@ -196,7 +199,7 @@ nserror browser_window_invalidate_iframe(struct browser_window *bw)
 
 
 /** Send an iframe to its address */
-static nserror iframe_navigate(struct browser_window *bw,
+static nserror iframe_navigate(struct hlcache_handle *page,
 		struct browser_window *window, struct content_html_iframe *cur)
 {
 	struct nsurl *url = cur->url;
@@ -208,18 +211,36 @@ static nserror iframe_navigate(struct browser_window *bw,
 		nsurl_unref(window->srcdoc_url);
 	window->srcdoc_url = cur->srcdoc ? nsurl_ref(url) : NULL;
 	return browser_window_navigate(window, url,
-			hlcache_handle_get_url(bw->current_content),
-			BW_NAVIGATE_UNVERIFIABLE, NULL, NULL,
-			bw->current_content);
+			hlcache_handle_get_url(page),
+			BW_NAVIGATE_UNVERIFIABLE, NULL, NULL, page);
 }
 
 
-/** Make the window of an iframe of the page, not yet sent anywhere */
-static struct browser_window *
-iframe_add(struct browser_window *bw, struct content_html_iframe *cur)
+/** Put a frame's window where its box is, or nowhere when it has none */
+static void iframe_place(struct browser_window *window)
+{
+	struct rect rect = { 0, 0, 0, 0 };
+
+	if (window->box != NULL)
+		box_bounds(window->box, &rect);
+	browser_window_set_position(window, rect.x0, rect.y0);
+	browser_window_set_dimensions(window, rect.x1 - rect.x0,
+			rect.y1 - rect.y0);
+}
+
+
+/**
+ * Make the window of an iframe element of the page, not yet sent anywhere
+ *
+ * It is the element's, whether a box shows it or not (HTML, the iframe
+ * element: its insertion steps make it). Once the element leaves the page
+ * script finds no window for it (html_iframe_window()), and the next
+ * browser_window_sync_iframes() frees it.
+ */
+static struct browser_window *iframe_add(struct browser_window *bw,
+		dom_node *node, struct content_html_iframe *cur)
 {
 	struct browser_window **iframes, *window;
-	struct rect rect;
 
 	window = calloc(1, sizeof(*window));
 	if (window == NULL)
@@ -249,17 +270,10 @@ iframe_add(struct browser_window *bw, struct content_html_iframe *cur)
 		window->name = strdup(cur->name);
 
 	/* linking: the element hears the window's loads */
-	window->box = cur->box;
 	window->parent = bw;
-	window->box->iframe = window;
-	if (cur->box->node != NULL)
-		window->iframe_node = dom_node_ref(cur->box->node);
-
-	/* iframe dimensions */
-	box_bounds(window->box, &rect);
-	browser_window_set_position(window, rect.x0, rect.y0);
-	browser_window_set_dimensions(window, rect.x1 - rect.x0,
-			rect.y1 - rect.y0);
+	window->iframe_node = dom_node_ref(node);
+	browser_window_iframe_show(bw, node, box_for_node(node));
+	iframe_place(window);
 	return window;
 }
 
@@ -282,95 +296,214 @@ static void iframe_free(struct browser_window *window)
 }
 
 
+/** The node after one in tree order, referenced; the one given is unref'd */
+static dom_node *next_in_tree(dom_node *node)
+{
+	dom_node *next = NULL;
+
+	if (dom_node_get_first_child(node, &next) == DOM_NO_ERR &&
+			next != NULL) {
+		dom_node_unref(node);
+		return next;
+	}
+	while (node != NULL) {
+		next = NULL;
+		if (dom_node_get_next_sibling(node, &next) == DOM_NO_ERR &&
+				next != NULL) {
+			dom_node_unref(node);
+			return next;
+		}
+		next = NULL;
+		if (dom_node_get_parent_node(node, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(node);
+		node = next;
+	}
+	return NULL;
+}
+
+
+/** Whether a node is an iframe element */
+static bool is_iframe(dom_node *node)
+{
+	dom_html_element_type type;
+	dom_node_type kind;
+
+	return dom_node_get_node_type(node, &kind) == DOM_NO_ERR &&
+			kind == DOM_ELEMENT_NODE &&
+			dom_html_element_get_tag_type(node, &type) ==
+					DOM_NO_ERR &&
+			type == DOM_HTML_ELEMENT_TYPE_IFRAME;
+}
+
+
+/**
+ * Give an iframe element of a page of the window, the current one or the
+ * one that loads, its window, at the address it asks for; *added tells
+ * whether the window is new
+ */
+static nserror iframe_update(struct browser_window *bw,
+		struct hlcache_handle *page, dom_node *node, bool *added)
+{
+	struct content_html_iframe cur;
+	struct browser_window *window;
+	nserror ret;
+
+	ret = html_get_iframe_params(page, node, &cur);
+	if (ret != NSERROR_OK)
+		return ret;
+	window = browser_window_iframe_of(bw, node);
+	if (window == NULL) {
+		window = iframe_add(bw, node, &cur);
+		if (window == NULL) {
+			html_iframe_params_fini(&cur);
+			return NSERROR_NOMEM;
+		}
+		*added = true;
+	} else if (window->box == NULL) {
+		/* shown again */
+		browser_window_iframe_show(bw, node, box_for_node(node));
+		if (window->box != NULL)
+			iframe_place(window);
+	}
+	if (cur.url != NULL && (window->iframe_url == NULL ||
+			!nsurl_compare(window->iframe_url, cur.url,
+					NSURL_COMPLETE))) {
+		ret = iframe_navigate(page, window, &cur);
+		/* a new frame of no src (or about:blank) has its document
+		 * when its insertion returns: the initial about:blank, which
+		 * it keeps (HTML, "create a new child navigable") */
+		if (ret == NSERROR_OK && *added && !cur.srcdoc &&
+				nsurl_compare(cur.url,
+					corestring_nsurl_about_blank,
+					NSURL_COMPLETE)) {
+			while (window->loading_content != NULL &&
+					hlcache_handle_load_now(
+						window->loading_content) ==
+					NSERROR_NEED_DATA)
+				;
+		}
+	}
+	html_iframe_params_fini(&cur);
+	return ret;
+}
+
+
+/** Whether a window shows an html page, whose iframes may have windows */
+static bool has_iframes(struct browser_window *bw)
+{
+	return bw != NULL && bw->iframes_made &&
+			bw->current_content != NULL &&
+			content_get_type(bw->current_content) == CONTENT_HTML;
+}
+
+
+/* exported function documented in desktop/frames.h */
+struct browser_window *browser_window_iframe_of(struct browser_window *bw,
+		dom_node *node)
+{
+	int index;
+
+	for (index = 0; bw != NULL && index < bw->iframe_count; index++)
+		if (bw->iframes[index]->iframe_node == node)
+			return bw->iframes[index];
+	return NULL;
+}
+
+
+/* exported function documented in desktop/frames.h */
+void browser_window_iframe_show(struct browser_window *bw, dom_node *node,
+		struct box *box)
+{
+	struct browser_window *window = browser_window_iframe_of(bw, node);
+
+	if (window == NULL || box == NULL || (box->flags & IFRAME) == 0)
+		return;
+	if (window->box != NULL && window->box != box &&
+			window->box->iframe == window)
+		window->box->iframe = NULL;
+	window->box = box;
+	box->iframe = window;
+}
+
+
+/* exported function documented in desktop/frames.h */
+void browser_window_iframe_hide(struct box *box)
+{
+	if (box->iframe != NULL && box->iframe->box == box)
+		box->iframe->box = NULL;
+	box->iframe = NULL;
+}
+
+
+/* exported function documented in desktop/frames.h */
+nserror browser_window_iframe_inserted(struct browser_window *bw,
+		struct hlcache_handle *page, dom_node *node)
+{
+	bool added = false;
+	nserror ret;
+
+	if (browser_window_iframe_of(bw, node) != NULL)
+		return NSERROR_OK;
+	ret = iframe_update(bw, page, node, &added);
+	if (added && page == bw->current_content)
+		browser_window_recalculate_iframes(bw);
+	return ret;
+}
+
+
 /* exported function documented in desktop/frames.h */
 nserror browser_window_create_iframes(struct browser_window *bw)
 {
-	nserror ret = NSERROR_OK;
-	struct content_html_iframe *cur;
-	int first = bw->iframe_count;
-	int index;
-
 	bw->iframes_made = true;
-
-	/* only html contents can have iframes */
-	if (content_get_type(bw->current_content) != CONTENT_HTML) {
-		return NSERROR_OK;
-	}
-
-	for (cur = html_get_iframe(bw->current_content); cur; cur = cur->next)
-		if (cur->box->iframe == NULL && iframe_add(bw, cur) == NULL)
-			return NSERROR_NOMEM;
-
-	/* calculate dimensions */
-	browser_window_update_extent(bw);
-	browser_window_recalculate_iframes(bw);
-
-	/* fetch iframes' content */
-	for (index = first; index < bw->iframe_count; index++) {
-		struct browser_window *window = bw->iframes[index];
-
-		for (cur = html_get_iframe(bw->current_content); cur;
-				cur = cur->next)
-			if (cur->box == window->box && cur->url != NULL)
-				ret = iframe_navigate(bw, window, cur);
-	}
-
-	return ret;
+	return browser_window_sync_iframes(bw);
 }
 
 
 /* exported function documented in desktop/frames.h */
 nserror browser_window_sync_iframes(struct browser_window *bw)
 {
-	struct content_html_iframe *cur;
+	nserror ret = NSERROR_OK;
+	bool added = false, went = false;
+	dom_node *node;
 	int index;
 
-	if (bw == NULL || !bw->iframes_made || bw->current_content == NULL ||
-			content_get_type(bw->current_content) != CONTENT_HTML)
+	if (!has_iframes(bw))
 		return NSERROR_OK;
 
-	/* the windows of iframes whose element has no box any more */
+	/* the windows of iframes no longer in the page */
 	for (index = 0; index < bw->iframe_count;) {
 		struct browser_window *window = bw->iframes[index];
 
-		if (window->box == NULL) {
+		if (html_iframe_window(window->iframe_node, false) != window) {
 			bw->iframes[index] = bw->iframes[--bw->iframe_count];
 			iframe_free(window);
+			went = true;
 		} else {
 			index++;
 		}
 	}
 
-	/* new iframes, and those sent elsewhere */
-	index = bw->iframe_count;
-	for (cur = html_get_iframe(bw->current_content); cur; cur = cur->next) {
-		if (cur->box->iframe == NULL) {
-			if (iframe_add(bw, cur) == NULL)
-				return NSERROR_NOMEM;
-		} else if (cur->url != NULL &&
-				(cur->box->iframe->iframe_url == NULL ||
-				 !nsurl_compare(cur->box->iframe->iframe_url,
-					cur->url, NSURL_COMPLETE))) {
-			iframe_navigate(bw, cur->box->iframe, cur);
-		}
+	/* every iframe of the page, shown or not: new ones, those sent
+	 * elsewhere, those shown again */
+	node = (dom_node *) html_get_document(bw->current_content);
+	if (node != NULL)
+		dom_node_ref(node);
+	for (; node != NULL; node = next_in_tree(node)) {
+		if (is_iframe(node) && ret == NSERROR_OK)
+			ret = iframe_update(bw, bw->current_content, node,
+					&added);
 	}
-	if (index == bw->iframe_count) {
+
+	if (added) {
+		browser_window_update_extent(bw);
+		browser_window_recalculate_iframes(bw);
+	}
+	if (went) {
 		/* a frame that went may have been all the load waited for */
 		html_frames_changed(bw->current_content);
-		return NSERROR_OK;
 	}
-
-	browser_window_update_extent(bw);
-	browser_window_recalculate_iframes(bw);
-	for (; index < bw->iframe_count; index++) {
-		struct browser_window *window = bw->iframes[index];
-
-		for (cur = html_get_iframe(bw->current_content); cur;
-				cur = cur->next)
-			if (cur->box == window->box && cur->url != NULL)
-				iframe_navigate(bw, window, cur);
-	}
-	return NSERROR_OK;
+	return ret;
 }
 
 
