@@ -126,4 +126,11 @@ void request_headers_free(struct request_headers *headers);
 /** Scheme, host and port of a URL as text to free; "null" for a file */
 char *request_origin(struct nsurl *url);
 
+/**
+ * Whether a page at client may have what is at url: the same scheme, host
+ * and port (HTML, 7.1.1 origins), or for a file one beside or below it;
+ * data:, about: and others have an origin of their own
+ */
+bool request_same_origin(struct nsurl *client, struct nsurl *url);
+
 #endif

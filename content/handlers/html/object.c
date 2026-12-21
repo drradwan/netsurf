@@ -38,6 +38,7 @@
 #include "content/hlcache.h"
 #include "content/llcache.h"
 #include "content/content.h"
+#include "content/request.h"
 #include "css/utils.h"
 #include "desktop/scrollbar.h"
 #include "desktop/gui_internal.h"
@@ -1229,7 +1230,8 @@ int html_object_height(const css_unit_ctx *unit_len_ctx,
 
 
 /* exported interface documented in html/object.h */
-struct dom_document *html_object_get_document(struct dom_node *element)
+struct dom_document *html_object_get_document(struct dom_node *element,
+		struct nsurl *client)
 {
 	struct content_html_object *o;
 	html_content *html = NULL;
@@ -1248,6 +1250,10 @@ struct dom_document *html_object_get_document(struct dom_node *element)
 		if (o->node != element || o->retired || o->loading ||
 				o->content == NULL)
 			continue;
+		/* another site's document is not the page's to see */
+		if (!request_same_origin(client,
+				hlcache_handle_get_url(o->content)))
+			return NULL;
 		if (content_get_type(o->content) == CONTENT_HTML)
 			return html_get_document(o->content);
 		if (o->document == NULL)

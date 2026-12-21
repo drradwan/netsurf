@@ -156,8 +156,11 @@ bool html_object_is_document(struct hlcache_handle *object);
  * content's, or the object's own of an XML content (an SVG file)
  *
  * \param element An object element of an HTML content's document
+ * \param client The address of the page that asks
  * \return The document, which the object keeps (no reference given), or NULL
+ *         (none yet, or not the page's origin)
  */
-struct dom_document *html_object_get_document(struct dom_node *element);
+struct dom_document *html_object_get_document(struct dom_node *element,
+		struct nsurl *client);
 
 #endif

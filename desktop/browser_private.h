@@ -430,13 +430,22 @@ typedef nserror (*browser_window_query_callback)(bool proceed, void *pw);
 nserror browser_window__reload_current_parameters(struct browser_window *bw);
 
 /**
- * The document a browser window shows: its HTML content's, or one parsed
- * from an XML content's source (an SVG file in a frame).
+ * Whether a frame of a browser window's page is still loading, which holds
+ * up the page's load event (HTML, "delay the load event": an iframe's
+ * navigation does)
+ */
+bool browser_window_frames_loading(struct browser_window *bw);
+
+/**
+ * The document a browser window shows to a page: its HTML content's, or
+ * one parsed from an XML content's source (an SVG file in a frame).
  *
  * \param bw The browser window
+ * \param client The address of the page that asks
  * \return The document, which the window keeps (no reference given), or
- *         NULL when its content is not a document
+ *         NULL when its content is not a document or not the page's origin
  */
-struct dom_document *browser_window_get_document(struct browser_window *bw);
+struct dom_document *browser_window_get_document(struct browser_window *bw,
+		struct nsurl *client);
 
 #endif

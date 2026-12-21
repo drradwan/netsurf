@@ -327,6 +327,18 @@ static bool may_read_file(struct nsurl *client, struct nsurl *url)
 			strstr(to, "/../") == NULL;
 }
 
+/* exported interface documented in content/request.h */
+bool request_same_origin(struct nsurl *client, struct nsurl *url)
+{
+	if (client == NULL || url == NULL)
+		return false;
+	if (is_same_origin(client, url))
+		return true;
+	return nsurl_get_scheme_type(client) == NSURL_SCHEME_FILE &&
+			nsurl_get_scheme_type(url) == NSURL_SCHEME_FILE &&
+			may_read_file(client, url);
+}
+
 /** Ports of services that a page must not talk to (Fetch 2.9) */
 static bool is_bad_port(struct nsurl *url)
 {

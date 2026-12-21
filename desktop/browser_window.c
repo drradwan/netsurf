@@ -48,6 +48,7 @@
 #include "content/hlcache.h"
 #include "content/urldb.h"
 #include "content/content_debug.h"
+#include "content/request.h"
 
 #include "html/html.h"
 #include "html/form_internal.h"
@@ -1002,6 +1003,10 @@ browser_window_content_done(struct browser_window *bw)
 		html_fire_iframe_onload(bw->parent->current_content,
 				bw->iframe_node);
 	}
+
+	/* the page's load waited for its frames */
+	if (bw->parent != NULL && bw->parent->current_content != NULL)
+		html_frames_changed(bw->parent->current_content);
 
 	return NSERROR_OK;
 }
@@ -4023,11 +4028,32 @@ struct hlcache_handle *browser_window_get_content(struct browser_window *bw)
 
 
 /* exported interface documented in desktop/browser_private.h */
-struct dom_document *browser_window_get_document(struct browser_window *bw)
+bool browser_window_frames_loading(struct browser_window *bw)
+{
+	int i;
+
+	for (i = 0; i < bw->iframe_count; i++) {
+		struct browser_window *w = bw->iframes[i];
+
+		if (w->loading_content != NULL ||
+				(w->current_content != NULL &&
+				 content_get_status(w->current_content) !=
+				 CONTENT_STATUS_DONE))
+			return true;
+	}
+	return false;
+}
+
+/* exported interface documented in desktop/browser_private.h */
+struct dom_document *browser_window_get_document(struct browser_window *bw,
+		struct nsurl *client)
 {
 	struct hlcache_handle *h = bw->current_content;
 
-	if (h == NULL)
+	/* another site's document is not the page's to see (HTML, the
+	 * iframe element: contentDocument) */
+	if (h == NULL || !request_same_origin(client,
+			hlcache_handle_get_url(h)))
 		return NULL;
 	if (content_get_type(h) == CONTENT_HTML)
 		return html_get_document(h);

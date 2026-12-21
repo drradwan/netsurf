@@ -347,8 +347,11 @@ nserror browser_window_sync_iframes(struct browser_window *bw)
 			iframe_navigate(bw, cur->box->iframe, cur->url);
 		}
 	}
-	if (index == bw->iframe_count)
+	if (index == bw->iframe_count) {
+		/* a frame that went may have been all the load waited for */
+		html_frames_changed(bw->current_content);
 		return NSERROR_OK;
+	}
 
 	browser_window_update_extent(bw);
 	browser_window_recalculate_iframes(bw);

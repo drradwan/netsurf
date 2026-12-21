@@ -283,6 +283,14 @@ void html_fire_load(html_content *htmlc)
 			htmlc->content_loaded == false || htmlc->aborted ||
 			html_script_count_late(htmlc) != 0)
 		return;
+	/* the page's frames are made with its boxes, and it waits for them
+	 * (HTML, the iframe element: its navigation delays the load event) */
+	if (htmlc->base.status == CONTENT_STATUS_LOADING ||
+			(htmlc->bw != NULL &&
+			 hlcache_handle_get_content(htmlc->bw->current_content) ==
+			 &htmlc->base &&
+			 browser_window_frames_loading(htmlc->bw)))
+		return;
 	htmlc->load_fired = true;
 
 	/* fire a simple event named load at the Document's Window
@@ -361,6 +369,9 @@ static void html_box_convert_done(html_content *c, bool success)
 	html_destroy_parser(c);
 
 	content_set_ready(&c->base);
+
+	/* the frames are there now (made as the window heard READY) */
+	html_fire_load(c);
 
 	html_proceed_to_done(c);
 
@@ -2339,6 +2350,13 @@ struct content_html_iframe *html_get_iframe(hlcache_handle *h)
 }
 
 /* exported function documented in html/html.h */
+/* exported interface documented in html/html.h */
+void html_frames_changed(struct hlcache_handle *h)
+{
+	if (h != NULL && content_get_type(h) == CONTENT_HTML)
+		html_fire_load((html_content *) hlcache_handle_get_content(h));
+}
+
 void html_fire_iframe_onload(hlcache_handle *parent_content,
 		dom_node *iframe_node)
 {

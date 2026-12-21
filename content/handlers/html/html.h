@@ -205,6 +205,12 @@ struct content_html_iframe *html_get_iframe(struct hlcache_handle *h);
  * \param parent_content  The parent html content handle
  * \param iframe_node     The iframe DOM element to fire load on
  */
+/**
+ * A frame of the page finished loading or went: the page's load event may
+ * be due (it waits for its frames)
+ */
+void html_frames_changed(struct hlcache_handle *h);
+
 void html_fire_iframe_onload(struct hlcache_handle *parent_content,
 		struct dom_node *iframe_node);
 
