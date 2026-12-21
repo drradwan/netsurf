@@ -29,6 +29,7 @@
 
 #include "utils/log.h"
 #include "utils/utf8.h"
+#include "utils/nscolour.h"
 #include "netsurf/browser_window.h"
 #include "netsurf/plotters.h"
 
@@ -104,6 +105,7 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 	int padding;
 	int scroll = 0;
 	bool caret = false;
+	bool selected;
 	struct redraw_context ctx = {
 		.interactive = true,
 		.background_images = true,
@@ -115,6 +117,7 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 	if (fbtk_get_caret(widget, &caret_x, &caret_y, &caret_h)) {
 		caret = true;
 	}
+	selected = caret && widget->u.text.selected && widget->u.text.len > 0;
 
 	root = fbtk_get_root_widget(widget);
 
@@ -152,6 +155,19 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 			x +=  scroll;
 		}
 
+		if (selected) {
+			nsfb_bbox_t shown = {
+				.x0 = x,
+				.y0 = bbox.y0 + padding,
+				.x1 = x + widget->u.text.width,
+				.y1 = bbox.y1 - padding,
+			};
+			nsfb_plot_rectangle_fill(root->u.root.fb, &shown,
+					nscolours[NSCOLOUR_SEL_BG] | 0xFF000000);
+			font_style.background = nscolours[NSCOLOUR_SEL_BG];
+			font_style.foreground = nscolours[NSCOLOUR_SEL_FG];
+		}
+
 		/* Call the fb text plotting, baseline is 3/4 down the font */
 		ctx.plot->text(&ctx,
 			       &font_style,
@@ -160,7 +176,7 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 			       widget->u.text.len);
 	}
 
-	if (caret) {
+	if (caret && !selected) {
 		/* This widget has caret, so render it */
 		nsfb_t *nsfb = fbtk_get_nsfb(widget);
 		nsfb_bbox_t line;
@@ -305,6 +321,36 @@ static bool is_continued(const fbtk_widget_t *widget, int idx)
 			(widget->u.text.text[idx] & 0xc0) == 0x80;
 }
 
+/** Whether a key, pressed with these modifiers, types a character */
+static bool value_is_typed(int value, fbtk_modifier_type modifier)
+{
+	if (modifier & (FBTK_MOD_LCTRL | FBTK_MOD_RCTRL))
+		return false;
+	int ucs4 = fbtk_keycode_to_ucs4(value, modifier);
+
+	/* not Backspace, Tab, Return or Escape */
+	return ucs4 >= ' ' && ucs4 != 127;
+}
+
+/** Whether a key ends the selection of all the text: what is typed, deleting,
+ * and moving the caret, but not a modifier or Ctrl+A */
+static bool select_ends(fbtk_widget_t *widget, int value,
+		fbtk_modifier_type modifier)
+{
+	(void) widget;
+	switch (value) {
+	case NSFB_KEY_BACKSPACE:
+	case NSFB_KEY_DELETE:
+	case NSFB_KEY_LEFT:
+	case NSFB_KEY_RIGHT:
+	case NSFB_KEY_HOME:
+	case NSFB_KEY_END:
+		return true;
+	default:
+		return value_is_typed(value, modifier);
+	}
+}
+
 /** Routine called when text events occour in writeable widget.
  *
  * @param widget The widget reciving input events.
@@ -336,6 +382,29 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	}
 
 	value = cbi->event->value.keycode;
+
+	if (cbi->event->type == NSFB_EVENT_KEY_DOWN && widget->u.text.selected &&
+			select_ends(widget, value, modifier)) {
+		widget->u.text.selected = false;
+		if (value == NSFB_KEY_BACKSPACE || value == NSFB_KEY_DELETE ||
+				value_is_typed(value, modifier)) {
+			/* what is typed replaces it */
+			widget->u.text.idx = 0;
+			widget->u.text.len = 0;
+			widget->u.text.text[0] = '\0';
+			widget->u.text.width = 0;
+			caret_moved = true;
+			if (!value_is_typed(value, modifier))
+				goto moved;
+		} else {
+			/* the caret goes to the end it is moved to */
+			widget->u.text.idx = (value == NSFB_KEY_LEFT ||
+					value == NSFB_KEY_HOME) ?
+					0 : widget->u.text.len;
+			caret_moved = true;
+			goto moved;
+		}
+	}
 
 	if (cbi->event->type != NSFB_EVENT_KEY_DOWN) {
 		switch (value) {
@@ -382,8 +451,11 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		break;
 
 	case NSFB_KEY_RETURN:
+		/* done with: the next click into it selects all again */
+		widget->u.text.selected = false;
+		fbtk_set_caret(widget, false, 0, 0, 0, NULL);
 		widget->u.text.enter(widget->u.text.pw, widget->u.text.text);
-		break;
+		return 0;
 
 	case NSFB_KEY_RIGHT:
 		if (widget->u.text.idx < widget->u.text.len) {
@@ -456,7 +528,12 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	default:
 		if (modifier & FBTK_MOD_LCTRL || modifier & FBTK_MOD_RCTRL) {
 			/* CTRL pressed, don't enter any text */
-			if (value == NSFB_KEY_u) {
+			if (value == NSFB_KEY_a) {
+				/* CTRL+A: select all */
+				widget->u.text.idx = widget->u.text.len;
+				widget->u.text.selected = true;
+				caret_moved = true;
+			} else if (value == NSFB_KEY_u) {
 				/* CTRL+U: clear writable */
 				widget->u.text.idx = 0;
 				widget->u.text.len = 0;
@@ -495,6 +572,7 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		break;
 	}
 
+moved:
 	if (caret_moved) {
 		fb_font_width(&font_style, widget->u.text.text,
 				widget->u.text.idx, &widget->u.text.idx_offset);
@@ -523,16 +601,28 @@ text_input_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	int fh;
 	int border;
 	size_t idx;
+	int c_x, c_y, c_h;
+
+	if (cbi->event == NULL || cbi->event->type != NSFB_EVENT_KEY_DOWN)
+		return 0;
 
 	fb_text_font_style(widget, &fh, &border, &font_style);
 
-	widget->u.text.idx = widget->u.text.len;
-
-	fb_font_position(&font_style, widget->u.text.text,
-			widget->u.text.len, cbi->x - border,
-			&idx,
-			&widget->u.text.idx_offset);
-	widget->u.text.idx = idx;
+	if (!fbtk_get_caret(widget, &c_x, &c_y, &c_h)) {
+		/* A click into it: all of it, for what is typed to replace */
+		widget->u.text.idx = widget->u.text.len;
+		widget->u.text.selected = true;
+		fb_font_width(&font_style, widget->u.text.text,
+				widget->u.text.idx, &widget->u.text.idx_offset);
+	} else {
+		/* Once in it, a click puts the caret there */
+		widget->u.text.selected = false;
+		fb_font_position(&font_style, widget->u.text.text,
+				widget->u.text.len, cbi->x - border,
+				&idx,
+				&widget->u.text.idx_offset);
+		widget->u.text.idx = idx;
+	}
 	fbtk_set_caret(widget, true,
 			widget->u.text.idx_offset + border,
 			border,
@@ -553,6 +643,7 @@ text_input_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 static int
 text_input_strip_focus(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
+	widget->u.text.selected = false;
 	fbtk_set_caret(widget, false, 0, 0, 0, NULL);
 
 	return 0;
