@@ -386,16 +386,19 @@ void browser_window_recalculate_iframes(struct browser_window *bw)
 /* exported function documented in desktop/frames.h */
 nserror browser_window_destroy_iframes(struct browser_window *bw)
 {
-	int i;
+	struct browser_window **iframes = bw->iframes;
+	int i, n = bw->iframe_count;
 
-	if (bw->iframes != NULL) {
-		for (i = 0; i < bw->iframe_count; i++)
-			iframe_free(bw->iframes[i]);
-		free(bw->iframes);
-		bw->iframes = NULL;
-		bw->iframe_count = 0;
-	}
+	/* out of bw first: script that runs while one closes finds none of
+	 * them through bw */
+	bw->iframes = NULL;
+	bw->iframe_count = 0;
 	bw->iframes_made = false;
+	if (iframes != NULL) {
+		for (i = 0; i < n; i++)
+			iframe_free(iframes[i]);
+		free(iframes);
+	}
 	return NSERROR_OK;
 }
 

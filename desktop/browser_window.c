@@ -98,16 +98,19 @@ static nserror browser_window__navigate_internal(
  */
 static void browser_window_destroy_children(struct browser_window *bw)
 {
-	int i;
+	struct browser_window *children = bw->children;
+	int i, n = bw->rows * bw->cols;
 
-	if (bw->children) {
-		for (i = 0; i < (bw->rows * bw->cols); i++) {
-			browser_window_destroy_internal(&bw->children[i]);
+	/* out of bw first: script that runs while one closes finds none of
+	 * them through bw */
+	bw->children = NULL;
+	bw->rows = 0;
+	bw->cols = 0;
+	if (children) {
+		for (i = 0; i < n; i++) {
+			browser_window_destroy_internal(&children[i]);
 		}
-		free(bw->children);
-		bw->children = NULL;
-		bw->rows = 0;
-		bw->cols = 0;
+		free(children);
 	}
 }
 
@@ -1645,9 +1648,12 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 			 * window requires a new javascript thread object
 			 */
 			jsthread *thread;
+			/* the pages of a tab share its runtime, so that
+			 * frames reach each other's windows */
+			struct jsheap *heap = browser_window_get_root(bw)->jsheap;
 			assert(bw->loading_content == c);
 
-			if (js_newthread(bw->jsheap,
+			if (heap != NULL && js_newthread(heap,
 					 bw,
 					 hlcache_handle_get_content(c),
 					 &thread) == NSERROR_OK) {
@@ -1878,6 +1884,9 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 {
 	assert(bw);
 
+	/* a WindowProxy of it that script keeps is closed from now on, also
+	 * while its frames and page close and their script runs */
+	js_window_gone(bw);
 	browser_window_destroy_children(bw);
 	browser_window_destroy_iframes(bw);
 
@@ -3165,6 +3174,13 @@ browser_window_create(enum browser_window_create_flags flags,
 		return err;
 	}
 
+	/* the tab's javascript runtime, its frames' too */
+	err = js_newheap(nsoption_int(script_timeout), &ret->jsheap);
+	if (err != NSERROR_OK) {
+		browser_window_destroy(ret);
+		return err;
+	}
+
 	/* window characteristics */
 	ret->browser_window_type = BROWSER_WINDOW_NORMAL;
 	ret->scrolling = BW_SCROLLING_YES;
@@ -3232,11 +3248,6 @@ browser_window_initialise_common(enum browser_window_create_flags flags,
 {
 	nserror err;
 	assert(bw);
-
-	/* new javascript context for each window/(i)frame */
-	err = js_newheap(nsoption_int(script_timeout), &bw->jsheap);
-	if (err != NSERROR_OK)
-		return err;
 
 	if (flags & BW_CREATE_CLONE) {
 		assert(existing != NULL);

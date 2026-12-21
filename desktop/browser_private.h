@@ -274,8 +274,12 @@ struct browser_window {
 	} selection;
 	bool can_edit;
 
-	/** current javascript context */
+	/** the tab's javascript runtime, which all its frames' pages share
+	 * (the root browser window's only) */
 	struct jsheap *jsheap;
+	/** what script has of this window as a WindowProxy, if it has made one
+	 * (javascript/js.h js_window_gone()) */
+	void *js_window;
 
 	/** cache of the currently displayed status text. */
 	struct {

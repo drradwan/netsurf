@@ -758,6 +758,11 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv, jsthread **th
 #define CTX (thread->ctx)
 
 /* exported interface documented in js.h */
+void js_window_gone(struct browser_window *bw)
+{
+}
+
+/* exported interface documented in js.h */
 nserror js_closethread(jsthread *thread)
 {
 	/* We can always close down a thread, it might just confuse

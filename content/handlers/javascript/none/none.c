@@ -61,6 +61,10 @@ void js_destroythread(jsthread *thread)
 {
 }
 
+void js_window_gone(struct browser_window *bw)
+{
+}
+
 bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
 {
 	return true;

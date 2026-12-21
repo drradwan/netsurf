@@ -30,6 +30,7 @@ struct dom_document;
 struct dom_node;
 struct dom_element;
 struct dom_string;
+struct browser_window;
 
 /**
  * JavaScript interpreter heap
@@ -109,6 +110,13 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv, jsthread **th
  * \return NSERROR_OK on success, appropriate error otherwise
  */
 nserror js_closethread(jsthread *thread);
+
+/**
+ * A browser window goes: what script keeps of it as a window is closed
+ *
+ * \param bw The browser window, before it is freed
+ */
+void js_window_gone(struct browser_window *bw);
 
 /**
  * Destroy a javascript thread
