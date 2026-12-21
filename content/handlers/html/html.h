@@ -112,6 +112,13 @@ struct content_html_object {
 	bool retired; /**< Its box tree was replaced; see
 			   html_object_retire_objects(). */
 	bool kept; /**< Taken over by a new box, which may not show it yet */
+	/** An object element, told whether its data came (load) or not
+	 * (error), or NULL (a reference) */
+	struct dom_node *node;
+	/** load or error, waiting to be fired at node (scheduled) */
+	struct dom_string *event;
+	/** the document of an XML content, made when first asked for */
+	struct dom_document *document;
 };
 
 

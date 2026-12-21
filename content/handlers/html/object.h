@@ -142,4 +142,22 @@ int html_object_width(const struct css_unit_ctx *unit_len_ctx,
 int html_object_height(const struct css_unit_ctx *unit_len_ctx,
 		struct hlcache_handle *object);
 
+struct dom_node;
+struct dom_document;
+
+/**
+ * Whether an object shows a document (HTML or text), which has no natural
+ * dimensions of its own: its box is 300 by 150 CSS px unless styled
+ */
+bool html_object_is_document(struct hlcache_handle *object);
+
+/**
+ * The document an object element shows, once its data came: an HTML
+ * content's, or the object's own of an XML content (an SVG file)
+ *
+ * \param element An object element of an HTML content's document
+ * \return The document, which the object keeps (no reference given), or NULL
+ */
+struct dom_document *html_object_get_document(struct dom_node *element);
+
 #endif

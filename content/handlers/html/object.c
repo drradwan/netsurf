@@ -37,6 +37,7 @@
 #include "netsurf/misc.h"
 #include "content/hlcache.h"
 #include "content/llcache.h"
+#include "content/content.h"
 #include "css/utils.h"
 #include "desktop/scrollbar.h"
 #include "desktop/gui_internal.h"
@@ -47,6 +48,7 @@
 #include "html/box.h"
 #include "html/box_inspect.h"
 #include "html/object.h"
+#include "html/html_save.h"
 
 /* break reference loop */
 static void html_object_refresh(void *p);
@@ -235,6 +237,71 @@ static void html_object_layout_soon(html_content *c)
 }
 
 
+/** Fire an object element's load or error (scheduled callback) */
+static void html_object_tell(void *pw)
+{
+	struct content_html_object *o = pw;
+	dom_string *event = o->event;
+	dom_node *node = o->node;
+
+	if (event == NULL || node == NULL)
+		return;
+	o->event = NULL;
+	/* a handler can free the object, with a new data or a new page */
+	dom_node_ref(node);
+	fire_generic_dom_event(event, node, false, false);
+	dom_node_unref(node);
+	dom_string_unref(event);
+}
+
+/** The element an object's box is for, when it is told of loads */
+static struct dom_node *html_object_element(struct box *box, bool background)
+{
+	dom_html_element_type type;
+
+	if (background || box == NULL || box->node == NULL)
+		return NULL;
+	if (dom_html_element_get_tag_type(box->node, &type) != DOM_NO_ERR ||
+			type != DOM_HTML_ELEMENT_TYPE_OBJECT)
+		return NULL;
+	return dom_node_ref(box->node);
+}
+
+/**
+ * Have an object element told that its data came or did not, once the
+ * script that is running ends (HTML, the object element: queue an element
+ * task to fire load or error)
+ */
+static void html_object_will_tell(struct content_html_object *o, bool loaded)
+{
+	/* boxes get their element after html_fetch_object() */
+	if (o->node == NULL)
+		o->node = html_object_element(o->box, o->background);
+	if (o->node == NULL || o->event != NULL)
+		return;
+	o->event = dom_string_ref(loaded ? corestring_dom_load :
+			corestring_dom_error);
+	guit->misc->schedule(0, html_object_tell, o);
+}
+
+/** Forget an object's element and the event it was to hear */
+static void html_object_forget_node(struct content_html_object *o)
+{
+	guit->misc->schedule(-1, html_object_tell, o);
+	if (o->event != NULL) {
+		dom_string_unref(o->event);
+		o->event = NULL;
+	}
+	if (o->node != NULL) {
+		dom_node_unref(o->node);
+		o->node = NULL;
+	}
+	if (o->document != NULL) {
+		dom_node_unref(o->document);
+		o->document = NULL;
+	}
+}
+
 /** An object is complete or failed */
 static void html_object_arrived(html_content *c, struct content_html_object *o)
 {
@@ -294,6 +361,7 @@ html_object_callback(hlcache_handle *object,
 			hlcache_handle_release(object);
 			o->content = NULL;
 			html_object_arrived(c, o);
+			html_object_will_tell(o, false);
 			html_object_failed(box, c, o->background);
 			break;
 		}
@@ -324,6 +392,7 @@ html_object_callback(hlcache_handle *object,
 
 	case CONTENT_MSG_DONE:
 		html_object_arrived(c, o);
+		html_object_will_tell(o, true);
 
 		html_object_done(box, object, o->background);
 
@@ -363,6 +432,7 @@ html_object_callback(hlcache_handle *object,
 		o->content = NULL;
 
 		html_object_arrived(c, o);
+		html_object_will_tell(o, false);
 
 		html_object_failed(box, c, o->background);
 
@@ -865,6 +935,7 @@ static void html_object_free_retired(void *pw)
 			}
 			hlcache_handle_release(victim->content);
 		}
+		html_object_forget_node(victim);
 		nsurl_unref(victim->url);
 		free(victim);
 	}
@@ -974,6 +1045,14 @@ static bool html_object_keep(html_content *c, nsurl *url, struct box *box,
 	object->kept = true;
 	object->box = box;
 	object->background = background;
+	if (object->node != NULL) {
+		/* an element that heard its load does not again */
+		dom_node *node = html_object_element(box, background);
+		if (node != NULL) {
+			dom_node_unref(object->node);
+			object->node = node;
+		}
+	}
 	if (object->loading && c->converting) {
 		object->active = true;
 		c->base.active++;
@@ -1001,6 +1080,7 @@ nserror html_object_free_objects(html_content *html)
 		}
 
 		html->object_list = victim->next;
+		html_object_forget_node(victim);
 		nsurl_unref(victim->url);
 		free(victim);
 	}
@@ -1063,6 +1143,7 @@ html_fetch_object(html_content *c,
 					object->permitted_types,
 					&object->content);
 	if (error != NSERROR_OK) {
+		html_object_forget_node(object);
 		nsurl_unref(object->url);
 		free(object);
 		return error != NSERROR_NOMEM;
@@ -1104,10 +1185,34 @@ static int html_object__size_to_device_px(
 			INTTOFIX(size), CSS_UNIT_PX)));
 }
 
+/* format fact; CSS 2.1 10.3.2 and 10.6.2: a replaced element without
+ * natural dimensions, such as a document, is 300px by 150px */
+#define DOCUMENT_OBJECT_WIDTH 300
+#define DOCUMENT_OBJECT_HEIGHT 150
+
+/* exported interface documented in html/object.h */
+bool html_object_is_document(struct hlcache_handle *object)
+{
+	content_type type = content_get_type(object);
+
+	return type == CONTENT_HTML || type == CONTENT_TEXTPLAIN;
+}
+
+/** A document object's default dimension, in device pixels */
+static int html_object__document_px(const css_unit_ctx *unit_len_ctx,
+		int css_px)
+{
+	return FIXTOINT(FROUND(css_unit_len2device_px(NULL, unit_len_ctx,
+			INTTOFIX(css_px), CSS_UNIT_PX)));
+}
+
 /* exported interface documented in html/object.h */
 int html_object_width(const css_unit_ctx *unit_len_ctx,
 		struct hlcache_handle *object)
 {
+	if (html_object_is_document(object))
+		return html_object__document_px(unit_len_ctx,
+				DOCUMENT_OBJECT_WIDTH);
 	return html_object__size_to_device_px(unit_len_ctx, object,
 			content_get_width(object));
 }
@@ -1116,6 +1221,39 @@ int html_object_width(const css_unit_ctx *unit_len_ctx,
 int html_object_height(const css_unit_ctx *unit_len_ctx,
 		struct hlcache_handle *object)
 {
+	if (html_object_is_document(object))
+		return html_object__document_px(unit_len_ctx,
+				DOCUMENT_OBJECT_HEIGHT);
 	return html_object__size_to_device_px(unit_len_ctx, object,
 			content_get_height(object));
+}
+
+
+/* exported interface documented in html/object.h */
+struct dom_document *html_object_get_document(struct dom_node *element)
+{
+	struct content_html_object *o;
+	html_content *html = NULL;
+	dom_document *owner = NULL;
+
+	if (dom_node_get_owner_document(element, &owner) != DOM_NO_ERR ||
+			owner == NULL)
+		return NULL;
+	dom_node_get_user_data(owner,
+			corestring_dom___ns_key_html_content_data, &html);
+	dom_node_unref(owner);
+	if (html == NULL)
+		return NULL;
+
+	for (o = html->object_list; o != NULL; o = o->next) {
+		if (o->node != element || o->retired || o->loading ||
+				o->content == NULL)
+			continue;
+		if (content_get_type(o->content) == CONTENT_HTML)
+			return html_get_document(o->content);
+		if (o->document == NULL)
+			o->document = content_xml_document(o->content);
+		return o->document;
+	}
+	return NULL;
 }

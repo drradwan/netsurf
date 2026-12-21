@@ -3452,7 +3452,9 @@ layout_line(struct box *first,
 
 			content_reformat(b->object, false, b->width, b->height);
 
-			if (htype == CSS_HEIGHT_AUTO)
+			/* a document scales to no ratio of its own */
+			if (htype == CSS_HEIGHT_AUTO &&
+					!html_object_is_document(b->object))
 				b->height = content_get_height(b->object);
 		}
 

@@ -24,7 +24,10 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <nsutils/time.h>
+#include <dom/dom.h>
+#include <dom/bindings/xml/xmlparser.h>
 
 #include "netsurf/inttypes.h"
 #include "utils/log.h"
@@ -1475,4 +1478,66 @@ nserror content_abort(struct content *c)
 
 	/* And for now, abort our llcache object */
 	return llcache_handle_abort(c->llcache);
+}
+
+
+/**
+ * Whether a content's type is an XML MIME type (MIME Sniffing, 4.6):
+ * text/xml, application/xml, or a subtype ending in +xml.
+ */
+static bool content_is_xml_type(struct hlcache_handle *h)
+{
+	lwc_string *mime = content_get_mime_type(h);
+	const char *s;
+	size_t len;
+	bool xml;
+
+	if (mime == NULL)
+		return false;
+	s = lwc_string_data(mime);
+	len = lwc_string_length(mime);
+	xml = (len == 8 && strncasecmp(s, "text/xml", 8) == 0) ||
+		(len == 15 && strncasecmp(s, "application/xml", 15) == 0) ||
+		(len > 4 && strncasecmp(s + len - 4, "+xml", 4) == 0);
+	lwc_string_unref(mime);
+	return xml;
+}
+
+static void content_xml_message(uint32_t severity, void *ctx,
+		const char *msg, ...)
+{
+	(void) severity;
+	(void) ctx;
+	NSLOG(netsurf, INFO, "xml document: %s", msg);
+}
+
+/* exported interface documented in content/content.h */
+struct dom_document *content_xml_document(struct hlcache_handle *h)
+{
+	dom_xml_parser *parser;
+	dom_document *doc = NULL;
+	const uint8_t *data;
+	size_t size;
+
+	if (h == NULL || !content_is_xml_type(h))
+		return NULL;
+	data = content_get_source_data(h, &size);
+	if (data == NULL)
+		return NULL;
+	parser = dom_xml_parser_create(NULL, NULL, content_xml_message, NULL,
+			&doc);
+	if (parser == NULL)
+		return NULL;
+	if (dom_xml_parser_parse_chunk(parser, (unsigned char *) data,
+			size) != DOM_XML_OK ||
+			dom_xml_parser_completed(parser) != DOM_XML_OK) {
+		/* not well-formed: no document (an XML parse error page
+		 * would be one, later) */
+		dom_xml_parser_destroy(parser);
+		if (doc != NULL)
+			dom_node_unref(doc);
+		return NULL;
+	}
+	dom_xml_parser_destroy(parser);
+	return doc;
 }

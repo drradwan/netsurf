@@ -539,4 +539,19 @@ bool content_exec(struct hlcache_handle *h, const char *src, size_t srclen);
  */
 bool content_saw_insecure_objects(struct hlcache_handle *h);
 
+struct dom_document;
+
+/**
+ * Make a document of an XML content (text/xml, application/xml, or a type
+ * ending in +xml, such as an SVG file), from its source.
+ *
+ * Each call parses again: every frame or object has a document of its own,
+ * though contents are shared.
+ *
+ * \param h The handle to the content
+ * \return A new document (a reference), or NULL when the content is not
+ *         XML or not well-formed
+ */
+struct dom_document *content_xml_document(struct hlcache_handle *h);
+
 #endif
