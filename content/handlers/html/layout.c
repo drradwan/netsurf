@@ -3222,6 +3222,7 @@ layout_line(struct box *first,
 					struct box *end = b->inline_end;
 
 					end->x = x;
+					end->width = 0;
 					end->height = b->height;
 					x += end->padding[RIGHT] +
 							end->border[RIGHT].width +
@@ -5584,8 +5585,9 @@ static void layout_calculate_descendant_bboxes(
 
 	if (box->type == BOX_INLINE_END) {
 		box = box->inline_end;
-		for (child = box->next; child;
-				child = child->next) {
+		/* Layout did not place an object's fallback, only its end */
+		for (child = lh__box_is_replace(box) ? box->inline_end :
+				box->next; child; child = child->next) {
 			if (child->type == BOX_FLOAT_LEFT ||
 					child->type == BOX_FLOAT_RIGHT)
 				continue;
@@ -5599,8 +5601,10 @@ static void layout_calculate_descendant_bboxes(
 		return;
 	}
 
-	if (box->flags & REPLACE_DIM)
-		/* Box's children aren't displayed if the box is replaced */
+	if (box->object || (box->flags & REPLACE_DIM))
+		/* Box's children aren't displayed if the box is replaced: an
+		 * object that came is laid out without its fallback, which may
+		 * have boxes no layout has given a width */
 		return;
 
 	for (child = box->children; child; child = child->next) {
@@ -5610,13 +5614,17 @@ static void layout_calculate_descendant_bboxes(
 
 		layout_calculate_descendant_bboxes(unit_len_ctx, child);
 
-		if (box->style && css_computed_overflow_x(box->style) ==
+		if (!(box->style && css_computed_overflow_x(box->style) ==
 				CSS_OVERFLOW_HIDDEN &&
 				css_computed_overflow_y(box->style) ==
-				CSS_OVERFLOW_HIDDEN)
-			continue;
+				CSS_OVERFLOW_HIDDEN))
+			layout_update_descendant_bbox(unit_len_ctx, box,
+					child, 0, 0);
 
-		layout_update_descendant_bbox(unit_len_ctx, box, child, 0, 0);
+		/* As layout_line, on at a replaced inline's end */
+		if (child->type == BOX_INLINE && child->inline_end &&
+				lh__box_is_replace(child))
+			child = child->inline_end->prev;
 	}
 
 	for (child = box->float_children; child; child = child->next_float) {
