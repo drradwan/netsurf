@@ -1546,8 +1546,14 @@ static void html_destroy(struct content *c)
 	html_destroy_parser(html);
 
 	if (html->document != NULL) {
-		/* script can keep it for longer */
+		void *old_node_data;
+
+		/* script can keep it for longer: then it is of no content */
 		dom_document_set_mutation_interest(html->document, NULL, NULL);
+		dom_document_set_default_actions(html->document, NULL, NULL);
+		dom_node_set_user_data(html->document,
+				corestring_dom___ns_key_html_content_data,
+				NULL, NULL, &old_node_data);
 		dom_node_unref(html->document);
 		html->document = NULL;
 	}
