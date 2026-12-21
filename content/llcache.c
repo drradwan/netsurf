@@ -4265,18 +4265,26 @@ const char *llcache_handle_get_header(const llcache_handle *handle,
 		const char *key)
 {
 	const llcache_object *object = handle->object;
+	const char *value = NULL;
+	bool last;
 	size_t i;
 
 	if (object == NULL)
 		return NULL;
 
-	/* About as trivial as possible */
+	/* Of a Content-Type said more than once the last counts (Fetch,
+	 * "extract a MIME type"), as in browsers: some servers add one after
+	 * their default. Of other headers the first. */
+	last = strcasecmp(key, "Content-Type") == 0;
 	for (i = 0; i < object->num_headers; i++) {
-		if (strcasecmp(key, object->headers[i].name) == 0)
-			return object->headers[i].value;
+		if (strcasecmp(key, object->headers[i].name) == 0) {
+			value = object->headers[i].value;
+			if (!last)
+				break;
+		}
 	}
 
-	return NULL;
+	return value;
 }
 
 /* See llcache.h for documentation */
