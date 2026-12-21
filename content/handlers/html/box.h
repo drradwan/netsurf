@@ -94,8 +94,10 @@ typedef enum {
 				 * aspect-ratio: see html_object_done() */
 	RATIO_HINT  = 1 << 16,	/* that is by the attributes of an image, whose
 				 * own ratio goes before it */
-	PENDING_DIM = 1 << 17	/* REPLACE_DIM until the image comes or fails:
+	PENDING_DIM = 1 << 17,	/* REPLACE_DIM until the image comes or fails:
 				 * one side is set, the other is 0 till then */
+	TABLE_CAPTION = 1 << 18	/* a block of display: table-caption; in a
+				 * table, after its row groups (box_normalise) */
 } box_flags;
 
 

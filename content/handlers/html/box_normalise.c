@@ -478,7 +478,8 @@ box_normalise_table_spans(struct box *table,
 	/* Scan table, filling in width and height of table cells with
 	 * colspan = 0 and rowspan = 0. Also generate empty cells */
 	for (table_row_group = table->children;
-	     table_row_group != NULL;
+	     table_row_group != NULL &&
+	     table_row_group->type == BOX_TABLE_ROW_GROUP;
 	     table_row_group = table_row_group->next) {
 
 		group_rows_left = table_row_group->rows;
@@ -625,6 +626,7 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
 	css_computed_style *style;
 	struct columns col_info;
 	nscss_select_ctx ctx;
+	struct box *captions = NULL, *caption_last = NULL;
 
 	assert(table != NULL);
 	assert(table->type == BOX_TABLE);
@@ -648,6 +650,31 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
 
 	for (child = table->children; child != NULL; child = next_child) {
 		next_child = child->next;
+		if (child->type == BOX_BLOCK &&
+				(child->flags & TABLE_CAPTION)) {
+			/* Captions go after the row groups, out of the
+			 * grid (CSS 2.1 17.4) */
+			if (child->prev != NULL)
+				child->prev->next = child->next;
+			else
+				table->children = child->next;
+			if (child->next != NULL)
+				child->next->prev = child->prev;
+			else
+				table->last = child->prev;
+			child->prev = caption_last;
+			child->next = NULL;
+			if (caption_last != NULL)
+				caption_last->next = child;
+			else
+				captions = child;
+			caption_last = child;
+			if (box_normalise_block(child, root, c) == false) {
+				free(col_info.spans);
+				return false;
+			}
+			continue;
+		}
 		switch (child->type) {
 		case BOX_TABLE_ROW_GROUP:
 			/* ok */
@@ -697,7 +724,8 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
 
 			while (child != NULL && (
 					child->type == BOX_FLEX ||
-					child->type == BOX_BLOCK ||
+					(child->type == BOX_BLOCK &&
+					 !(child->flags & TABLE_CAPTION)) ||
 					child->type == BOX_INLINE_CONTAINER ||
 					child->type == BOX_TABLE ||
 					child->type == BOX_TABLE_ROW ||
@@ -802,6 +830,12 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
 		table->children = table->last = row_group;
 
 		table->rows = 1;
+	}
+
+	if (captions != NULL) {
+		captions->prev = table->last;
+		table->last->next = captions;
+		table->last = caption_last;
 	}
 
 	if (box_normalise_table_spans(table, root, col_info.spans, c) == false) {

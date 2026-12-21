@@ -376,7 +376,9 @@ static void layout_minmax_table(struct box *table,
 	}
 
 	/* 1st pass: consider cells with colspan 1 only */
-	for (row_group = table->children; row_group; row_group =row_group->next)
+	for (row_group = table->children; row_group &&
+			row_group->type == BOX_TABLE_ROW_GROUP;
+			row_group = row_group->next)
 	for (row = row_group->children; row; row = row->next)
 	for (cell = row->children; cell; cell = cell->next) {
 		assert(cell->type == BOX_TABLE_CELL);
@@ -402,7 +404,9 @@ static void layout_minmax_table(struct box *table,
 	}
 
 	/* 2nd pass: cells which span multiple columns */
-	for (row_group = table->children; row_group; row_group =row_group->next)
+	for (row_group = table->children; row_group &&
+			row_group->type == BOX_TABLE_ROW_GROUP;
+			row_group = row_group->next)
 	for (row = row_group->children; row; row = row->next)
 	for (cell = row->children; cell; cell = cell->next) {
 		unsigned int flexible_columns = 0;
@@ -500,6 +504,16 @@ static void layout_minmax_table(struct box *table,
 	table->max_width = (table_max + extra_fixed) / (1.0 - extra_frac);
 	table->min_width += (table->columns + 1) * border_spacing_h;
 	table->max_width += (table->columns + 1) * border_spacing_h;
+
+	/* a caption can make it wider, never more than its least width
+	 * (CSS 2.1 17.4) */
+	for (cell = table_first_caption(table); cell; cell = cell->next) {
+		layout_minmax_block(cell, font_func, content);
+		if (table->min_width < cell->min_width)
+			table->min_width = cell->min_width;
+		if (table->max_width < table->min_width)
+			table->max_width = table->min_width;
+	}
 
 	assert(0 <= table->min_width && table->min_width <= table->max_width);
 }
@@ -1824,7 +1838,8 @@ bool layout_table(
 	layout_find_dimensions(&content->unit_len_ctx, available_width, -1, table,
 			style, 0, 0, 0, 0, 0, 0, table->margin, table->padding,
 			table->border);
-	for (row_group = table->children; row_group;
+	for (row_group = table->children; row_group &&
+			row_group->type == BOX_TABLE_ROW_GROUP;
 			row_group = row_group->next) {
 		for (row = row_group->children; row; row = row->next) {
 			for (c = row->children; c; c = c->next) {
@@ -2118,6 +2133,34 @@ bool layout_table(
 		table_width = auto_width;
 	}
 
+	/* no narrower than a caption's least width, which spans the border */
+	for (c = table_first_caption(table); c; c = c->next) {
+		int need, extra, rest, flexible = 0;
+
+		if (c->max_width == UNKNOWN_MAX_WIDTH)
+			layout_minmax_block(c, content->font_func, content);
+		need = c->min_width - table->border[LEFT].width -
+				table->padding[LEFT] - table->padding[RIGHT] -
+				table->border[RIGHT].width;
+		if (table_width >= need)
+			continue;
+		for (i = 0; i != columns; i++)
+			if (!col[i].positioned)
+				flexible++;
+		if (flexible == 0)
+			continue;
+		extra = need - table_width;
+		rest = extra % flexible;
+		for (i = 0; i != columns; i++) {
+			if (col[i].positioned)
+				continue;
+			col[i].width += extra / flexible + (rest > 0);
+			if (rest > 0)
+				rest--;
+		}
+		table_width = need;
+	}
+
 	xs[0] = x = border_spacing_h;
 	for (i = 0; i != columns; i++) {
 		if (!col[i].positioned)
@@ -2130,7 +2173,8 @@ bool layout_table(
 
 	/* position cells */
 	table_height = border_spacing_v;
-	for (row_group = table->children; row_group;
+	for (row_group = table->children; row_group &&
+			row_group->type == BOX_TABLE_ROW_GROUP;
 			row_group = row_group->next) {
 		int row_group_height = 0;
 		for (row = row_group->children; row; row = row->next) {
@@ -2214,7 +2258,9 @@ bool layout_table(
 					row_span[i]--;
 				else
 					row_span_cell[i] = 0;
-			if (row->next || row_group->next) {
+			if (row->next || (row_group->next &&
+					row_group->next->type ==
+					BOX_TABLE_ROW_GROUP)) {
 				/* row height is greatest excess of a cell
 				 * which ends in this row */
 				for (i = 0; i != columns; i++)
@@ -2255,8 +2301,77 @@ bool layout_table(
 	table_height = max(table_height, min_height);
 	/** \todo distribute spare height over the row groups / rows / cells */
 
+	/* Captions are in the table's box, above and below its rows, as wide
+	 * as its border box; its own border and background go round the
+	 * rows (CSS 2.1 17.4, table_caption_extents()) */
+	if (table_first_caption(table) != NULL) {
+		int above = 0, below = 0, y0;
+		int avail = table->border[LEFT].width + table->padding[LEFT] +
+				table_width + table->padding[RIGHT] +
+				table->border[RIGHT].width;
+
+		for (c = table_first_caption(table); c; c = c->next) {
+			int w, h, max_w, min_w, max_h, min_h;
+
+			layout_find_dimensions(&content->unit_len_ctx, avail,
+					-1, c, c->style, &w, &h,
+					&max_w, &min_w, &max_h, &min_h,
+					c->margin, c->padding, c->border);
+			c->width = layout_solve_width(c, avail, w, 0, 0,
+					max_w, min_w);
+			c->height = AUTO;
+			c->float_children = 0;
+			c->cached_place_below_level = 0;
+			if (!layout_block_context(c, -1, content)) {
+				free(col);
+				free(excess_y);
+				free(row_span);
+				free(row_span_cell);
+				free(xs);
+				return false;
+			}
+			if (h != AUTO && c->height < h)
+				c->height = h;
+			if (c->margin[TOP] == AUTO)
+				c->margin[TOP] = 0;
+			if (c->margin[BOTTOM] == AUTO)
+				c->margin[BOTTOM] = 0;
+			c->x = -table->border[LEFT].width + c->margin[LEFT] +
+					c->border[LEFT].width;
+			if (table_caption_below(c))
+				continue;
+			c->y = -table->border[TOP].width + above +
+					c->margin[TOP] + c->border[TOP].width;
+			above += c->margin[TOP] + c->border[TOP].width +
+					c->padding[TOP] + c->height +
+					c->padding[BOTTOM] +
+					c->border[BOTTOM].width +
+					c->margin[BOTTOM];
+		}
+		y0 = above + table->padding[TOP] + table_height +
+				table->padding[BOTTOM] +
+				table->border[BOTTOM].width;
+		for (c = table_first_caption(table); c; c = c->next) {
+			if (!table_caption_below(c))
+				continue;
+			c->y = y0 + below + c->margin[TOP] +
+					c->border[TOP].width;
+			below += c->margin[TOP] + c->border[TOP].width +
+					c->padding[TOP] + c->height +
+					c->padding[BOTTOM] +
+					c->border[BOTTOM].width +
+					c->margin[BOTTOM];
+		}
+		for (row_group = table->children; row_group &&
+				row_group->type == BOX_TABLE_ROW_GROUP;
+				row_group = row_group->next)
+			row_group->y += above;
+		table_height += above + below;
+	}
+
 	/* perform vertical alignment */
-	for (row_group = table->children; row_group;
+	for (row_group = table->children; row_group &&
+			row_group->type == BOX_TABLE_ROW_GROUP;
 			row_group = row_group->next) {
 		for (row = row_group->children; row; row = row->next) {
 			for (c = row->children; c; c = c->next) {

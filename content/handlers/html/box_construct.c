@@ -631,6 +631,11 @@ construct_element(struct box_construct_ctx *ctx,
 		/* Normal mapping */
 		box->type = box_map[ns_computed_display(box->style,
 				props.node_is_root)];
+		if (ns_computed_display(box->style, props.node_is_root) ==
+				CSS_DISPLAY_TABLE_CAPTION) {
+			box->type = BOX_BLOCK;
+			box->flags |= TABLE_CAPTION;
+		}
 
 		if (props.containing_block->type == BOX_FLEX ||
 		    props.containing_block->type == BOX_INLINE_FLEX) {

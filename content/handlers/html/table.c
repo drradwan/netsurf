@@ -745,7 +745,9 @@ table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table
 	}
 
 	/* 1st pass: cells with colspan 1 only */
-	for (row_group = table->children; row_group; row_group =row_group->next)
+	for (row_group = table->children; row_group &&
+			row_group->type == BOX_TABLE_ROW_GROUP;
+			row_group = row_group->next)
 		for (row = row_group->children; row; row = row->next)
 			for (cell = row->children; cell; cell = cell->next) {
 				enum css_width_e type;
@@ -795,7 +797,9 @@ table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table
 			}
 
 	/* 2nd pass: cells which span multiple columns */
-	for (row_group = table->children; row_group; row_group =row_group->next)
+	for (row_group = table->children; row_group &&
+			row_group->type == BOX_TABLE_ROW_GROUP;
+			row_group = row_group->next)
 		for (row = row_group->children; row; row = row->next)
 			for (cell = row->children; cell; cell = cell->next) {
 				unsigned int fixed_columns = 0,
@@ -959,5 +963,45 @@ void table_used_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *ce
 		    cell->border[side].style ==
 		    CSS_BORDER_STYLE_NONE)
 			cell->border[side].width = 0;
+	}
+}
+
+
+/* exported interface documented in html/table.h */
+struct box *table_first_caption(const struct box *table)
+{
+	struct box *c;
+
+	for (c = table->children; c != NULL; c = c->next)
+		if (c->flags & TABLE_CAPTION)
+			return c;
+	return NULL;
+}
+
+
+/* exported interface documented in html/table.h */
+bool table_caption_below(const struct box *caption)
+{
+	return css_computed_caption_side(caption->style) ==
+			CSS_CAPTION_SIDE_BOTTOM;
+}
+
+
+/* exported interface documented in html/table.h */
+void table_caption_extents(const struct box *table, int *above, int *below)
+{
+	struct box *c;
+
+	*above = *below = 0;
+	for (c = table_first_caption(table); c != NULL; c = c->next) {
+		int h = c->margin[TOP] + c->border[TOP].width +
+				c->padding[TOP] + c->height +
+				c->padding[BOTTOM] + c->border[BOTTOM].width +
+				c->margin[BOTTOM];
+
+		if (table_caption_below(c))
+			*below += h;
+		else
+			*above += h;
 	}
 }

@@ -53,4 +53,21 @@ bool table_calculate_column_types(const css_unit_ctx *unit_len_ctx,	struct box *
  */
 void table_used_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *cell);
 
+/**
+ * A table's first caption: captions follow its row groups (box_normalise)
+ */
+struct box *table_first_caption(const struct box *table);
+
+/**
+ * Whether a caption is below its table (caption-side: bottom)
+ */
+bool table_caption_below(const struct box *caption);
+
+/**
+ * How much of a laid out table's height its captions take, above and below
+ *
+ * Its own border and background go round the rest (CSS 2.1 17.4).
+ */
+void table_caption_extents(const struct box *table, int *above, int *below);
+
 #endif

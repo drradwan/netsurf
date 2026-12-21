@@ -35,6 +35,7 @@
 #include "html/box_inspect.h"
 #include "html/box_manipulate.h"
 #include "html/font.h"
+#include "html/table.h"
 #include "html/form_internal.h"
 #include "html/private.h"
 #include "html/layout.h"
@@ -393,6 +394,7 @@ static bool redraw_box(const html_content *html, struct box *box,
 	int width, height;
 	int padding_left, padding_top, padding_width, padding_height;
 	int border_left, border_top, border_right, border_bottom;
+	int cap_above = 0, cap_below = 0, cap_above_px, cap_below_px;
 	struct rect r;
 	struct rect rect;
 	int x_scrolled, y_scrolled;
@@ -447,6 +449,12 @@ static bool redraw_box(const html_content *html, struct box *box,
 		border_right = box->border[RIGHT].width * scale;
 		border_bottom = box->border[BOTTOM].width * scale;
 	}
+
+	/* a table's captions are in its box, outside its border */
+	if (box->type == BOX_TABLE)
+		table_caption_extents(box, &cap_above, &cap_below);
+	cap_above_px = scale == 1.0 ? cap_above : cap_above * scale;
+	cap_below_px = scale == 1.0 ? cap_below : cap_below * scale;
 
 	/* calculate rectangle covering this box and descendants */
 	if (box->style && overflow_x != CSS_OVERFLOW_VISIBLE &&
@@ -709,11 +717,13 @@ static bool redraw_box(const html_content *html, struct box *box,
 		/* find intersection of clip box and border edge */
 		struct rect p;
 		p.x0 = x - border_left < r.x0 ? r.x0 : x - border_left;
-		p.y0 = y - border_top < r.y0 ? r.y0 : y - border_top;
+		p.y0 = y - border_top + cap_above_px < r.y0 ? r.y0 :
+				y - border_top + cap_above_px;
 		p.x1 = x + padding_width + border_right < r.x1 ?
 				x + padding_width + border_right : r.x1;
-		p.y1 = y + padding_height + border_bottom < r.y1 ?
-				y + padding_height + border_bottom : r.y1;
+		p.y1 = y + padding_height + border_bottom - cap_below_px <
+				r.y1 ? y + padding_height + border_bottom -
+				cap_below_px : r.y1;
 		if (!box->parent) {
 			/* Root element, special case:
 			 * background covers margins too */
@@ -737,7 +747,8 @@ static bool redraw_box(const html_content *html, struct box *box,
 		/* valid clipping rectangles only */
 		if ((p.x0 < p.x1) && (p.y0 < p.y1)) {
 			/* plot background */
-			if (!html_redraw_background(x, y, box, scale, &p,
+			if (!html_redraw_background(x, y + cap_above_px,
+					box, scale, &p,
 					&current_background_color, bg_box,
 					&html->unit_len_ctx, ctx, html))
 				return false;
@@ -758,9 +769,9 @@ static bool redraw_box(const html_content *html, struct box *box,
 	       box->gadget->type == GADGET_TEXTBOX ||
 	       box->gadget->type == GADGET_PASSWORD))) &&
 	    (border_top || border_right || border_bottom || border_left)) {
-		if (!html_redraw_borders(box, x_parent, y_parent,
-				padding_width, padding_height, &r,
-				scale, ctx))
+		if (!html_redraw_borders(box, x_parent, y_parent + cap_above,
+				padding_width, padding_height - cap_above_px -
+				cap_below_px, &r, scale, ctx))
 			return false;
 	}
 
