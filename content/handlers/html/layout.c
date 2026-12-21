@@ -329,6 +329,33 @@ static int layout_text_indent(
  * \post  table->min_width and table->max_width filled in,
  *        0 <= table->min_width <= table->max_width
  */
+/**
+ * Least and widest width of a table cell
+ *
+ * In the collapsing border model its borders are the ones it shares
+ * (table_used_border_for_cell()): an edge cell's may be the table's.
+ */
+static void layout_minmax_cell(struct box *cell,
+		const struct gui_layout_table *font_func,
+		const html_content *content, bool collapse)
+{
+	bool fresh = cell->max_width == UNKNOWN_MAX_WIDTH;
+	int own = 0, delta;
+	float frac = 0;
+
+	layout_minmax_block(cell, font_func, content);
+	if (!fresh || !collapse)
+		return;
+	calculate_mbp_width(&content->unit_len_ctx, cell->style, LEFT,
+			false, true, false, &own, &frac);
+	calculate_mbp_width(&content->unit_len_ctx, cell->style, RIGHT,
+			false, true, false, &own, &frac);
+	table_used_border_for_cell(&content->unit_len_ctx, cell);
+	delta = cell->border[LEFT].width + cell->border[RIGHT].width - own;
+	cell->min_width = max(0, cell->min_width + delta);
+	cell->max_width = max(cell->min_width, cell->max_width + delta);
+}
+
 static void layout_minmax_table(struct box *table,
 		const struct gui_layout_table *font_func,
 		const html_content *content)
@@ -341,6 +368,8 @@ static void layout_minmax_table(struct box *table,
 	float extra_frac = 0;
 	struct column *col;
 	struct box *row_group, *row, *cell;
+	bool collapse = css_computed_border_collapse(table->style) ==
+			CSS_BORDER_COLLAPSE_COLLAPSE;
 
 	/* check if the widths have already been calculated */
 	if (table->max_width != UNKNOWN_MAX_WIDTH)
@@ -390,7 +419,7 @@ static void layout_minmax_table(struct box *table,
 		if (cell->columns != 1)
 			continue;
 
-		layout_minmax_block(cell, font_func, content);
+		layout_minmax_cell(cell, font_func, content, collapse);
 		i = cell->start_column;
 
 		if (col[i].positioned)
@@ -415,7 +444,7 @@ static void layout_minmax_table(struct box *table,
 		if (cell->columns == 1)
 			continue;
 
-		layout_minmax_block(cell, font_func, content);
+		layout_minmax_cell(cell, font_func, content, collapse);
 		i = cell->start_column;
 
 		/* find min width so far of spanned columns, and count
