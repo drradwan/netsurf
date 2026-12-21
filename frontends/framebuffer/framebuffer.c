@@ -544,6 +544,10 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 	FT_BitmapGlyph bglyph;
 	nsfb_bbox_t loc;
 
+	/* color: transparent */
+	if (fstyle->foreground == NS_TRANSPARENT)
+		return NSERROR_OK;
+
 	group_move_point(&x, &y);
 
 	while (nxtchr < length) {

@@ -163,7 +163,9 @@ void font_plot_style_from_css(
 			css_computed_font_variant(css));
 
 	css_computed_color(css, &col);
-	fstyle->foreground = nscss_color_to_ns(col);
+	/* nscss_color_to_ns() keeps no alpha: transparent would be black */
+	fstyle->foreground = nscss_color_is_transparent(col) ?
+			NS_TRANSPARENT : nscss_color_to_ns(col);
 	fstyle->background = 0;
 
 	/* CSS text-shadow: the first shadow; its blur radius is parsed

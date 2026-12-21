@@ -432,6 +432,9 @@ bool html_redraw_text_decoration(struct box *box,
 	css_color col;
 
 	css_computed_color(box->style, &col);
+	/* color: transparent: no lines either */
+	if (nscss_color_is_transparent(col))
+		return true;
 	fgcol = nscss_color_to_ns(col);
 
 	/* antialias colour for under/overline */
