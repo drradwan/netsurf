@@ -245,6 +245,9 @@ struct browser_window {
 	struct dom_node *iframe_node;
 	/** the address an iframe was last sent to, to tell a new src */
 	struct nsurl *iframe_url;
+	/** that address when it is the data: url of the iframe's srcdoc:
+	 * a page of it is of the parent's origin */
+	struct nsurl *srcdoc_url;
 	/** the document of current_content when that is XML but not HTML
 	 * (an SVG file in a frame), parsed when first asked for */
 	struct dom_document *xml_document;
@@ -451,5 +454,17 @@ bool browser_window_frames_loading(struct browser_window *bw);
  */
 struct dom_document *browser_window_get_document(struct browser_window *bw,
 		struct nsurl *client);
+
+/**
+ * The origin of a page a browser window shows, as an address: that of an
+ * about:blank or srcdoc frame's page is its parent page's (HTML: their
+ * document's origin is their creator's)
+ *
+ * \param bw The browser window
+ * \param url The address of the page, which it shows or loads
+ * \return An address of the page's origin, valid while the pages are
+ */
+struct nsurl *browser_window_origin(struct browser_window *bw,
+		struct nsurl *url);
 
 #endif

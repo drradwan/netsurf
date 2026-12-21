@@ -1489,6 +1489,8 @@ browser_window_refresh_url_bar_internal(struct browser_window *bw, nsurl *url)
 }
 
 
+static bool inherits_origin(struct browser_window *bw, struct nsurl *url);
+
 /**
  * Browser window content event callback handler.
  */
@@ -1537,6 +1539,15 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 			bw->refresh_interval = -1;
 			browser_window_set_status(bw,
 						  content_get_status_message(c));
+			/* before it parses anything */
+			if (content_get_type(c) == CONTENT_HTML &&
+					inherits_origin(bw,
+						hlcache_handle_get_url(c)) &&
+					content_get_type(bw->parent->
+						current_content) == CONTENT_HTML)
+				html_set_fallback_base_url(c,
+						html_get_base_url(bw->parent->
+							current_content));
 		}
 		break;
 
@@ -4055,6 +4066,27 @@ bool browser_window_frames_loading(struct browser_window *bw)
 	return false;
 }
 
+/** Whether a frame's page is of its creator's origin */
+static bool inherits_origin(struct browser_window *bw, struct nsurl *url)
+{
+	return bw->parent != NULL && bw->parent->current_content != NULL &&
+			(nsurl_compare(url, corestring_nsurl_about_blank,
+				NSURL_COMPLETE) ||
+			 (bw->srcdoc_url != NULL && nsurl_compare(url,
+				bw->srcdoc_url, NSURL_COMPLETE)));
+}
+
+/* exported interface documented in desktop/browser_private.h */
+struct nsurl *browser_window_origin(struct browser_window *bw,
+		struct nsurl *url)
+{
+	while (bw != NULL && url != NULL && inherits_origin(bw, url)) {
+		bw = bw->parent;
+		url = hlcache_handle_get_url(bw->current_content);
+	}
+	return url;
+}
+
 /* exported interface documented in desktop/browser_private.h */
 struct dom_document *browser_window_get_document(struct browser_window *bw,
 		struct nsurl *client)
@@ -4064,7 +4096,7 @@ struct dom_document *browser_window_get_document(struct browser_window *bw,
 	/* another site's document is not the page's to see (HTML, the
 	 * iframe element: contentDocument) */
 	if (h == NULL || !request_same_origin(client,
-			hlcache_handle_get_url(h)))
+			browser_window_origin(bw, hlcache_handle_get_url(h))))
 		return NULL;
 	if (content_get_type(h) == CONTENT_HTML)
 		return html_get_document(h);

@@ -26,6 +26,7 @@
  * Implementation of special element handling conversion.
  */
 
+#include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
 #include <dom/dom.h>
@@ -1024,6 +1025,52 @@ box_frameset(dom_node *n,
 }
 
 
+/** Whether an attribute's value is only white space */
+static bool is_blank(dom_string *s)
+{
+	const char *text = dom_string_data(s);
+	size_t i, len = dom_string_byte_length(s);
+
+	for (i = 0; i < len; i++)
+		if (!ascii_is_space(text[i]))
+			return false;
+	return true;
+}
+
+/**
+ * The address of a srcdoc's document: a data: url of its text, which is
+ * also how two frames' srcdocs differ (HTML: about:srcdoc, whose document
+ * is the attribute's)
+ */
+static nsurl *srcdoc_url(dom_string *s)
+{
+	static const char prefix[] = "data:text/html;charset=utf-8,";
+	static const char hex[] = "0123456789ABCDEF";
+	const unsigned char *text = (const unsigned char *) dom_string_data(s);
+	size_t i, j = sizeof(prefix) - 1, len = dom_string_byte_length(s);
+	char *address = malloc(sizeof(prefix) + 3 * len);
+	nsurl *url = NULL;
+
+	if (address == NULL)
+		return NULL;
+	memcpy(address, prefix, j);
+	for (i = 0; i < len; i++) {
+		if (ascii_is_alphanumerical(text[i]) ||
+				strchr("-._~", text[i]) != NULL) {
+			address[j++] = text[i];
+		} else {
+			address[j++] = '%';
+			address[j++] = hex[text[i] >> 4];
+			address[j++] = hex[text[i] & 15];
+		}
+	}
+	address[j] = '\0';
+	if (nsurl_create(address, &url) != NSERROR_OK)
+		url = NULL;
+	free(address);
+	return url;
+}
+
 /**
  * Inline subwindow [16.5].
  */
@@ -1037,6 +1084,7 @@ box_iframe(dom_node *n,
 	dom_string *s;
 	dom_exception err;
 	struct content_html_iframe *iframe;
+	bool srcdoc = false;
 	int i;
 
 	if (box->style && ns_computed_display(box->style,
@@ -1051,22 +1099,34 @@ box_iframe(dom_node *n,
 		return true;
 	}
 
-	/* get frame URL */
-	err = dom_element_get_attribute(n, corestring_dom_src, &s);
-	if (err != DOM_NO_ERR || s == NULL)
-		return true;
-	if (box_extract_link(content, s, content->base_url, &url) == false) {
+	/* what the frame shows: its srcdoc, else its src, else about:blank
+	 * (HTML, "process the iframe attributes") */
+	err = dom_element_get_attribute(n, corestring_dom_srcdoc, &s);
+	if (err == DOM_NO_ERR && s != NULL) {
+		srcdoc = true;
+		url = srcdoc_url(s);
 		dom_string_unref(s);
-		return false;
-	}
-	dom_string_unref(s);
-	if (url == NULL)
-		return true;
+		if (url == NULL)
+			return false;
+	} else {
+		url = NULL;
+		err = dom_element_get_attribute(n, corestring_dom_src, &s);
+		if (err == DOM_NO_ERR && s != NULL && !is_blank(s) &&
+				box_extract_link(content, s, content->base_url,
+						&url) == false) {
+			dom_string_unref(s);
+			return false;
+		}
+		if (s != NULL)
+			dom_string_unref(s);
+		if (url == NULL)
+			url = nsurl_ref(corestring_nsurl_about_blank);
 
-	/* don't include ourself */
-	if (nsurl_compare(content->base_url, url, NSURL_COMPLETE)) {
-		nsurl_unref(url);
-		return true;
+		/* don't include ourself */
+		if (nsurl_compare(content->base_url, url, NSURL_COMPLETE)) {
+			nsurl_unref(url);
+			return true;
+		}
 	}
 
 	/* create a new iframe */
@@ -1084,6 +1144,7 @@ box_iframe(dom_node *n,
 	iframe->margin_height = 0;
 	iframe->name = NULL;
 	iframe->url = url;
+	iframe->srcdoc = srcdoc;
 	iframe->scrolling = BW_SCROLLING_AUTO;
 	iframe->border = true;
 

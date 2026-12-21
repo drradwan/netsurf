@@ -2396,6 +2396,20 @@ nsurl *html_get_base_url(hlcache_handle *h)
 	return c->base_url;
 }
 
+/* exported interface documented in html/html_save.h */
+void html_set_fallback_base_url(hlcache_handle *h, nsurl *base)
+{
+	html_content *c = (html_content *) hlcache_handle_get_content(h);
+
+	/* not once a <base> said another */
+	if (c == NULL || base == NULL || c->base_url == NULL ||
+			!nsurl_compare(c->base_url, content_get_url(&c->base),
+				NSURL_COMPLETE))
+		return;
+	nsurl_unref(c->base_url);
+	c->base_url = nsurl_ref(base);
+}
+
 /**
  * Retrieve an HTML content's base target
  *

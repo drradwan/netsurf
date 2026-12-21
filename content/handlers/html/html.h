@@ -156,6 +156,7 @@ struct content_html_iframe {
 
 	char *name;	/** frame name (for targetting) */
 	struct nsurl *url;	/** frame url */
+	bool srcdoc;	/** url is a data: url of the srcdoc attribute */
 
 	browser_scrolling scrolling;	/** scrolling characteristics */
 	bool border;	/** frame has a border */

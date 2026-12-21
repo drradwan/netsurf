@@ -43,4 +43,10 @@ struct box *html_get_box_tree(struct hlcache_handle *h);
  */
 struct nsurl *html_get_base_url(struct hlcache_handle *h);
 
+/**
+ * Give a page that has not started a base URL other than its address (an
+ * about:blank or srcdoc frame's page has its creator's, HTML 2.4.1)
+ */
+void html_set_fallback_base_url(struct hlcache_handle *h, struct nsurl *base);
+
 #endif

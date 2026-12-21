@@ -197,11 +197,16 @@ nserror browser_window_invalidate_iframe(struct browser_window *bw)
 
 /** Send an iframe to its address */
 static nserror iframe_navigate(struct browser_window *bw,
-		struct browser_window *window, struct nsurl *url)
+		struct browser_window *window, struct content_html_iframe *cur)
 {
+	struct nsurl *url = cur->url;
+
 	if (window->iframe_url != NULL)
 		nsurl_unref(window->iframe_url);
 	window->iframe_url = nsurl_ref(url);
+	if (window->srcdoc_url != NULL)
+		nsurl_unref(window->srcdoc_url);
+	window->srcdoc_url = cur->srcdoc ? nsurl_ref(url) : NULL;
 	return browser_window_navigate(window, url,
 			hlcache_handle_get_url(bw->current_content),
 			BW_NAVIGATE_UNVERIFIABLE, NULL, NULL,
@@ -271,6 +276,8 @@ static void iframe_free(struct browser_window *window)
 		dom_node_unref(window->iframe_node);
 	if (window->iframe_url != NULL)
 		nsurl_unref(window->iframe_url);
+	if (window->srcdoc_url != NULL)
+		nsurl_unref(window->srcdoc_url);
 	free(window);
 }
 
@@ -305,7 +312,7 @@ nserror browser_window_create_iframes(struct browser_window *bw)
 		for (cur = html_get_iframe(bw->current_content); cur;
 				cur = cur->next)
 			if (cur->box == window->box && cur->url != NULL)
-				ret = iframe_navigate(bw, window, cur->url);
+				ret = iframe_navigate(bw, window, cur);
 	}
 
 	return ret;
@@ -344,7 +351,7 @@ nserror browser_window_sync_iframes(struct browser_window *bw)
 				(cur->box->iframe->iframe_url == NULL ||
 				 !nsurl_compare(cur->box->iframe->iframe_url,
 					cur->url, NSURL_COMPLETE))) {
-			iframe_navigate(bw, cur->box->iframe, cur->url);
+			iframe_navigate(bw, cur->box->iframe, cur);
 		}
 	}
 	if (index == bw->iframe_count) {
@@ -361,7 +368,7 @@ nserror browser_window_sync_iframes(struct browser_window *bw)
 		for (cur = html_get_iframe(bw->current_content); cur;
 				cur = cur->next)
 			if (cur->box == window->box && cur->url != NULL)
-				iframe_navigate(bw, window, cur->url);
+				iframe_navigate(bw, window, cur);
 	}
 	return NSERROR_OK;
 }
