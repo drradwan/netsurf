@@ -379,7 +379,7 @@ static bool browser_window_check_throbber(struct browser_window *bw)
 
 	if (bw->iframes) {
 		for (index = 0; index < bw->iframe_count; index++) {
-			if (browser_window_check_throbber(&bw->iframes[index]))
+			if (browser_window_check_throbber(bw->iframes[index]))
 				return true;
 		}
 	}
@@ -891,6 +891,19 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 		 *  content_reformat.
 		 */
 		browser_window_history_add(bw, bw->current_content, bw->frag_id);
+	}
+
+	/* a frame's page is visited too: the links to it in the pages the
+	 * frame is in match :visited, now (Acid3 test 48) */
+	if (bw->browser_window_type == BROWSER_WINDOW_IFRAME &&
+			!bw->internal_nav) {
+		nsurl *url = hlcache_handle_get_url(bw->current_content);
+		struct browser_window *p;
+
+		if (urldb_add_url(url))
+			urldb_update_url_visit_data(url);
+		for (p = bw->parent; p != NULL; p = p->parent)
+			html_links_visited(p->current_content, url);
 	}
 
 	browser_window_remove_caret(bw, false);
@@ -1973,7 +1986,7 @@ browser_window_set_scale_internal(struct browser_window *bw, float scale)
 
 	/* scale iframes */
 	for (i = 0; i < bw->iframe_count; i++) {
-		res = browser_window_set_scale_internal(&bw->iframes[i], scale);
+		res = browser_window_set_scale_internal(bw->iframes[i], scale);
 	}
 
 	return res;
@@ -2033,7 +2046,7 @@ browser_window_find_target_internal(struct browser_window *bw,
 
 	if (bw->iframes != NULL) {
 		for (i = 0; i < bw->iframe_count; i++) {
-			browser_window_find_target_internal(&bw->iframes[i],
+			browser_window_find_target_internal(bw->iframes[i],
 							    target,
 							    depth,
 							    page,
@@ -4119,7 +4132,7 @@ void browser_window_stop(struct browser_window *bw)
 	if (bw->iframes) {
 		children = bw->iframe_count;
 		for (index = 0; index < children; index++)
-			browser_window_stop(&bw->iframes[index]);
+			browser_window_stop(bw->iframes[index]);
 	}
 
 	if (bw->current_content != NULL) {

@@ -37,15 +37,14 @@ struct content_html_frames;
 nserror browser_window_create_iframes(struct browser_window *bw);
 
 /**
- * Create a standalone browser_window for a dynamically-inserted iframe.
- * The bw is heap-allocated and NOT stored in parent->iframes.
- * Caller must store the returned bw somewhere for cleanup.
+ * Bring a browser window's iframes in step with its page's: a window for
+ * an iframe that came, a new address for one whose src changed, none for
+ * one that went. Once browser_window_create_iframes() has made them.
+ *
+ * \param bw The browser window whose page changed
+ * \return NSERROR_OK or error code on faliure.
  */
-nserror browser_window_create_iframe_dynamic(
-		struct browser_window *parent,
-		struct nsurl *url,
-		struct dom_node *iframe_node,
-		struct browser_window **out_bw);
+nserror browser_window_sync_iframes(struct browser_window *bw);
 
 /**
  * Recalculate iframe positions following a resize.

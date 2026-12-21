@@ -46,6 +46,7 @@
 #include "html/layout.h"
 #include "html/object.h"
 #include "html/rebuild.h"
+#include "desktop/frames.h"
 
 /** What has to be made again for an element that changed */
 enum change {
@@ -1414,6 +1415,9 @@ nserror html_js_reflow(html_content *c)
 			check_rebuild(c);
 	}
 	nsu_getmonotonic_ms(&laid_out);
+	/* iframes that came, went or got a new src, once laid out */
+	if (c->bw != NULL)
+		browser_window_sync_iframes(c->bw);
 	NSLOG(netsurf, INFO, "rebuilt %s%u: boxes %d ms, layout %d ms",
 			all ? "all " : "", all ? 1 : count,
 			(int) (made - start), (int) (laid_out - made));

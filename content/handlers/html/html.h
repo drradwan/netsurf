@@ -248,4 +248,12 @@ bool html_get_id_offset(struct hlcache_handle *h, lwc_string *frag_id,
  */
 bool html_has_fixed(struct hlcache_handle *h);
 
+/**
+ * A page was visited: the page's links to it match :visited now.
+ *
+ * \param h    the page whose links are restyled
+ * \param url  the page visited
+ */
+void html_links_visited(struct hlcache_handle *h, struct nsurl *url);
+
 #endif

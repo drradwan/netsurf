@@ -238,19 +238,25 @@ struct browser_window {
 	bool border;
 	colour border_colour;
 
-	/** iframe parent box (NULL for dynamic iframes) */
+	/** iframe parent box (NULL once its element has none) */
 	struct box *box;
 
-	/** DOM node for dynamically-created iframes (NULL for static) */
+	/** an iframe's element, which hears its loads (a reference) */
 	struct dom_node *iframe_node;
+	/** the address an iframe was last sent to, to tell a new src */
+	struct nsurl *iframe_url;
 
 	/** [cols * rows] children */
 	struct browser_window *children;
 	struct browser_window *parent;
 
-	/** [iframe_count] iframes */
+	/** [iframe_count] iframes, each allocated on its own: frames come
+	 * and go with the page's elements */
 	int iframe_count;
-	struct browser_window *iframes;
+	struct browser_window **iframes;
+	/** the page's iframes were made (browser_window_create_iframes()),
+	 * later ones come with browser_window_sync_iframes() */
+	bool iframes_made;
 
 	/** browser window child of root browser window which has input focus */
 	struct browser_window *focus;

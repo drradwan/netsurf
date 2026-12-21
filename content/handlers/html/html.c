@@ -2350,6 +2350,44 @@ bool html_has_fixed(hlcache_handle *h)
 	return c != NULL && c->layout_has_fixed;
 }
 
+/* exported interface documented in html/html.h */
+void html_links_visited(hlcache_handle *h, nsurl *url)
+{
+	html_content *c;
+	dom_html_collection *links = NULL;
+	uint32_t i, n = 0;
+
+	if (h == NULL || content_get_type(h) != CONTENT_HTML)
+		return;
+	c = (html_content *) hlcache_handle_get_content(h);
+	if (c == NULL || c->document == NULL ||
+			dom_html_document_get_links(c->document, &links) !=
+					DOM_NO_ERR || links == NULL)
+		return;
+	dom_html_collection_get_length(links, &n);
+	for (i = 0; i < n; i++) {
+		dom_node *a = NULL;
+		dom_string *href = NULL;
+		nsurl *to;
+
+		if (dom_html_collection_item(links, i, &a) != DOM_NO_ERR ||
+				a == NULL)
+			continue;
+		if (dom_element_get_attribute(a, corestring_dom_href,
+				&href) == DOM_NO_ERR && href != NULL) {
+			if (nsurl_join(c->base_url, dom_string_data(href),
+					&to) == NSERROR_OK) {
+				if (nsurl_compare(to, url, NSURL_COMPLETE))
+					html_state_changed(c, a, "visited");
+				nsurl_unref(to);
+			}
+			dom_string_unref(href);
+		}
+		dom_node_unref(a);
+	}
+	dom_html_collection_unref(links);
+}
+
 bool html_exec(struct content *c, const char *src, size_t srclen)
 {
 	html_content *htmlc = (html_content *)c;
