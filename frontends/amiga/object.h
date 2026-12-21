@@ -20,6 +20,7 @@
 #define AMIGA_OBJECT_H
 
 #include <exec/lists.h>
+#include <stdbool.h>
 
 enum
 {
@@ -35,6 +36,7 @@ enum
 	AMINS_PRINTWINDOW,
 	AMINS_COREWINDOW,
 	AMINS_FONT,
+	AMINS_CACHE,
 	AMINS_MIME,
 	AMINS_RECT
 };

@@ -136,7 +136,7 @@ void ami_theme_init(void)
 	char themefile[1024];
 	BPTR lock = 0;
 
-	strcpy(themefile,nsoption_charp(theme));
+	strlcpy(themefile, nsoption_charp(theme), sizeof(themefile));
 	AddPart(themefile,"Theme",100);
 
 	lock = Lock(themefile,ACCESS_READ);
@@ -144,7 +144,7 @@ void ami_theme_init(void)
 	if(!lock)
 	{
 		amiga_warn_user("ThemeApplyErr",nsoption_charp(theme));
-		strcpy(themefile,"PROGDIR:Resources/Themes/Default/Theme");
+		strlcpy(themefile, "PROGDIR:Resources/Themes/Default/Theme", sizeof(themefile));
 		nsoption_set_charp(theme, (char *)strdup("PROGDIR:Resources/Themes/Default"));
 	}
 	else
@@ -175,7 +175,7 @@ void ami_theme_throbber_setup(void)
 	char throbberfile[1024];
 	struct bitmap *bm;
 
-	ami_get_theme_filename(throbberfile,"theme_throbber",false);
+	ami_get_theme_filename(throbberfile, sizeof(throbberfile), "theme_throbber", false);
 	throbber_frames=atoi(messages_get("theme_throbber_frames"));
 	if(throbber_frames == 0) throbber_frames = 1;
 	throbber_update_interval = atoi(messages_get("theme_throbber_delay"));
@@ -195,21 +195,26 @@ void ami_theme_throbber_free(void)
 	throbber = NULL;
 }
 
-void ami_get_theme_filename(char *filename, const char *themestring, bool protocol)
+void ami_get_theme_filename(char *filename, size_t filename_size, const char *themestring, bool protocol)
 {
-	if(protocol)
-		strcpy(filename,"file:///");
-	else
-		strcpy(filename,"");
+	if (filename == NULL || filename_size == 0) {
+		return;
+	}
+
+	if(protocol) {
+		strlcpy(filename, "file:///", filename_size);
+	} else {
+		filename[0] = '\0';
+	}
 
 	if(messages_get(themestring)[0] == '*')
 	{
-		strncat(filename,messages_get(themestring)+1,100);
+		strlcat(filename, messages_get(themestring) + 1, filename_size);
 	}
 	else
 	{
-		strcat(filename, nsoption_charp(theme));
-		AddPart(filename, messages_get(themestring), 100);
+		strlcat(filename, nsoption_charp(theme), filename_size);
+		AddPart(filename, messages_get(themestring), filename_size);
 	}
 }
 
@@ -301,7 +306,7 @@ void ami_init_mouse_pointers(void)
 
 #ifdef __amigaos4__
 		if(nsoption_bool(truecolour_mouse_pointers)) {
-			ami_get_theme_filename((char *)&ptrfname,ptrs32[i], false);
+			ami_get_theme_filename((char *)&ptrfname, sizeof(ptrfname), ptrs32[i], false);
 			if((dobj = GetIconTags(ptrfname,ICONGETA_UseFriendBitMap,TRUE,TAG_DONE))) {
 				if(IconControl(dobj, ICONCTRLA_GetImageDataFormat, &format, TAG_DONE)) {
 					if(IDFMT_DIRECTMAPPED == format) {
@@ -350,7 +355,7 @@ void ami_init_mouse_pointers(void)
 
 		if(!mouseptrobj[i])
 		{
-			ami_get_theme_filename(ptrfname,ptrs[i], false);
+			ami_get_theme_filename(ptrfname, sizeof(ptrfname), ptrs[i], false);
 			if((ptrfile = Open(ptrfname,MODE_OLDFILE)))
 			{
 				int mx,my;
@@ -431,7 +436,7 @@ void gui_window_start_throbber(struct gui_window *g)
 
 void gui_window_stop_throbber(struct gui_window *g)
 {
-	struct IBox *bbox;
+	struct IBox bbox;
 
 	if(!g) return;
 	if(nsoption_bool(kiosk_mode)) return;
@@ -453,11 +458,10 @@ void gui_window_stop_throbber(struct gui_window *g)
 
 		if(throbber != NULL) {
 			BltBitMapRastPort(throbber, 0, 0, ami_gui_get_window(g)->RPort,
-				bbox->Left, bbox->Top, 
+				bbox.Left, bbox.Top, 
 				ami_theme_throbber_get_width(), ami_theme_throbber_get_height(),
 				0x0C0);
 		}
-		ami_gui_free_space_box(bbox);
 	}
 
 	ami_gui_set_throbbing(g, false);
@@ -467,7 +471,7 @@ void gui_window_stop_throbber(struct gui_window *g)
 static void ami_throbber_update(void *p)
 {
 	struct gui_window *g = (struct gui_window *)p;
-	struct IBox *bbox;
+	struct IBox bbox;
 	int frame = 0;
 
 	if(!g) return;
@@ -490,8 +494,8 @@ static void ami_throbber_update(void *p)
 #ifdef __amigaos4__
 			BltBitMapTags(BLITA_SrcX, ami_theme_throbber_get_width() * frame,
 						BLITA_SrcY, 0,
-						BLITA_DestX, bbox->Left,
-						BLITA_DestY, bbox->Top,
+						BLITA_DestX, bbox.Left,
+						BLITA_DestY, bbox.Top,
 						BLITA_Width, ami_theme_throbber_get_width(),
 						BLITA_Height, ami_theme_throbber_get_height(),
 						BLITA_Source, throbber,
@@ -503,12 +507,11 @@ static void ami_throbber_update(void *p)
 #else
 			BltBitMapRastPort(throbber, ami_theme_throbber_get_width() * frame,
 				0, ami_gui_get_window(g)->RPort,
-				bbox->Left, bbox->Top,
+				bbox.Left, bbox.Top,
 				ami_theme_throbber_get_width(), ami_theme_throbber_get_height(),
 				0xC0);
 #endif
 		}
-		ami_gui_free_space_box(bbox);
 	}
 
 	if(frame > 0) ami_throbber_redraw_schedule(throbber_update_interval, g);

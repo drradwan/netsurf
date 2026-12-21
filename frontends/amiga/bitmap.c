@@ -1,5 +1,5 @@
 /*
- * Copyright 2008-2025 Chris Young <chris@unsatisfactorysoftware.co.uk>
+ * Copyright 2008-2026 Chris Young <chris@unsatisfactorysoftware.co.uk>
  *
  * This file is part of NetSurf, http://www.netsurf-browser.org/
  *
@@ -60,9 +60,9 @@
 #include "amiga/rtg.h"
 #include "amiga/schedule.h"
 
-// disable use of "triangle mode" for scaling
-#ifdef AMI_NS_TRIANGLE_SCALING
-#undef AMI_NS_TRIANGLE_SCALING
+// enable use of "triangle mode" for scaling
+#ifndef AMI_NS_TRIANGLE_SCALING
+#define AMI_NS_TRIANGLE_SCALING 1
 #endif
 
 struct bitmap {
@@ -76,7 +76,14 @@ struct bitmap {
 	struct BitMap *nativebm;
 	int nativebmwidth;
 	int nativebmheight;
+	struct BitMap *scaled_nativebm;
+	int scaled_nativebmwidth;
+	int scaled_nativebmheight;
 	PLANEPTR native_mask;
+	int native_mask_w; // for freeraster
+	PLANEPTR scaled_mask;
+	int scaled_mask_w;
+	int scaled_mask_h;
 	Object *dto;
 	struct nsurl *url;   /* temporary storage space */
 	char *title; /* temporary storage space */
@@ -102,9 +109,9 @@ struct vertex {
 		VTX(1, DX + DW, DY,      SX + SW, SY); \
 		VTX(2, DX,      DY + DH, SX,      SY + SH); \
 		VTX(3, DX + DW, DY,      SX + SW, SY); \
-		VTX(4, DX,      DY + DH, SX,      SY + SH); \
-		VTX(5, DX + DW, DY + DH, SX + SW, SY + SH);
-
+		VTX(4, DX + DW, DY + DH, SX + SW, SY + SH); \
+		VTX(5, DX,      DY + DH, SX,      SY + SH);
+		
 static APTR pool_bitmap = NULL;
 static bool guigfx_warned = false;
 
@@ -145,7 +152,13 @@ void *amiga_bitmap_create(int width, int height, enum gui_bitmap_flags flags)
 	bitmap->nativebm = NULL;
 	bitmap->nativebmwidth = 0;
 	bitmap->nativebmheight = 0;
+	bitmap->scaled_nativebm = NULL;
+	bitmap->scaled_nativebmwidth = 0;
+	bitmap->scaled_nativebmheight = 0;
 	bitmap->native_mask = NULL;
+	bitmap->scaled_mask = NULL;
+	bitmap->scaled_mask_w = 0;
+	bitmap->scaled_mask_h = 0;
 	bitmap->url = NULL;
 	bitmap->title = NULL;
 	bitmap->icondata = NULL;
@@ -217,14 +230,22 @@ void amiga_bitmap_destroy(void *bitmap)
 
 	if(bm)
 	{
+		if(bm->drawhandle) {
+			if(GuiGFXBase != NULL) ReleaseDrawHandle(bm->drawhandle);
+			bm->drawhandle = NULL;
+		}
+		
 		if((bm->nativebm)) { // && (bm->native == AMI_NSBM_TRUECOLOUR)) {
 			ami_rtg_freebitmap(bm->nativebm);
 		}
+		
+		if((bm->scaled_nativebm)) {
+			ami_rtg_freebitmap(bm->scaled_nativebm);
+		}
 
-		if(bm->native_mask) FreeRaster(bm->native_mask, bm->width, bm->height);
+		if(bm->native_mask) FreeRaster(bm->native_mask, bm->native_mask_w, bm->height);
 
-		if(bm->drawhandle) ReleaseDrawHandle(bm->drawhandle);
-		bm->drawhandle = NULL;
+		if(bm->scaled_mask) FreeRaster(bm->scaled_mask, bm->scaled_mask_w, bm->scaled_mask_h);
 
 #ifdef __amigaos4__
 		if(nsoption_bool(use_extmem) == true) {
@@ -244,6 +265,8 @@ void amiga_bitmap_destroy(void *bitmap)
 		bm->pixdata = NULL;
 		bm->nativebm = NULL;
 		bm->native_mask = NULL;
+		bm->scaled_nativebm = NULL;
+		bm->scaled_mask = NULL;
 		bm->url = NULL;
 		bm->title = NULL;
 
@@ -289,9 +312,17 @@ void amiga_bitmap_modified(void *bitmap)
 #endif
 
 	if(bm->nativebm) ami_rtg_freebitmap(bm->nativebm);
-	if(bm->native_mask) FreeRaster(bm->native_mask, bm->width, bm->height);
+	if(bm->native_mask) FreeRaster(bm->native_mask, bm->native_mask_w, bm->height);
+	if(bm->scaled_nativebm) ami_rtg_freebitmap(bm->scaled_nativebm);
+	if(bm->scaled_mask) FreeRaster(bm->scaled_mask, bm->scaled_mask_w, bm->scaled_mask_h);
 	bm->nativebm = NULL;
 	bm->native_mask = NULL;
+	bm->scaled_nativebm = NULL;
+	bm->scaled_mask = NULL;
+	bm->nativebmheight = 0;
+	bm->nativebmwidth = 0;
+	bm->scaled_nativebmheight = 0;
+	bm->scaled_nativebmwidth = 0;
 	bm->native = AMI_NSBM_NONE;
 }
 
@@ -476,16 +507,18 @@ static inline struct BitMap *ami_bitmap_get_guigfx(struct bitmap *bitmap,
 										GGFX_DestHeight, height,
 										TAG_DONE);
 
+		if(picture == NULL) {
+			amiga_warn_user("BMConvErr", NULL);
+			ami_rtg_freebitmap(tbm);
+			return NULL;
+		}
+		
 		if((!bitmap->opaque) && nsoption_bool(invert_alpha)) {
 			/* invert alpha */
 			unsigned char *bmbuffer = amiga_bitmap_get_buffer(bitmap);
 			for(int i = 0; i < (bitmap->width * bitmap->height * 4); i+=4) {
 				bmbuffer[i] = 255 - bmbuffer[i];
 			}
-		}
-
-		if(picture == NULL) {
-			amiga_warn_user("BMConvErr", NULL);
 		}
 
 		/* Alpha-blend the image to the provided background colour.
@@ -521,9 +554,20 @@ static inline struct BitMap *ami_bitmap_get_guigfx(struct bitmap *bitmap,
 			((type == AMI_NSBM_PALETTEMAPPED) && (((bitmap->width == width) &&
 			(bitmap->height == height) && (nsoption_int(cache_bitmaps) == 2)) ||
 			(nsoption_int(cache_bitmaps) >= 1)))) {
-		bitmap->nativebm = tbm;
-		bitmap->nativebmwidth = width;
-		bitmap->nativebmheight = height;
+				
+		if((bitmap->width == width) && (bitmap->height == height)) {
+			if(bitmap->nativebm && bitmap->nativebm != tbm)
+				ami_rtg_freebitmap(bitmap->nativebm);
+			bitmap->nativebm = tbm;
+			bitmap->nativebmwidth = width;
+			bitmap->nativebmheight = height;
+		} else {
+			if(bitmap->scaled_nativebm && bitmap->scaled_nativebm != tbm)
+				ami_rtg_freebitmap(bitmap->scaled_nativebm);
+			bitmap->scaled_nativebm = tbm;
+			bitmap->scaled_nativebmwidth = width;
+			bitmap->scaled_nativebmheight = height;
+		}
 		bitmap->native = type;
 		bitmap->bg = bg;
 	}
@@ -556,6 +600,9 @@ static inline struct BitMap *ami_bitmap_get_generic(struct bitmap *bitmap,
 			if(bitmap->nativebm) amiga_bitmap_modified(bitmap);
 		}
 	}
+	
+	if(bitmap->scaled_nativebm && ((bitmap->scaled_nativebmwidth == width) && (bitmap->scaled_nativebmheight == height)))
+		return bitmap->scaled_nativebm;
 
 	if(tbm == NULL) {
 		/* If palette mapped or OS3, use guigfx */
@@ -587,9 +634,6 @@ static inline struct BitMap *ami_bitmap_get_generic(struct bitmap *bitmap,
 	}
 
 	if((bitmap->width != width) || (bitmap->height != height)) {
-		if((bitmap->nativebmwidth == width) && (bitmap->nativebmheight == height))
-			return bitmap->nativebm;
-
 		struct BitMap *restrict scaledbm;
 		struct BitScaleArgs bsa;
 		int depth = 32;
@@ -599,7 +643,8 @@ static inline struct BitMap *ami_bitmap_get_generic(struct bitmap *bitmap,
 									friendbm, AMI_BITMAP_FORMAT);
 #ifdef __amigaos4__
 		if(__builtin_expect(((GfxBase->LibNode.lib_Version >= 53) &&
-			(type == AMI_NSBM_TRUECOLOUR)), 1)) {
+			(type == AMI_NSBM_TRUECOLOUR) &&
+			((bitmap->width > 10) && (bitmap->height > 10) && (width > 10) && (height > 10))), 1)) {
 			/* AutoDoc says v52, but this function isn't in OS4.0, so checking for v53 (OS4.1)
 			 * Additionally, when we use friend BitMaps in non 32-bit modes it freezes the OS */
 
@@ -663,19 +708,21 @@ static inline struct BitMap *ami_bitmap_get_generic(struct bitmap *bitmap,
 			BitMapScale(&bsa);
 		}
 
-		if(bitmap->nativebm != tbm) ami_rtg_freebitmap(bitmap->nativebm);
-		ami_rtg_freebitmap(tbm);
+		if(bitmap->scaled_nativebm) {
+			 ami_rtg_freebitmap(bitmap->scaled_nativebm);
+			 bitmap->scaled_nativebm = NULL;
+		}
+		
+		if(tbm != bitmap->nativebm) {
+			ami_rtg_freebitmap(tbm);
+		}
 		tbm = scaledbm;
-		bitmap->nativebm = NULL;
-		bitmap->native = AMI_NSBM_NONE;
 
 		if(nsoption_int(cache_bitmaps) >= 1)
 		{
-			bitmap->nativebm = tbm;
-			bitmap->nativebmwidth = width;
-			bitmap->nativebmheight = height;
-			bitmap->native = type;
-			bitmap->bg = bg;
+			bitmap->scaled_nativebm = tbm;
+			bitmap->scaled_nativebmwidth = width;
+			bitmap->scaled_nativebmheight = height;
 		}
 	}
 
@@ -693,26 +740,90 @@ static inline struct BitMap *ami_bitmap_get_truecolour(struct bitmap *bitmap,
 	return ami_bitmap_get_generic(bitmap, width, height, friendbm, AMI_NSBM_TRUECOLOUR, bg);
 }
 
+static PLANEPTR ami_bitmap_get_mask_scaled(struct bitmap *bitmap, int width,
+			int height, bool palette_mapped)
+{
+#ifndef NOCLUTSCALEDMASK
+	if(palette_mapped == true) return NULL;
+#endif
+
+	if(bitmap->scaled_mask && (bitmap->scaled_mask_w == width) && (bitmap->scaled_mask_h == height))
+		return bitmap->scaled_mask;
+
+	if(bitmap->scaled_mask) FreeRaster(bitmap->scaled_mask, bitmap->scaled_mask_w, bitmap->scaled_mask_h);
+	bitmap->scaled_mask = NULL;
+
+	struct BitMap *n_bm = bitmap->nativebm;
+
+	if(n_bm == NULL) {
+		n_bm = ami_bitmap_get_native(bitmap, bitmap->width, bitmap->height,
+					palette_mapped, NULL, 0);
+	}
+
+	PLANEPTR mask=ami_bitmap_get_mask(bitmap, bitmap->width, bitmap->height, n_bm, palette_mapped);
+
+	if(mask == NULL) return NULL;
+
+	struct BitScaleArgs bsa;
+	struct BitMap smbm;
+	struct BitMap dmbm;
+
+	InitBitMap(&smbm, 1, bitmap->width, bitmap->height);
+	smbm.Planes[0] = mask;
+
+	InitBitMap(&dmbm, 1, width, height);
+	dmbm.Planes[0] = AllocRaster(width, height);
+	if(dmbm.Planes[0] == NULL) return NULL;
+
+	bsa.bsa_SrcX = 0;
+	bsa.bsa_SrcY = 0;
+	bsa.bsa_SrcWidth = bitmap->width;
+	bsa.bsa_SrcHeight = bitmap->height;
+	bsa.bsa_DestX = 0;
+	bsa.bsa_DestY = 0;
+	bsa.bsa_XSrcFactor = bitmap->width;
+	bsa.bsa_XDestFactor = width;
+	bsa.bsa_YSrcFactor = bitmap->height;
+	bsa.bsa_YDestFactor = height;
+	bsa.bsa_SrcBitMap = &smbm;
+	bsa.bsa_DestBitMap = &dmbm;
+	bsa.bsa_Flags = 0;
+
+	BitMapScale(&bsa);
+
+	bitmap->scaled_mask = dmbm.Planes[0];
+	bitmap->scaled_mask_w = width;
+	bitmap->scaled_mask_h = height;
+
+	return bitmap->scaled_mask;
+
+}
+
 PLANEPTR ami_bitmap_get_mask(struct bitmap *bitmap, int width,
-			int height, struct BitMap *n_bm)
+			int height, struct BitMap *n_bm, bool palette_mapped)
 {
 	uint32 *bmi = (uint32 *) amiga_bitmap_get_buffer(bitmap);
 	UBYTE maskbit = 0;
 	ULONG bm_width;
 	int y, x, bpr;
 
-	if((height != bitmap->height) || (width != bitmap->width)) return NULL;
+	if((height != bitmap->height) || (width != bitmap->width)) {
+		return ami_bitmap_get_mask_scaled(bitmap, width, height, palette_mapped);
+	}
+
 	if(amiga_bitmap_get_opaque(bitmap) == true) return NULL;
 	if(bitmap->native_mask) return bitmap->native_mask;
 
 	bm_width = GetBitMapAttr(n_bm, BMA_WIDTH);
 	bpr = RASSIZE(bm_width, 1);
 	bitmap->native_mask = AllocRaster(bm_width, height);
+	if(bitmap->native_mask == NULL) return NULL;
+	bitmap->native_mask_w = bm_width;
 	SetMem(bitmap->native_mask, 0, bpr * height);
 
 	for(y=0; y<height; y++) {
 		for(x=0; x<width; x++) {
-			if ((*bmi & 0xff000000U) <= (ULONG)nsoption_int(mask_alpha)) maskbit = 0;
+			if (((*bmi & 0xff000000U) >> 24) <= (ULONG)nsoption_int(mask_alpha)) maskbit = 0;
 				else maskbit = 1;
 			bmi++;
 			bitmap->native_mask[(y*bpr) + (x/8)] |=
@@ -753,6 +864,8 @@ void ami_bitmap_fini(void)
 
 static nserror bitmap_render(struct bitmap *bitmap, struct hlcache_handle *content)
 {
+	if(nsoption_bool(history_thumbnails) == false) return NSERROR_OK;
+
 	NSLOG(netsurf, INFO, "Entering bitmap_render");
 
 	int plot_width;
@@ -812,7 +925,7 @@ void ami_bitmap_free_icondata(struct bitmap *bm)
 
 bool ami_bitmap_is_nativebm(struct bitmap *bm, struct BitMap *nbm)
 {
-	if(bm->nativebm == nbm) return true;
+	if((bm->nativebm == nbm) || (bm->scaled_nativebm == nbm) )return true;
 		else return false;
 }
 

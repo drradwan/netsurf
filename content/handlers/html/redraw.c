@@ -64,6 +64,7 @@
 #include "html/form_internal.h"
 #include "html/private.h"
 #include "html/layout.h"
+#include "html/object.h"
 
 /* Refactored modules */
 #include "html/redraw_modules/redraw-background.h"

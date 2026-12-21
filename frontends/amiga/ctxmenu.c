@@ -499,24 +499,27 @@ void ami_ctxmenu_init(void)
 static bool ami_ctxmenu_history(int direction, struct gui_window_2 *gwin, const struct history_entry *entry)
 {
 	Object *history_root;
-	int id = AMI_CTX_ID_HISTORY0 + ami_gui2_get_ctxmenu_history_tmp(gwin);
-	if(direction == AMI_CTXMENU_HISTORY_FORWARD) id += 10;
 
 	if(ami_gui2_get_ctxmenu_history_tmp(gwin) >= 10) return false;
+
+	int slot = ami_gui2_get_ctxmenu_history_tmp(gwin);
+	if(direction == AMI_CTXMENU_HISTORY_FORWARD) slot += 10;
+	int id = AMI_CTX_ID_HISTORY0 + slot;
 
 	ctxmenu_item_hook[id].h_Entry = (HOOKFUNC)ami_ctxmenu_item_history;
 	ctxmenu_item_hook[id].h_Data = (APTR)entry;
 
 	history_root = (Object *)IDoMethod(ami_gui2_get_ctxmenu_history(gwin, direction), MM_FINDID, 0, AMI_CTX_ID_HISTORY);
 
+	STRPTR title_lc = ami_gui2_get_ctxmenu_history_title(gwin, slot, entry);
+
 	IDoMethod(history_root, OM_ADDMEMBER, MStrip,
-							MA_Type, T_ITEM,
-							/* TODO: MA_Label should be in local charset */
-							MA_Label, browser_window_history_entry_get_title(entry),
-							MA_ID, id,
-							MA_Image, NULL,
-							MA_UserData, &ctxmenu_item_hook[id],
-						MEnd);
+		MA_Type, T_ITEM,
+		MA_Label, title_lc ? title_lc : (STRPTR)"",
+		MA_ID, id,
+		MA_Image, NULL,
+		MA_UserData, &ctxmenu_item_hook[id],
+	MEnd);
 
 	ami_gui2_set_ctxmenu_history_tmp(gwin, ami_gui2_get_ctxmenu_history_tmp(gwin) + 1);
 
@@ -565,7 +568,10 @@ struct Menu *ami_ctxmenu_history_create(int direction, struct gui_window_2 *gwin
 		for (int i = 0; i < 20; i++) {
 			obj = (Object *)IDoMethod(ami_gui2_get_ctxmenu_history(gwin, direction),
 					MM_FINDID, 0, AMI_CTX_ID_HISTORY0 + i);
-			if(obj != NULL) IDoMethod(ami_gui2_get_ctxmenu_history(gwin, direction), OM_REMMEMBER, obj);
+			if(obj != NULL) {
+				IDoMethod(ami_gui2_get_ctxmenu_history(gwin, direction), OM_REMMEMBER, obj);
+				DisposeObject(obj);
+			}
 		}
 
 		ami_gui2_set_ctxmenu_history_tmp(gwin, 0);

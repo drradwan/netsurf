@@ -8,6 +8,7 @@ ifneq ($(SUBTARGET),os3)
   CFLAGS += -flto -mstrict-align -finline-functions -U__STRICT_ANSI__ -D__USE_INLINE__ -D__USE_BASETYPE__
 else
   CFLAGS += -DPATH_MAX=1024 -D__m68k__ -fomit-frame-pointer -m68020-60 -msoft-float
+  LDFLAGS += -m68020-60
 endif
 
 $(eval $(call feature_enabled,AMIGA_ICON,-DWITH_AMIGA_ICON,,Amiga icon))
@@ -21,7 +22,7 @@ LDFLAGS += $(shell $(PKG_CONFIG) --static --libs libcurl)
 LDFLAGS += $(shell $(PKG_CONFIG) --libs tre)
 LDFLAGS += -L$(GCCSDK_INSTALL_ENV)/lib
 
-LDFLAGS += -lpbl -liconv
+LDFLAGS += -liconv
 
 ifeq ($(NETSURF_USE_OPENSSL),YES)
   LDFLAGS += $(shell $(PKG_CONFIG) --static --libs openssl)
@@ -53,7 +54,8 @@ S_FRONTEND := gui.c history.c hotlist.c schedule.c file.c	\
 	stringview/stringview.c stringview/urlhistory.c rtg.c		\
 	agclass/amigaguide_class.c os3support.c font_diskfont.c		\
 	selectmenu.c hash/xxhash.c font_cache.c font_bullet.c		\
-	nsoption.c corewindow.c gui_menu.c pageinfo.c
+	nsoption.c corewindow.c gui_menu.c pageinfo.c font_dfcache.c	\
+	cache.c
 
 # This is the final source build list
 # Note this is deliberately *not* expanded here as common and image
@@ -74,7 +76,7 @@ package-amiga: netsurf.lha
 
 AMIGA_LANGUAGES := de en it ja nl
 AMIGA_PLATFORM_RESOURCES := Pointers Themes default.css default.css.info favicon.png LangNames mimetypes Resource.map splash.png
-AMIGA_GENERIC_RESOURCES := $(AMIGA_LANGUAGES) ca-bundle icons
+AMIGA_GENERIC_RESOURCES := $(AMIGA_LANGUAGES) icons
 AMIGA_RESOURCES := $(addprefix $(FRONTEND_SOURCE_DIR)/resources/,$(AMIGA_PLATFORM_RESOURCES)) $(addprefix resources/,$(AMIGA_GENERIC_RESOURCES))
 AMIGA_DISTRIBUTION_FILES := $(FRONTEND_SOURCE_DIR)/dist/*
 AMIGA_PKG_DIR := $(FRONTEND_SOURCE_DIR)/pkg

@@ -39,6 +39,8 @@
 #include <time.h>
 #include <sys/stat.h>
 
+#include <curl/curl.h>
+
 #include <libwapcaplet/libwapcaplet.h>
 #include <nsutils/time.h>
 
@@ -100,6 +102,23 @@
 	"RSA+AESGCM:"						\
 	/* enable (non-PFS) RSA (mac=SHA1) AES CBC suites */	\
 	"RSA+AES+SHA1"
+
+/**
+ * TLS signature algorithms to use (requires OpenSSL >= 3.3)
+ */
+#define SIGNATURE_ALGORITHMS						\
+	"?mldsa65:?mldsa87:?mldsa44:"					\
+	"ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:"		\
+	"ecdsa_secp521r1_sha512:"					\
+	"ed25519:ed448:"						\
+	"ecdsa_brainpoolP256r1tls13_sha256:"				\
+	"ecdsa_brainpoolP384r1tls13_sha384:"				\
+	"ecdsa_brainpoolP512r1tls13_sha512:"				\
+	"rsa_pss_pss_sha256:rsa_pss_pss_sha384:rsa_pss_pss_sha512:"	\
+	"rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:"	\
+	"rsa_pkcs1_sha256:rsa_pkcs1_sha384:rsa_pkcs1_sha512:"		\
+	"ecdsa_sha224:rsa_pkcs1_sha224:dsa_sha224:"			\
+	"dsa_sha256:dsa_sha384:dsa_sha512"
 
 /* Open SSL compatability for certificate handling */
 #ifdef WITH_OPENSSL
@@ -269,7 +288,7 @@ struct cache_handle {
 };
 
 /** Global cURL multi handle. */
-CURLM *fetch_curl_multi;
+static CURLM *fetch_curl_multi;
 
 /** Curl handle with default options set; not used for transfers. */
 static CURL *fetch_blank_curl;
@@ -765,12 +784,17 @@ fetch_curl_verify_callback(int verify_ok, X509_STORE_CTX *x509_ctx)
 static int fetch_curl_cert_verify_callback(X509_STORE_CTX *x509_ctx, void *parm)
 {
 	struct curl_fetch_info *f = (struct curl_fetch_info *) parm;
-	int ok;
 	X509_VERIFY_PARAM *vparam;
+	unsigned int hostflags = X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS;
+	int ok;
+
+#ifdef X509_CHECK_FLAG_NEVER_CHECK_SUBJECT
+	hostflags |= X509_CHECK_FLAG_NEVER_CHECK_SUBJECT;
+#endif
 
 	/* Configure the verification parameters to include hostname */
 	vparam = X509_STORE_CTX_get0_param(x509_ctx);
-	X509_VERIFY_PARAM_set_hostflags(vparam, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+	X509_VERIFY_PARAM_set_hostflags(vparam, hostflags);
 
 	ok = X509_VERIFY_PARAM_set1_host(vparam,
 					 lwc_string_data(f->host),
@@ -805,8 +829,45 @@ fetch_curl_sslctxfun(CURL *curl_handle, void *_sslctx, void *parm)
 {
 	struct curl_fetch_info *f = (struct curl_fetch_info *) parm;
 	SSL_CTX *sslctx = _sslctx;
-	long options = SSL_OP_ALL | SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 |
+#if (OPENSSL_VERSION_NUMBER < 0x30000000L)
+	/* OpenSSL 1.1.1 or LibreSSL */
+	long
+#else
+	/* OpenSSL >= 3 */
+	uint64_t
+#endif
+	options = SSL_OP_ALL | SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 |
 			SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1;
+#ifdef SSL_OP_NO_TX_CERTIFICATE_COMPRESSION
+	options |= SSL_OP_NO_TX_CERTIFICATE_COMPRESSION;
+#endif
+#ifdef SSL_OP_NO_RX_CERTIFICATE_COMPRESSION
+	options |= SSL_OP_NO_RX_CERTIFICATE_COMPRESSION;
+#endif
+#ifdef SSL_OP_ENABLE_KTLS_TX_ZEROCOPY
+	options |= SSL_OP_ENABLE_KTLS_TX_ZEROCOPY;
+#endif
+#ifdef SSL_OP_PREFER_NO_DHE_KEX
+	options |= SSL_OP_PREFER_NO_DHE_KEX;
+#endif
+#ifdef SSL_OP_LEGACY_EC_POINT_FORMATS
+	options |= SSL_OP_LEGACY_EC_POINT_FORMATS;
+#endif
+#ifdef SSL_OP_ECH_GREASE
+	options |= SSL_OP_ECH_GREASE;
+#endif
+#ifdef SSL_OP_ECH_TRIALDECRYPT
+	options |= SSL_OP_ECH_TRIALDECRYPT;
+#endif
+#ifdef SSL_OP_ECH_IGNORE_CID
+	options |= SSL_OP_ECH_IGNORE_CID;
+#endif
+#ifdef SSL_OP_ECH_GREASE_RETRY_CONFIG
+	options |= SSL_OP_ECH_GREASE_RETRY_CONFIG;
+#endif
+#ifdef SSL_OP_GREASE
+	options |= SSL_OP_GREASE;
+#endif
 
 	/* set verify callback for each certificate in chain */
 	SSL_CTX_set_verify(sslctx, SSL_VERIFY_PEER, fetch_curl_verify_callback);
@@ -1263,12 +1324,9 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 		SETOPT(CURLOPT_NOPROXY, nsoption_charp(http_proxy_noproxy));
 #endif
 
-		if (nsoption_int(http_proxy_auth) != OPTION_HTTP_PROXY_AUTH_NONE) {
-			SETOPT(CURLOPT_PROXYAUTH,
-			       nsoption_int(http_proxy_auth) ==
-					OPTION_HTTP_PROXY_AUTH_BASIC ?
-					(long) CURLAUTH_BASIC :
-					(long) CURLAUTH_NTLM);
+		if (nsoption_int(http_proxy_auth) ==
+				OPTION_HTTP_PROXY_AUTH_BASIC) {
+			SETOPT(CURLOPT_PROXYAUTH, (long) CURLAUTH_BASIC);
 			snprintf(fetch_proxy_userpwd,
 					sizeof fetch_proxy_userpwd,
 					"%s:%s",
@@ -1280,6 +1338,13 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 		SETOPT(CURLOPT_PROXY, NULL);
 	}
 
+#if defined(nsamiga)
+	/* Allow overriding DNS servers - needed for c-ares on non-Roadshow stacks */
+	if (nsoption_bool(dns_override) &&
+	    (nsoption_charp(dns_servers) != NULL)) {
+		SETOPT(CURLOPT_DNS_SERVERS, nsoption_charp(dns_servers));
+	}
+#endif
 
 	if (curl_with_openssl) {
 		SETOPT(CURLOPT_SSL_CIPHER_LIST,
@@ -1850,7 +1915,7 @@ fetch_curl_debug(CURL *handle,
 	case CURLINFO_TEXT:
 	case CURLINFO_HEADER_OUT:
 	case CURLINFO_HEADER_IN:
-		NSLOG(fetch, DEBUG, "%s%.*s", s_infotype[type], (int)size - 1, data);
+		NSLOG(fetch, VERBOSE, "%s%.*s", s_infotype[type], (int)size - 1, data);
 		break;
 
 	default:
@@ -2174,6 +2239,14 @@ nserror fetch_curl_register(void)
 			goto curl_easy_setopt_failed;
 #endif
 		SETOPT(CURLOPT_SSL_CIPHER_LIST, CIPHER_LIST);
+#if LIBCURL_VERSION_NUM >= 0x080e00
+		/* Need libcurl 8.14.0 or later built against OpenSSL >= 3.3 */
+		code = curl_easy_setopt(fetch_blank_curl,
+				CURLOPT_SSL_SIGNATURE_ALGORITHMS,
+				SIGNATURE_ALGORITHMS);
+		if (code != CURLE_OK && code != CURLE_NOT_BUILT_IN)
+			goto curl_easy_setopt_failed;
+#endif
 	}
 
 	NSLOG(netsurf, INFO, "cURL %slinked against openssl",

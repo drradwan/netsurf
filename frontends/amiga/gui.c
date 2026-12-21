@@ -1,5 +1,5 @@
 /*
- * Copyright 2008-2025 Chris Young <chris@unsatisfactorysoftware.co.uk>
+ * Copyright 2008-2026 Chris Young <chris@unsatisfactorysoftware.co.uk>
  *
  * This file is part of NetSurf, http://www.netsurf-browser.org/
  *
@@ -131,6 +131,7 @@
 #include "amiga/gui.h"
 #include "amiga/arexx.h"
 #include "amiga/bitmap.h"
+#include "amiga/cache.h"
 #include "amiga/clipboard.h"
 #include "amiga/cookies.h"
 #include "amiga/ctxmenu.h"
@@ -242,6 +243,12 @@ enum
 	GID_LAST
 };
 
+enum {
+	AMI_REDRAWTYPE_BROWSER,
+	AMI_REDRAWTYPE_FAVICON,
+	AMI_REDRAWTYPE_THROBBER
+};
+
 struct gui_window_2 {
 	struct ami_generic_window w;
 	struct Window *win;
@@ -283,6 +290,7 @@ struct gui_window_2 {
 	struct Hook throbber_hook;
 	struct Hook browser_hook;
 	struct Hook *ctxmenu_hook;
+	char *history_ctxitems[20];
 	Object *restrict history_ctxmenu[2];
 	Object *clicktab_ctxmenu;
 	gui_drag_type drag_op;
@@ -292,6 +300,10 @@ struct gui_window_2 {
 	gui_pointer_shape mouse_pointer;
 	struct Menu *imenu; /* Intuition menu */
 	bool closed; /* Window has been closed (via menu) */
+	bool redraw_scheduled;
+#ifndef __amigaos4__
+	struct HintInfo hi;
+#endif
 };
 
 struct gui_window
@@ -324,6 +336,12 @@ struct ami_gui_tb_userdata {
 	int items;
 };
 
+struct ami_gui_redraw_msg {
+	struct Message msg;
+	int type;
+	struct gui_window_2 *gwin;
+};
+
 static struct MinList *window_list = NULL;
 static struct Screen *scrn = NULL;
 static struct MsgPort *sport = NULL;
@@ -331,6 +349,7 @@ static struct gui_window *cur_gw = NULL;
 
 static bool ami_quit = false;
 
+static struct MsgPort *redrawmsgport = NULL;
 static struct MsgPort *schedulermsgport = NULL;
 static struct MsgPort *appport;
 #ifdef __amigaos4__
@@ -626,6 +645,15 @@ void ami_gui2_set_ctxmenu_history(struct gui_window_2 *gwin, ULONG direction, Ob
 	gwin->history_ctxmenu[direction] = ctx_hist;
 }
 
+/* Get a translated history entry title */
+STRPTR ami_gui2_get_ctxmenu_history_title(struct gui_window_2 *gwin, int id, const struct history_entry *entry)
+{
+	if(gwin->history_ctxitems[id] != NULL) ami_utf8_free(gwin->history_ctxitems[id]);
+	gwin->history_ctxitems[id] = ami_utf8_easy((char *)browser_window_history_entry_get_title(entry));
+	
+	return (STRPTR)gwin->history_ctxitems[id];
+}
+
 void ami_gui2_set_closed(struct gui_window_2 *gwin, bool closed)
 {
 	assert(gwin != NULL);
@@ -751,7 +779,7 @@ static bool ami_gui_map_filename(char **remapped, const char *restrict path,
 	char *restrict realfname;
 	bool found = false;
 
-	netsurf_mkpath(&mapfile, &mapfile_size, 2, path, map);
+	if(netsurf_mkpath(&mapfile, &mapfile_size, 2, path, map) != NSERROR_OK) return false;
 
 	if(mapfile == NULL) return false;
 
@@ -793,12 +821,12 @@ static bool ami_gui_map_filename(char **remapped, const char *restrict path,
 static bool ami_gui_check_resource(char *fullpath, const char *file)
 {
 	bool found = false;
-	char *remapped;
+	char *remapped = NULL;
 	BPTR lock = 0;
 	size_t fullpath_len = 1024;
 
 	ami_gui_map_filename(&remapped, fullpath, file, "Resource.map");
-	netsurf_mkpath(&fullpath, &fullpath_len, 2, fullpath, remapped);
+	if(netsurf_mkpath(&fullpath, &fullpath_len, 2, fullpath, remapped) != NSERROR_OK) return false;
 
 	lock = Lock(fullpath, ACCESS_READ);
 	if(lock) {
@@ -807,7 +835,7 @@ static bool ami_gui_check_resource(char *fullpath, const char *file)
 	}
 
 	if(found) NSLOG(netsurf, INFO, "Found %s", fullpath);
-	free(remapped);
+	if(remapped) free(remapped);
 
 	return found;
 }
@@ -818,7 +846,6 @@ bool ami_locate_resource(char *fullpath, const char *file)
 	int i;
 	bool found = false;
 	char *remapped = NULL;
-	size_t fullpath_len = 1024;
 
 	/* Check NetSurf user data area first */
 
@@ -840,14 +867,18 @@ bool ami_locate_resource(char *fullpath, const char *file)
 	locale = OpenLocale(NULL);
 
 	for(i=0;i<10;i++) {
+		size_t fullpath_len = 1024;
 		strcpy(fullpath, "PROGDIR:Resources/");
-
+		
 		if(locale->loc_PrefLanguages[i]) {
 			if(ami_gui_map_filename(&remapped, "PROGDIR:Resources",
 					locale->loc_PrefLanguages[i], "LangNames") == true) {
-				netsurf_mkpath(&fullpath, &fullpath_len, 2, fullpath, remapped);
+				if(netsurf_mkpath(&fullpath, &fullpath_len, 2, fullpath, remapped) != NSERROR_OK) {
+					CloseLocale(locale);
+					return false;
+				}
 				found = ami_gui_check_resource(fullpath, file);
-				free(remapped);
+				if(remapped) free(remapped);
 			}
 		} else {
 			continue;
@@ -884,6 +915,7 @@ static void ami_gui_resources_free(void)
 	FreeSysObject(ASOT_PORT, appport);
 	FreeSysObject(ASOT_PORT, sport);
 	FreeSysObject(ASOT_PORT, schedulermsgport);
+	FreeSysObject(ASOT_PORT, redrawmsgport);
 }
 
 static bool ami_gui_resources_open(void)
@@ -901,6 +933,10 @@ static bool ami_gui_resources_open(void)
 							TAG_DONE))) return false;
 
     if(!(schedulermsgport = AllocSysObjectTags(ASOT_PORT,
+							ASO_NoTrack, FALSE,
+							TAG_DONE))) return false;
+
+    if(!(redrawmsgport = AllocSysObjectTags(ASOT_PORT,
 							ASO_NoTrack, FALSE,
 							TAG_DONE))) return false;
 
@@ -1083,6 +1119,9 @@ static nserror ami_set_options(struct nsoption_s *defaults)
 							DFCS_MIMENAME);
 	nsoption_set_charp(local_charset, strdup(encname));
 	nsoption_set_int(local_codeset, codeset);
+
+	/* OS4 uses Roadshow by default, so use system DNS */
+	nsoption_set_bool(dns_override, false);
 #else
 	nsoption_set_bool(download_notify, false);
 	nsoption_set_bool(font_antialiasing, false);
@@ -1107,8 +1146,13 @@ static nserror ami_set_options(struct nsoption_s *defaults)
 	nsoption_setnull_charp(font_unicode_file,
 			       (char *)strdup(temp));
 
+#ifdef WITH_AMISSL
+	nsoption_setnull_charp(ca_path,
+				(char *)strdup("AmiSSL:Certs"));
+#else
 	nsoption_setnull_charp(ca_bundle,
 			       (char *)strdup("PROGDIR:Resources/ca-bundle"));
+#endif
 
 	/* Regular font defaults are set in font.c */
 
@@ -1222,7 +1266,7 @@ static void ami_openscreen(void)
 				{
 					char *modeid = malloc(20);
 					id = screenmodereq->sm_DisplayID;
-					sprintf(modeid, "0x%lx", id);
+					snprintf(modeid, 19, "0x%lx", id);
 					nsoption_set_charp(screen_modeid, modeid);
 					ami_nsoption_write();
 				}
@@ -1592,11 +1636,15 @@ static void gui_init2(int argc, char** argv)
 		}
 		else
 		{
-/* TODO: Specify icon when run from Shell */
+			ULONG noicon = TAG_IGNORE;
+
+			if (nsoption_bool(hide_docky_icon))
+				noicon = REGAPP_NoIcon;
+
 			ami_appid = RegisterApplication(messages_get("NetSurf"),
 				REGAPP_URLIdentifier, "netsurf-browser.org",
 				REGAPP_FileName, argv[0],
-				REGAPP_NoIcon, TRUE,
+				noicon, TRUE,
 				REGAPP_HasPrefsWindow, TRUE,
 				REGAPP_CanCreateNewDocs, TRUE,
 				REGAPP_UniqueApplication, TRUE,
@@ -1831,7 +1879,11 @@ int ami_gui_get_quals(Object *win_obj)
 #ifdef __amigaos4__
 	GetAttr(WINDOW_Qualifier, win_obj, (uint32 *)&quals);
 #else
-#warning qualifier needs fixing for OS3
+	struct InputEvent *ie = NULL;
+	GetAttr(WINDOW_InputEvent, win_obj, (ULONG *)&ie);
+	if (ie != NULL) {
+		quals = ie->ie_Qualifier;
+	}
 #endif
 
 	if(quals & NSA_QUAL_SHIFT) {
@@ -1855,35 +1907,25 @@ static void ami_update_quals(struct gui_window_2 *gwin)
 }
 
 /* exported interface documented in amiga/gui.h */
-nserror ami_gui_get_space_box(Object *obj, struct IBox **bbox)
+nserror ami_gui_get_space_box(Object *obj, struct IBox *bbox)
 {
-	struct IBox *ib = AllocVec(sizeof(struct IBox), MEMF_PRIVATE);
-	if(ib == NULL) return NSERROR_NOMEM;
 #ifdef __amigaos4__
 	if(LIB_IS_AT_LEAST((struct Library *)SpaceBase, 53, 6)) {
-		GetAttr(SPACE_RenderBox, obj, (ULONG *)ib);
+		GetAttr(SPACE_RenderBox, obj, (ULONG *)bbox);
 	} else
 #endif
 	{
 		struct IBox *t_ib;
 		GetAttr(SPACE_AreaBox, obj, (ULONG *)&t_ib);
 		if(t_ib == NULL) {
-			FreeVec(ib);
 			return NSERROR_NOMEM;
 		} else {
 			/* Create a copy so this works the same as the newer SPACE_RenderBox */
-			CopyMem(t_ib, ib, sizeof(struct IBox));
+			CopyMem(t_ib, bbox, sizeof(struct IBox));
 		}
 	}
 
-	*bbox = ib;
 	return NSERROR_OK;
-}
-
-/* exported interface documented in amiga/gui.h */
-void ami_gui_free_space_box(struct IBox *bbox)
-{
-	if(bbox != NULL) FreeVec(bbox);
 }
 
 static bool ami_spacebox_to_ns_coords(struct gui_window_2 *gwin,
@@ -1905,21 +1947,18 @@ bool ami_mouse_to_ns_coords(struct gui_window_2 *gwin, int *restrict x, int *res
 	int mouse_x, int mouse_y)
 {
 	int ns_x, ns_y;
-	struct IBox *bbox;
+	struct IBox bbox;
 
 	if(mouse_x == -1) mouse_x = gwin->win->MouseX;
 	if(mouse_y == -1) mouse_y = gwin->win->MouseY;
 
 	if(ami_gui_get_space_box((Object *)gwin->objects[GID_BROWSER], &bbox) == NSERROR_OK) {
-		ns_x = (ULONG)(mouse_x - bbox->Left);
-		ns_y = (ULONG)(mouse_y - bbox->Top);
+		ns_x = (ULONG)(mouse_x - bbox.Left);
+		ns_y = (ULONG)(mouse_y - bbox.Top);
 
-		if((ns_x < 0) || (ns_x > bbox->Width) || (ns_y < 0) || (ns_y > bbox->Height)) {
-			ami_gui_free_space_box(bbox);
+		if((ns_x < 0) || (ns_x > bbox.Width) || (ns_y < 0) || (ns_y > bbox.Height)) {
 			return false;
 		}
-
-		ami_gui_free_space_box(bbox);
 	} else {
 		amiga_warn_user("NoMemory", "");
 		return false;
@@ -1930,7 +1969,7 @@ bool ami_mouse_to_ns_coords(struct gui_window_2 *gwin, int *restrict x, int *res
 
 static void ami_gui_scroll_internal(struct gui_window_2 *gwin, int xs, int ys)
 {
-	struct IBox *bbox;
+	struct IBox bbox;
 	int x, y;
 	struct rect rect;
 
@@ -1954,11 +1993,11 @@ static void ami_gui_scroll_internal(struct gui_window_2 *gwin, int xs, int ys)
 			switch(xs)
 			{
 				case SCROLL_PAGE_UP:
-					xs = gwin->gw->scrollx - bbox->Width;
+					xs = gwin->gw->scrollx - bbox.Width;
 				break;
 
 				case SCROLL_PAGE_DOWN:
-					xs = gwin->gw->scrollx + bbox->Width;
+					xs = gwin->gw->scrollx + bbox.Width;
 				break;
 
 				case SCROLL_TOP:
@@ -1977,11 +2016,11 @@ static void ami_gui_scroll_internal(struct gui_window_2 *gwin, int xs, int ys)
 			switch(ys)
 			{
 				case SCROLL_PAGE_UP:
-					ys = gwin->gw->scrolly - bbox->Height;
+					ys = gwin->gw->scrolly - bbox.Height;
 				break;
 
 				case SCROLL_PAGE_DOWN:
-					ys = gwin->gw->scrolly + bbox->Height;
+					ys = gwin->gw->scrolly + bbox.Height;
 				break;
 
 				case SCROLL_TOP:
@@ -1996,8 +2035,6 @@ static void ami_gui_scroll_internal(struct gui_window_2 *gwin, int xs, int ys)
 					ys += gwin->gw->scrolly;
 				break;
 			}
-
-			ami_gui_free_space_box(bbox);
 			rect.x0 = rect.x1 = xs;
 			rect.y0 = rect.y1 = ys;
 			gui_window_set_scroll(gwin->gw, &rect);
@@ -2007,7 +2044,7 @@ static void ami_gui_scroll_internal(struct gui_window_2 *gwin, int xs, int ys)
 
 static struct IBox *ami_ns_rect_to_ibox(struct gui_window_2 *gwin, const struct rect *rect)
 {
-	struct IBox *bbox, *ibox;
+	struct IBox bbox, *ibox;
 
 	ibox = malloc(sizeof(struct IBox));
 	if(ibox == NULL) return NULL;
@@ -2024,19 +2061,17 @@ static struct IBox *ami_ns_rect_to_ibox(struct gui_window_2 *gwin, const struct 
 	ibox->Width = (rect->x1 - rect->x0);
 	ibox->Height = (rect->y1 - rect->y0);
 
-	if(ibox->Left < bbox->Left) ibox->Left = bbox->Left;
-	if(ibox->Top < bbox->Top) ibox->Top = bbox->Top;
+	if(ibox->Left < bbox.Left) ibox->Left = bbox.Left;
+	if(ibox->Top < bbox.Top) ibox->Top = bbox.Top;
 
-	if((ibox->Left > (bbox->Left + bbox->Width)) ||
-		(ibox->Top > (bbox->Top + bbox->Height)) ||
+	if((ibox->Left > (bbox.Left + bbox.Width)) ||
+		(ibox->Top > (bbox.Top + bbox.Height)) ||
 		(ibox->Width < 0) || (ibox->Height < 0))
 	{
 		free(ibox);
-		ami_gui_free_space_box(bbox);
 		return NULL;
 	}
 
-	ami_gui_free_space_box(bbox);
 	return ibox;
 }
 
@@ -2096,7 +2131,7 @@ gui_window_get_dimensions(struct gui_window *gw,
 			  int *restrict width,
 			  int *restrict height)
 {
-	struct IBox *bbox;
+	struct IBox bbox;
 	nserror res;
 
 	res = ami_gui_get_space_box((Object *)gw->shared->objects[GID_BROWSER],
@@ -2106,10 +2141,8 @@ gui_window_get_dimensions(struct gui_window *gw,
 		return res;
 	}
 
-	*width = bbox->Width;
-	*height = bbox->Height;
-
-	ami_gui_free_space_box(bbox);
+	*width = bbox.Width;
+	*height = bbox.Height;
 
 	return NSERROR_OK;
 }
@@ -2292,12 +2325,14 @@ static void ami_gui_console_log_add(struct gui_window *g)
 	attrs[1].ti_Data = 0;
 
 	g->shared->objects[GID_LOG] = ListBrowserObj,
-					GA_ID, GID_LOG,
-					LISTBROWSER_ColumnInfo, g->logcolumns,
-					LISTBROWSER_ColumnTitles, TRUE,
-					LISTBROWSER_Labels, &g->loglist,
-					LISTBROWSER_Striping, LBS_ROWS,
-				ListBrowserEnd;
+			GA_ID, GID_LOG,
+	#ifdef __amigaos4__
+			LISTBROWSER_ColumnInfo, g->logcolumns,
+			LISTBROWSER_ColumnTitles, TRUE,
+	#endif
+			LISTBROWSER_Labels, &g->loglist,
+			LISTBROWSER_Striping, LBS_ROWS,
+	ListBrowserEnd;
 
 #ifdef __amigaos4__
 	IDoMethod(g->shared->objects[GID_LOGLAYOUT], LM_ADDCHILD,
@@ -2478,7 +2513,7 @@ gui_window_console_log(struct gui_window *g,
 static void gui_window_set_icon(struct gui_window *g, struct hlcache_handle *icon)
 {
 	struct BitMap *bm = NULL;
-	struct IBox *bbox;
+	struct IBox bbox;
 	struct bitmap *icon_bitmap = NULL;
 
 	if(nsoption_bool(kiosk_mode) == true) return;
@@ -2505,7 +2540,7 @@ static void gui_window_set_icon(struct gui_window *g, struct hlcache_handle *ico
 			} else {
 				tag = BLITA_MaskPlane;
 #endif
-				tag_data = (ULONG)ami_bitmap_get_mask(icon_bitmap, 16, 16, bm);
+				tag_data = (ULONG)ami_bitmap_get_mask(icon_bitmap, 16, 16, bm, ami_plot_screen_is_palettemapped());
 				minterm = MINTERM_SRCMASK;
 #ifdef __amigaos4__
 			}
@@ -2515,14 +2550,14 @@ static void gui_window_set_icon(struct gui_window *g, struct hlcache_handle *ico
 				return;
 			}
 
-			EraseRect(g->shared->win->RPort, bbox->Left, bbox->Top,
-						bbox->Left + 16, bbox->Top + 16);
+			EraseRect(g->shared->win->RPort, bbox.Left, bbox.Top,
+						bbox.Left + 16, bbox.Top + 16);
 
 #ifdef __amigaos4__
 			BltBitMapTags(BLITA_SrcX, 0,
 						BLITA_SrcY, 0,
-						BLITA_DestX, bbox->Left,
-						BLITA_DestY, bbox->Top,
+						BLITA_DestX, bbox.Left,
+						BLITA_DestY, bbox.Top,
 						BLITA_Width, 16,
 						BLITA_Height, 16,
 						BLITA_Source, bm,
@@ -2535,13 +2570,12 @@ static void gui_window_set_icon(struct gui_window *g, struct hlcache_handle *ico
 #else
 			if(!amiga_bitmap_get_opaque(icon_bitmap)) {
 				BltMaskBitMapRastPort(bm, 0, 0, g->shared->win->RPort,
-							bbox->Left, bbox->Top, 16, 16, minterm, tag_data);
+							bbox.Left, bbox.Top, 16, 16, minterm, tag_data);
 			} else {
 				BltBitMapRastPort(bm, 0, 0, g->shared->win->RPort,
-							bbox->Left, bbox->Top, 16, 16, 0xc0);
+							bbox.Left, bbox.Top, 16, 16, 0xc0);
 			}
 #endif
-			ami_gui_free_space_box(bbox);
 		}
 	}
 
@@ -2650,7 +2684,7 @@ static BOOL ami_gui_event(void *w)
 	struct gui_window_2 *gwin = (struct gui_window_2 *)w;
 	ULONG result, storage = 0, x, y, xs, ys, width = 800, height = 600;
 	uint16 code;
-	struct IBox *bbox;
+	struct IBox bbox;
 	struct InputEvent *ie;
 	struct Node *tabnode;
 	int nskey;
@@ -2661,6 +2695,11 @@ static BOOL ami_gui_event(void *w)
 	BOOL win_closed = FALSE;
 
 	while((result = RA_HandleInput(gwin->objects[OID_MAIN], &code)) != WMHI_LASTMSG) {
+		
+		NSLOG(netsurf, INFO, "gui event class 0x%lx code 0x%x",
+      (unsigned long)(result & WMHI_CLASSMASK), code);
+		
+		
         switch(result & WMHI_CLASSMASK) // class
 	   	{
 			case WMHI_MOUSEMOVE:
@@ -2674,8 +2713,8 @@ static BOOL ami_gui_event(void *w)
 					break;
 				}
 
-				x = (ULONG)((gwin->win->MouseX - bbox->Left));
-				y = (ULONG)((gwin->win->MouseY - bbox->Top));
+				x = (ULONG)((gwin->win->MouseX - bbox.Left));
+				y = (ULONG)((gwin->win->MouseY - bbox.Top));
 
 				ami_get_hscroll_pos(gwin, (ULONG *)&xs);
 				ami_get_vscroll_pos(gwin, (ULONG *)&ys);
@@ -2683,28 +2722,26 @@ static BOOL ami_gui_event(void *w)
 				x += xs;
 				y += ys;
 
-				width=bbox->Width;
-				height=bbox->Height;
+				width=bbox.Width;
+				height=bbox.Height;
 
 				if(gwin->mouse_state & BROWSER_MOUSE_DRAG_ON)
 				{
 					if(ami_drag_icon_move() == TRUE) {
-						if((gwin->win->MouseX < bbox->Left) &&
-							((gwin->win->MouseX - bbox->Left) > -AMI_DRAG_THRESHOLD))
-							drag_x_move = gwin->win->MouseX - bbox->Left;
-						if((gwin->win->MouseX > (bbox->Left + bbox->Width)) &&
-							((gwin->win->MouseX - (bbox->Left + bbox->Width)) < AMI_DRAG_THRESHOLD))
-							drag_x_move = gwin->win->MouseX - (bbox->Left + bbox->Width);
-						if((gwin->win->MouseY < bbox->Top) &&
-							((gwin->win->MouseY - bbox->Top) > -AMI_DRAG_THRESHOLD))
-							drag_y_move = gwin->win->MouseY - bbox->Top;
-						if((gwin->win->MouseY > (bbox->Top + bbox->Height)) &&
-							((gwin->win->MouseY - (bbox->Top + bbox->Height)) < AMI_DRAG_THRESHOLD))
-							drag_y_move = gwin->win->MouseY - (bbox->Top + bbox->Height);
+						if((gwin->win->MouseX < bbox.Left) &&
+							((gwin->win->MouseX - bbox.Left) > -AMI_DRAG_THRESHOLD))
+							drag_x_move = gwin->win->MouseX - bbox.Left;
+						if((gwin->win->MouseX > (bbox.Left + bbox.Width)) &&
+							((gwin->win->MouseX - (bbox.Left + bbox.Width)) < AMI_DRAG_THRESHOLD))
+							drag_x_move = gwin->win->MouseX - (bbox.Left + bbox.Width);
+						if((gwin->win->MouseY < bbox.Top) &&
+							((gwin->win->MouseY - bbox.Top) > -AMI_DRAG_THRESHOLD))
+							drag_y_move = gwin->win->MouseY - bbox.Top;
+						if((gwin->win->MouseY > (bbox.Top + bbox.Height)) &&
+							((gwin->win->MouseY - (bbox.Top + bbox.Height)) < AMI_DRAG_THRESHOLD))
+							drag_y_move = gwin->win->MouseY - (bbox.Top + bbox.Height);
 					}
 				}
-
-				ami_gui_free_space_box(bbox);
 
 				if((x>=xs) && (y>=ys) && (x<width+xs) && (y<height+ys))
 				{
@@ -2735,8 +2772,8 @@ static BOOL ami_gui_event(void *w)
 					return FALSE;
 				}
 
-				x = (ULONG)(gwin->win->MouseX - bbox->Left);
-				y = (ULONG)(gwin->win->MouseY - bbox->Top);
+				x = (ULONG)(gwin->win->MouseX - bbox.Left);
+				y = (ULONG)(gwin->win->MouseY - bbox.Top);
 
 				ami_get_hscroll_pos(gwin, (ULONG *)&xs);
 				ami_get_vscroll_pos(gwin, (ULONG *)&ys);
@@ -2744,10 +2781,8 @@ static BOOL ami_gui_event(void *w)
 				x += xs;
 				y += ys;
 
-				width=bbox->Width;
-				height=bbox->Height;
-
-				ami_gui_free_space_box(bbox);
+				width=bbox.Width;
+				height=bbox.Height;
 
 				ami_update_quals(gwin);
 
@@ -3212,24 +3247,25 @@ static BOOL ami_gui_event(void *w)
 				struct bitmap *bm = NULL;
 				browser_window_history_get_thumbnail(gwin->gw->bw,
 								     &bm);
-				gwin->dobj = amiga_icon_from_bitmap(bm);
-				amiga_icon_superimpose_favicon_internal(gwin->gw->favicon,
-					gwin->dobj);
-				HideWindow(gwin->win);
-				if(strlen(gwin->wintitle) > 23) {
-					strncpy(gwin->icontitle, gwin->wintitle, 20);
-					gwin->icontitle[20] = '.';
-					gwin->icontitle[21] = '.';
-					gwin->icontitle[22] = '.';
-					gwin->icontitle[23] = '\0';
-				} else {
-					strlcpy(gwin->icontitle, gwin->wintitle, 23);
+				if(gwin->dobj = amiga_icon_from_bitmap(bm)) {
+					amiga_icon_superimpose_favicon_internal(gwin->gw->favicon,
+						gwin->dobj);
+					HideWindow(gwin->win);
+					if(gwin->wintitle && (strlen(gwin->wintitle) > 23)) {
+						strncpy(gwin->icontitle, gwin->wintitle, 20);
+						gwin->icontitle[20] = '.';
+						gwin->icontitle[21] = '.';
+						gwin->icontitle[22] = '.';
+						gwin->icontitle[23] = '\0';
+					} else {
+						strlcpy(gwin->icontitle, gwin->wintitle, 23);
+					}
+					gwin->appicon = AddAppIcon((ULONG)gwin->objects[OID_MAIN],
+										(ULONG)gwin, gwin->icontitle, appport,
+										0, gwin->dobj, NULL);
+					if(gwin->appicon == NULL) amiga_icon_free(gwin->dobj);
+					cur_gw = NULL;
 				}
-				gwin->appicon = AddAppIcon((ULONG)gwin->objects[OID_MAIN],
-									(ULONG)gwin, gwin->icontitle, appport,
-									0, gwin->dobj, NULL);
-
-				cur_gw = NULL;
 			}
 			break;
 #endif
@@ -3370,7 +3406,7 @@ static void ami_handle_appmsg(void)
 			{
 				if((appwinargs = &appmsg->am_ArgList[i]))
 				{
-					if((filename = malloc(1024)))
+					if((filename = calloc(1024, 1)))
 					{
 						if(appwinargs->wa_Lock)
 						{
@@ -3457,6 +3493,33 @@ static void ami_handle_appmsg(void)
 			}
 		}
 		ReplyMsg((struct Message *)appmsg);
+	}
+}
+
+static void ami_handle_redrawmsg(void)
+{
+	struct ami_gui_redraw_msg *redrawmsg;
+	
+	while((redrawmsg = (struct ami_gui_redraw_msg *)GetMsg(redrawmsgport))) {
+		struct gui_window_2 *gwin = redrawmsg->gwin;
+		
+#ifdef __amigaos4__
+		FreeSysObject(ASOT_MESSAGE, redrawmsg);
+#else
+		FreeVec(redrawmsg);
+#endif
+		
+		switch(redrawmsg->type) {
+			case AMI_REDRAWTYPE_BROWSER:
+				ami_schedule_redraw(gwin, true);
+			break;
+			case AMI_REDRAWTYPE_FAVICON:
+				ami_schedule(0, ami_gui_refresh_favicon, gwin);
+			break;
+			case AMI_REDRAWTYPE_THROBBER:
+				ami_throbber_redraw_schedule(0, gwin->gw);
+			break;
+		}
 	}
 }
 
@@ -3553,6 +3616,7 @@ void ami_get_msg(void)
 	ULONG winsignal = 1L << sport->mp_SigBit;
 	ULONG appsig = 1L << appport->mp_SigBit;
 	ULONG schedulesig = 1L << schedulermsgport->mp_SigBit;
+	ULONG redrawsig = 1L << redrawmsgport->mp_SigBit;
 	ULONG ctrlcsig = SIGBREAKF_CTRL_C;
 	uint32 signal = 0;
 	fd_set read_fd_set, write_fd_set, except_fd_set;
@@ -3562,7 +3626,7 @@ void ami_get_msg(void)
 	ULONG helpsignal = ami_help_signal();
 	if(printmsgport) printsig = 1L << printmsgport->mp_SigBit;
 	uint32 signalmask = winsignal | appsig | schedulesig | rxsig |
-				printsig | applibsig | helpsignal;
+				printsig | applibsig | helpsignal | redrawsig;
 
 	if ((fetch_fdset(&read_fd_set, &write_fd_set, &except_fd_set, &max_fd) == NSERROR_OK) &&
 			(max_fd != -1)) {
@@ -3587,6 +3651,9 @@ void ami_get_msg(void)
 		signalmask |= ctrlcsig;
 		signal = Wait(signalmask);
 	}
+
+	if(signal & redrawsig)
+		ami_handle_redrawmsg();
 
 	if(signal & winsignal)
 		while(ami_handle_msg());
@@ -3691,7 +3758,7 @@ static void gui_window_set_title(struct gui_window *g, const char *restrict titl
 
 static void gui_window_update_extent(struct gui_window *g)
 {
-	struct IBox *bbox;
+	struct IBox bbox;
 
 	if(!g || !g->bw) return;
 	if(browser_window_has_content(g->bw) == false) return;
@@ -3707,7 +3774,7 @@ static void gui_window_update_extent(struct gui_window *g)
 			browser_window_get_extents(g->bw, true, &width, &height);
 			RefreshSetGadgetAttrs((struct Gadget *)(APTR)g->shared->objects[GID_VSCROLL],g->shared->win,NULL,
 				SCROLLER_Total, (ULONG)(height),
-				SCROLLER_Visible, bbox->Height,
+				SCROLLER_Visible, bbox.Height,
 			TAG_DONE);
 		}
 
@@ -3717,11 +3784,9 @@ static void gui_window_update_extent(struct gui_window *g)
 			RefreshSetGadgetAttrs((struct Gadget *)(APTR)g->shared->objects[GID_HSCROLL],
 				g->shared->win, NULL,
 				SCROLLER_Total, (ULONG)(width),
-				SCROLLER_Visible, bbox->Width,
+				SCROLLER_Visible, bbox.Width,
 				TAG_DONE);
 		}
-
-		ami_gui_free_space_box(bbox);
 	}
 
 	ami_gui_scroller_update(g->shared);
@@ -3770,7 +3835,7 @@ static nserror amiga_window_invalidate_area(struct gui_window *g,
 static void ami_switch_tab(struct gui_window_2 *gwin, bool redraw)
 {
 	struct Node *tabnode;
-	struct IBox *bbox;
+	struct IBox bbox;
 
 	/* Clear the last new tab list */
 	gwin->last_new_tab = NULL;
@@ -3798,8 +3863,7 @@ static void ami_switch_tab(struct gui_window_2 *gwin, bool redraw)
 		RefreshSetGadgetAttrs((struct Gadget *)gwin->objects[GID_URL],
 			gwin->win, NULL, STRINGA_TextVal, "", TAG_DONE);
 
-		ami_plot_clear_bbox(gwin->win->RPort, bbox);
-		ami_gui_free_space_box(bbox);
+		ami_plot_clear_bbox(gwin->win->RPort, &bbox);
 		return;
 	}
 
@@ -3811,7 +3875,7 @@ static void ami_switch_tab(struct gui_window_2 *gwin, bool redraw)
 	{
 		struct rect rect;
 
-		ami_plot_clear_bbox(gwin->win->RPort, bbox);
+		ami_plot_clear_bbox(gwin->win->RPort, &bbox);
 		gui_window_set_title(gwin->gw,
 				     browser_window_get_title(gwin->gw->bw));
 		gui_window_update_extent(gwin->gw);
@@ -3831,8 +3895,6 @@ static void ami_switch_tab(struct gui_window_2 *gwin, bool redraw)
 		gui_window_set_icon(gwin->gw, gwin->gw->favicon);
 		gui_page_info_change(gwin->gw);
 	}
-
-	ami_gui_free_space_box(bbox);
 }
 
 void ami_quit_netsurf(void)
@@ -3981,11 +4043,10 @@ static void gui_quit(void)
 	FreeObjList(window_list);
 
 	ami_clipboard_free();
+	
+	ami_cache_fini_pool();
+	
 	ami_gui_resources_free();
-
-	NSLOG(netsurf, INFO, "Closing screen");
-	ami_gui_close_screen(scrn, locked_screen, FALSE);
-	if(nsscreentitle) FreeVec(nsscreentitle);
 }
 
 char *ami_gui_get_cache_favicon_name(nsurl *url, bool only_if_avail)
@@ -4056,7 +4117,7 @@ static bool ami_gui_hotlist_add(void *userdata, int level, int item,
 	char *utf8title = NULL;
 
 	if(level != 1) return false;
-	if(item > AMI_GUI_TOOLBAR_MAX) return false;
+	if(item >= AMI_GUI_TOOLBAR_MAX) return false;
 	if(is_folder == true) return false;
 
 	if(utf8_to_local_encoding(title,
@@ -4529,7 +4590,7 @@ static void ami_do_redraw_tiled(struct gui_window_2 *gwin, bool busy,
 static void ami_do_redraw_limits(struct gui_window *g, struct browser_window *bw, bool busy,
 		int x0, int y0, int x1, int y1)
 {
-	struct IBox *bbox;
+	struct IBox bbox;
 	ULONG sx, sy;
 
 	struct redraw_context ctx = {
@@ -4553,9 +4614,7 @@ static void ami_do_redraw_limits(struct gui_window *g, struct browser_window *bw
 	}
 
 	ami_do_redraw_tiled(g->shared, busy, x0, y0,
-		x1 - x0, y1 - y0, sx, sy, bbox, &ctx);
-
-	ami_gui_free_space_box(bbox);
+		x1 - x0, y1 - y0, sx, sy, &bbox, &ctx);
 
 	return;
 }
@@ -4565,7 +4624,7 @@ static void ami_refresh_window(struct gui_window_2 *gwin)
 {
 	/* simplerefresh only */
 
-	struct IBox *bbox;
+	struct IBox bbox;
 	int sx, sy;
 	struct RegionRectangle *regrect;
 	struct rect r;
@@ -4573,40 +4632,23 @@ static void ami_refresh_window(struct gui_window_2 *gwin)
 	sx = gwin->gw->scrollx;
 	sy = gwin->gw->scrolly;
 
-	ami_set_pointer(gwin, GUI_POINTER_WAIT, false);
-
 	if(ami_gui_get_space_box((Object *)gwin->objects[GID_BROWSER], &bbox) != NSERROR_OK) {
+		BeginRefresh(gwin->win);
+		EndRefresh(gwin->win, TRUE);
 		amiga_warn_user("NoMemory", "");
 		return;
 	}
 	
 	BeginRefresh(gwin->win);
 
-	r.x0 = (gwin->win->RPort->Layer->DamageList->bounds.MinX - bbox->Left) + sx - 1;
-	r.x1 = (gwin->win->RPort->Layer->DamageList->bounds.MaxX - bbox->Left) + sx + 2;
-	r.y0 = (gwin->win->RPort->Layer->DamageList->bounds.MinY - bbox->Top) + sy - 1;
-	r.y1 = (gwin->win->RPort->Layer->DamageList->bounds.MaxY - bbox->Top) + sy + 2;
-
-	regrect = gwin->win->RPort->Layer->DamageList->RegionRectangle;
-
-	amiga_window_invalidate_area(gwin->gw, &r);
-
-	while(regrect)
-	{
-		r.x0 = (regrect->bounds.MinX - bbox->Left) + sx - 1;
-		r.x1 = (regrect->bounds.MaxX - bbox->Left) + sx + 2;
-		r.y0 = (regrect->bounds.MinY - bbox->Top) + sy - 1;
-		r.y1 = (regrect->bounds.MaxY - bbox->Top) + sy + 2;
-
-		regrect = regrect->Next;
-
-		amiga_window_invalidate_area(gwin->gw, &r);
-	}
+	r.x0 = (gwin->win->RPort->Layer->DamageList->bounds.MinX - bbox.Left) + sx - 1;
+	r.x1 = (gwin->win->RPort->Layer->DamageList->bounds.MaxX - bbox.Left) + sx + 2;
+	r.y0 = (gwin->win->RPort->Layer->DamageList->bounds.MinY - bbox.Top) + sy - 1;
+	r.y1 = (gwin->win->RPort->Layer->DamageList->bounds.MaxY - bbox.Top) + sy + 2;
 
 	EndRefresh(gwin->win, TRUE);
 
-	ami_gui_free_space_box(bbox);	
-	ami_reset_pointer(gwin);
+	amiga_window_invalidate_area(gwin->gw, &r);
 }
 
 HOOKF(void, ami_scroller_hook, Object *, object, struct IntuiMessage *)
@@ -4786,7 +4828,7 @@ gui_window_create(struct browser_window *bw,
 				LBCIA_Separator, TRUE,
 		TAG_DONE);
 #else
-	/**\TODO write OS3-compatible version */
+	g->logcolumns = NULL; /* OS3: no ColumnInfo, single-column log list */
 #endif
 
 	if((flags & GW_CREATE_TAB) && existing)
@@ -4852,6 +4894,8 @@ gui_window_create(struct browser_window *bw,
 		amiga_warn_user("NoMemory","");
 		return NULL;
 	}
+
+	g->shared->redraw_scheduled = false;
 
 	g->shared->shared_pens = ami_AllocMinList();
 
@@ -4943,35 +4987,35 @@ gui_window_create(struct browser_window *bw,
 		g->shared->helphints[GID_FAVE_ADD] = ami_utf8_easy(messages_get("HelpToolbarHotlistStar"));
 		g->shared->helphints[GID_FAVE_RMV] = ami_utf8_easy(messages_get("HelpToolbarHotlistStarLit"));
 
-		ami_get_theme_filename(nav_west, "theme_nav_west", false);
-		ami_get_theme_filename(nav_west_s, "theme_nav_west_s", false);
-		ami_get_theme_filename(nav_west_g, "theme_nav_west_g", false);
-		ami_get_theme_filename(nav_east, "theme_nav_east", false);
-		ami_get_theme_filename(nav_east_s, "theme_nav_east_s", false);
-		ami_get_theme_filename(nav_east_g, "theme_nav_east_g", false);
-		ami_get_theme_filename(stop, "theme_stop", false);
-		ami_get_theme_filename(stop_s, "theme_stop_s", false);
-		ami_get_theme_filename(stop_g, "theme_stop_g", false);
-		ami_get_theme_filename(reload, "theme_reload", false);
-		ami_get_theme_filename(reload_s, "theme_reload_s", false);
-		ami_get_theme_filename(reload_g, "theme_reload_g", false);
-		ami_get_theme_filename(home, "theme_home", false);
-		ami_get_theme_filename(home_s, "theme_home_s", false);
-		ami_get_theme_filename(home_g, "theme_home_g", false);
-		ami_get_theme_filename(closetab, "theme_closetab", false);
-		ami_get_theme_filename(closetab_s, "theme_closetab_s", false);
-		ami_get_theme_filename(closetab_g, "theme_closetab_g", false);
-		ami_get_theme_filename(addtab, "theme_addtab", false);
-		ami_get_theme_filename(addtab_s, "theme_addtab_s", false);
-		ami_get_theme_filename(addtab_g, "theme_addtab_g", false);
-		ami_get_theme_filename(tabthrobber, "theme_tab_loading", false);
-		ami_get_theme_filename(fave, "theme_fave", false);
-		ami_get_theme_filename(unfave, "theme_unfave", false);
-		ami_get_theme_filename(pi_insecure, "theme_pageinfo_insecure", false);
-		ami_get_theme_filename(pi_internal, "theme_pageinfo_internal", false);
-		ami_get_theme_filename(pi_local, "theme_pageinfo_local", false);
-		ami_get_theme_filename(pi_secure, "theme_pageinfo_secure", false);
-		ami_get_theme_filename(pi_warning, "theme_pageinfo_warning", false);
+		ami_get_theme_filename(nav_west, sizeof(nav_west), "theme_nav_west", false);
+		ami_get_theme_filename(nav_west_s, sizeof(nav_west_s), "theme_nav_west_s", false);
+		ami_get_theme_filename(nav_west_g, sizeof(nav_west_g), "theme_nav_west_g", false);
+		ami_get_theme_filename(nav_east, sizeof(nav_east), "theme_nav_east", false);
+		ami_get_theme_filename(nav_east_s, sizeof(nav_east_s), "theme_nav_east_s", false);
+		ami_get_theme_filename(nav_east_g, sizeof(nav_east_g), "theme_nav_east_g", false);
+		ami_get_theme_filename(stop, sizeof(stop), "theme_stop", false);
+		ami_get_theme_filename(stop_s, sizeof(stop_s), "theme_stop_s", false);
+		ami_get_theme_filename(stop_g, sizeof(stop_g), "theme_stop_g", false);
+		ami_get_theme_filename(reload, sizeof(reload), "theme_reload", false);
+		ami_get_theme_filename(reload_s, sizeof(reload_s), "theme_reload_s", false);
+		ami_get_theme_filename(reload_g, sizeof(reload_g), "theme_reload_g", false);
+		ami_get_theme_filename(home, sizeof(home), "theme_home", false);
+		ami_get_theme_filename(home_s, sizeof(home_s), "theme_home_s", false);
+		ami_get_theme_filename(home_g, sizeof(home_g), "theme_home_g", false);
+		ami_get_theme_filename(closetab, sizeof(closetab), "theme_closetab", false);
+		ami_get_theme_filename(closetab_s, sizeof(closetab_s), "theme_closetab_s", false);
+		ami_get_theme_filename(closetab_g, sizeof(closetab_g), "theme_closetab_g", false);
+		ami_get_theme_filename(addtab, sizeof(addtab), "theme_addtab", false);
+		ami_get_theme_filename(addtab_s, sizeof(addtab_s), "theme_addtab_s", false);
+		ami_get_theme_filename(addtab_g, sizeof(addtab_g), "theme_addtab_g", false);
+		ami_get_theme_filename(tabthrobber, sizeof(tabthrobber), "theme_tab_loading", false);
+		ami_get_theme_filename(fave, sizeof(fave), "theme_fave", false);
+		ami_get_theme_filename(unfave, sizeof(unfave), "theme_unfave", false);
+		ami_get_theme_filename(pi_insecure, sizeof(pi_insecure), "theme_pageinfo_insecure", false);
+		ami_get_theme_filename(pi_internal, sizeof(pi_internal), "theme_pageinfo_internal", false);
+		ami_get_theme_filename(pi_local, sizeof(pi_local), "theme_pageinfo_local", false);
+		ami_get_theme_filename(pi_secure, sizeof(pi_secure), "theme_pageinfo_secure", false);
+		ami_get_theme_filename(pi_warning, sizeof(pi_warning), "theme_pageinfo_warning", false);
 
 		g->shared->objects[GID_FAVE_ADD] = BitMapObj,
 					BITMAP_SourceFile, fave,
@@ -5036,12 +5080,12 @@ gui_window_create(struct browser_window *bw,
 					BitMapEnd;
 
 
-                /* add a new tab tab */
-                g->shared->new_tab_tab = AllocClickTabNode(
-						TNA_Text, "+",
-						TNA_HintInfo, g->shared->helphints[GID_ADDTAB_HINT],
-						TAG_DONE);
-                AddTail(&g->shared->tab_list, g->shared->new_tab_tab);
+		/* add a new tab tab */
+		g->shared->new_tab_tab = AllocClickTabNode(
+				TNA_Text, "+",
+				TNA_HintInfo, g->shared->helphints[GID_ADDTAB_HINT],
+				TAG_DONE);
+		AddTail(&g->shared->tab_list, g->shared->new_tab_tab);
 
 		if(ClickTabBase->lib_Version < 53)
 		{
@@ -5465,6 +5509,7 @@ static void ami_gui_close_tabs(struct gui_window_2 *gwin, bool other_tabs)
 
 		do {
 			ntab=GetSucc(tab);
+			if(ntab == gwin->new_tab_tab) ntab = NULL;
 			GetClickTabNodeAttrs(tab,
 								TNA_UserData,&gw,
 								TAG_DONE);
@@ -5522,9 +5567,9 @@ static void gui_window_destroy(struct gui_window *g)
 
 		GetAttr(CLICKTAB_CurrentNode, g->shared->objects[GID_TABS], (ULONG *)&ptab);
 
-		if(ptab == g->tab_node) {
+		if((ptab == g->tab_node) || (ptab == g->shared->new_tab_tab)) {
 			ptab = GetSucc(g->tab_node);
-			if(!ptab) ptab = GetPred(g->tab_node);
+			if((ptab == NULL) || (ptab == g->shared->new_tab_tab)) ptab = GetPred(g->tab_node);
 		}
 
 		Remove(g->tab_node);
@@ -5546,9 +5591,9 @@ static void gui_window_destroy(struct gui_window *g)
 			ami_toggletabbar(g->shared, false);
 
 		FreeListBrowserList(&g->loglist);
-#ifdef __amigaos4__
-		FreeLBColumnInfo(g->logcolumns);
-#endif
+		#ifdef __amigaos4__
+			if(g->logcolumns) FreeLBColumnInfo(g->logcolumns);
+		#endif
 
 		if(g->tabtitle) free(g->tabtitle);
 		free(g);
@@ -5566,7 +5611,8 @@ static void gui_window_destroy(struct gui_window *g)
 	ami_gui_hotlist_toolbar_free(g->shared, &g->shared->hotlist_toolbar_list);
 
 	/* These aren't freed by the above.
-	 * TODO: nav_west etc need freeing too? */
+	 * Note: toolbar button render images (BitMapObj in BUTTON_RenderImage) are disposed
+	 * along with their parent ButtonObj, so nav_* source files do not need separate freeing. */
 	DisposeObject(g->shared->objects[GID_CLOSETAB_BM]);
 	DisposeObject(g->shared->objects[GID_TABS_FLAG]);
 	DisposeObject(g->shared->objects[GID_FAVE_ADD]);
@@ -5584,12 +5630,18 @@ static void gui_window_destroy(struct gui_window *g)
 	if(g->shared->clicktab_ctxmenu) DisposeObject((Object *)g->shared->clicktab_ctxmenu); */
 	DisposeObject((Object *)g->shared->history_ctxmenu[AMI_CTXMENU_HISTORY_BACK]);
 	DisposeObject((Object *)g->shared->history_ctxmenu[AMI_CTXMENU_HISTORY_FORWARD]);
+	
+	/* Free translated history labels */
+	for(int i = 0; i < 20; i++) {
+		if(g->shared->history_ctxitems[i] != NULL) ami_utf8_free(g->shared->history_ctxitems[i]);
+	}
+	
 	ami_ctxmenu_release_hook(g->shared->ctxmenu_hook);
 	ami_gui_menu_free(g->shared);
 
 	FreeListBrowserList(&g->loglist);
 #ifdef __amigaos4__
-	FreeLBColumnInfo(g->logcolumns);
+	if(g->logcolumns) FreeLBColumnInfo(g->logcolumns);
 #endif
 
 	free(g->shared->wintitle);
@@ -5621,6 +5673,8 @@ static void ami_redraw_callback(void *p)
 {
 	struct gui_window_2 *gwin = (struct gui_window_2 *)p;
 
+	gwin->redraw_scheduled = false;
+
 	if(gwin->redraw_required) {
 		ami_do_redraw(gwin);
 	}
@@ -5646,12 +5700,17 @@ void ami_schedule_redraw(struct gui_window_2 *gwin, bool full_redraw)
 	int ms = 1;
 
 	if(full_redraw) gwin->redraw_required = true;
-	ami_schedule(ms, ami_redraw_callback, gwin);
+	
+	if (gwin->redraw_scheduled == false) {
+		ami_schedule(ms, ami_redraw_callback, gwin);
+		gwin->redraw_scheduled = true;
+	}
 }
 
 static void ami_schedule_redraw_remove(struct gui_window_2 *gwin)
 {
 	ami_schedule(-1, ami_redraw_callback, gwin);
+	gwin->redraw_scheduled = false;
 }
 
 static void ami_gui_window_update_box_deferred(struct gui_window *g, bool draw)
@@ -5726,7 +5785,7 @@ bool ami_gui_window_update_box_deferred_check(struct MinList *deferred_rects,
 static void ami_do_redraw(struct gui_window_2 *gwin)
 {
 	ULONG hcurrent,vcurrent,xoffset,yoffset,width=800,height=600;
-	struct IBox *bbox;
+	struct IBox bbox;
 	ULONG oldh = gwin->oldh, oldv=gwin->oldv;
 
 	if(browser_window_redraw_ready(gwin->gw->bw) == false) return;
@@ -5742,10 +5801,10 @@ static void ami_do_redraw(struct gui_window_2 *gwin)
 		return;
 	}
 
-	width=bbox->Width;
-	height=bbox->Height;
-	xoffset=bbox->Left;
-	yoffset=bbox->Top;
+	width=bbox.Width;
+	height=bbox.Height;
+	xoffset=bbox.Left;
+	yoffset=bbox.Top;
 
 	if(gwin->redraw_scroll)
 	{
@@ -5802,13 +5861,11 @@ static void ami_do_redraw(struct gui_window_2 *gwin)
 			.priv = browserglob
 		};
 
-		ami_do_redraw_tiled(gwin, true, hcurrent, vcurrent, width, height, hcurrent, vcurrent, bbox, &ctx);
+		ami_do_redraw_tiled(gwin, true, hcurrent, vcurrent, width, height, hcurrent, vcurrent, &bbox, &ctx);
 
 		/* Tell NetSurf not to bother with the next queued box redraw, as we've redrawn everything. */
 		ami_gui_window_update_box_deferred(gwin->gw, false);
 	}
-
-	ami_update_buttons(gwin);
 
 	gwin->oldh = hcurrent;
 	gwin->oldv = vcurrent;
@@ -5816,8 +5873,6 @@ static void ami_do_redraw(struct gui_window_2 *gwin)
 	gwin->redraw_scroll = false;
 	gwin->redraw_required = false;
 	gwin->new_content = false;
-
-	ami_gui_free_space_box(bbox);
 }
 
 
@@ -5862,7 +5917,7 @@ static bool gui_window_get_scroll(struct gui_window *g, int *restrict sx, int *r
 static nserror
 gui_window_set_scroll(struct gui_window *g, const struct rect *rect)
 {
-	struct IBox *bbox;
+	struct IBox bbox;
 	int width, height;
 	nserror res;
 	int sx = 0, sy = 0;
@@ -5889,15 +5944,13 @@ gui_window_set_scroll(struct gui_window *g, const struct rect *rect)
 
 	browser_window_get_extents(g->bw, false, &width, &height);
 
-	if(sx >= width - bbox->Width)
-		sx = width - bbox->Width;
-	if(sy >= height - bbox->Height)
-		sy = height - bbox->Height;
+	if(sx >= width - bbox.Width)
+		sx = width - bbox.Width;
+	if(sy >= height - bbox.Height)
+		sy = height - bbox.Height;
 
-	if(width <= bbox->Width) sx = 0;
-	if(height <= bbox->Height) sy = 0;
-
-	ami_gui_free_space_box(bbox);
+	if(width <= bbox.Width) sx = 0;
+	if(height <= bbox.Height) sy = 0;
 
 	if(g == g->shared->gw) {
 		if(g->shared->objects[GID_VSCROLL]) {
@@ -5991,9 +6044,32 @@ static nserror gui_window_set_url(struct gui_window *g, nsurl *url)
 	return NSERROR_OK;
 }
 
+static void ami_gui_send_redraw_msg(int type, struct gui_window_2 *gwin)
+{
+#ifdef __amigaos4__
+	struct ami_gui_redraw_msg *rmsg = (struct ami_gui_redraw_msg *)AllocSysObjectTags(ASOT_MESSAGE,
+			ASOMSG_Size, sizeof(struct ami_gui_redraw_msg),
+			ASO_NoTrack, TRUE,
+			TAG_END);
+#else
+	struct ami_gui_redraw_msg *rmsg = (struct ami_gui_redraw_msg *)AllocVec(sizeof(struct ami_gui_redraw_msg), MEMF_CLEAR);
+#endif
+
+	if(rmsg == NULL) return 0;
+
+	rmsg->type = type;
+	rmsg->gwin = gwin;
+
+	Forbid();
+	PutMsg(redrawmsgport, (struct Message *)rmsg);
+	Permit();
+}
+
 HOOKF(uint32, ami_set_favicon_render_hook, APTR, space, struct gpRender *)
 {
-	ami_schedule(0, ami_gui_refresh_favicon, hook->h_Data);
+	struct gui_window_2 *gwin = hook->h_Data;
+	ami_gui_send_redraw_msg(AMI_REDRAWTYPE_FAVICON, gwin);
+
 	return 0;
 }
 
@@ -6063,19 +6139,15 @@ static nserror gui_search_web_provider_update(const char *provider_name,
 HOOKF(uint32, ami_set_throbber_render_hook, APTR, space, struct gpRender *)
 {
 	struct gui_window_2 *gwin = hook->h_Data;
-	ami_throbber_redraw_schedule(0, gwin->gw);
+	ami_gui_send_redraw_msg(AMI_REDRAWTYPE_THROBBER, gwin);
+
 	return 0;
 }
 
 HOOKF(uint32, ami_gui_browser_render_hook, APTR, space, struct gpRender *)
 {
 	struct gui_window_2 *gwin = hook->h_Data;
-
-	NSLOG(netsurf, DEBUG, "Render hook called with %ld (REDRAW=1)", msg->gpr_Redraw);
-
-	if(msg->gpr_Redraw != GREDRAW_REDRAW) return 0;
-
-	ami_schedule_redraw(gwin, true);
+	ami_gui_send_redraw_msg(AMI_REDRAWTYPE_BROWSER, gwin);
 
 	return 0;
 }
@@ -6083,7 +6155,7 @@ HOOKF(uint32, ami_gui_browser_render_hook, APTR, space, struct gpRender *)
 static void gui_window_place_caret(struct gui_window *g, int x, int y, int height,
 		const struct rect *clip)
 {
-	struct IBox *bbox;
+	struct IBox bbox;
 	int xs,ys;
 
 	if(!g) return;
@@ -6100,21 +6172,18 @@ static void gui_window_place_caret(struct gui_window *g, int x, int y, int heigh
 		return;
 	}
 
-	if((y-ys+height) > (bbox->Height)) height = bbox->Height-y+ys;
+	if((y-ys+height) > (bbox.Height)) height = bbox.Height-y+ys;
 
-	if(((x-xs) <= 0) || ((x-xs+2) >= (bbox->Width)) || ((y-ys) <= 0) || ((y-ys) >= (bbox->Height))) {
-		ami_gui_free_space_box(bbox);
+	if(((x-xs) <= 0) || ((x-xs+2) >= (bbox.Width)) || ((y-ys) <= 0) || ((y-ys) >= (bbox.Height))) {
 		return;
 	}
 
 	g->c_w = 2;
 
 	SetDrMd(g->shared->win->RPort,COMPLEMENT);
-	RectFill(g->shared->win->RPort, x + bbox->Left - xs, y + bbox->Top - ys,
-		x + bbox->Left + g->c_w - xs, y+bbox->Top + height - ys);
+	RectFill(g->shared->win->RPort, x + bbox.Left - xs, y + bbox.Top - ys,
+		x + bbox.Left + g->c_w - xs, y+bbox.Top + height - ys);
 	SetDrMd(g->shared->win->RPort,JAM1);
-
-	ami_gui_free_space_box(bbox);
 
 	g->c_x = x;
 	g->c_y = y;
@@ -6186,7 +6255,7 @@ static bool gui_window_drag_start(struct gui_window *g, gui_drag_type type,
 
 bool ami_text_box_at_point(struct gui_window_2 *gwin, ULONG *restrict x, ULONG *restrict y)
 {
-	struct IBox *bbox;
+	struct IBox bbox;
 	ULONG xs, ys;
 	struct browser_window_features data;
 
@@ -6196,12 +6265,10 @@ bool ami_text_box_at_point(struct gui_window_2 *gwin, ULONG *restrict x, ULONG *
 	}
 
 	ami_get_hscroll_pos(gwin, (ULONG *)&xs);
-	*x = *x - (bbox->Left) +xs;
+	*x = *x - (bbox.Left) +xs;
 
 	ami_get_vscroll_pos(gwin, (ULONG *)&ys);
-	*y = *y - (bbox->Top) + ys;
-
-	ami_gui_free_space_box(bbox);
+	*y = *y - (bbox.Top) + ys;
 
 	browser_window_get_features(gwin->gw->bw, *x, *y, &data);
 
@@ -6383,30 +6450,62 @@ static char *ami_gui_get_user_dir(STRPTR current_user)
 		}
 	}
 
-	if(LIB_IS_AT_LEAST((struct Library *)DOSBase, 51, 96)) {
-#ifdef __amigaos4__
-		struct InfoData *infodata = AllocDosObject(DOS_INFODATA, 0);
-		if(infodata == NULL) {
-			ami_misc_fatal_error("Failed to allocate memory");
-			FreeVec(current_user);
-			return NULL;
-		}
-		GetDiskInfoTags(GDI_StringNameInput, users_dir,
-					GDI_InfoData, infodata,
-					TAG_DONE);
-		if(infodata->id_DiskState == ID_DISKSTATE_WRITE_PROTECTED) {
-			FreeDosObject(DOS_INFODATA, infodata);
-			ami_misc_fatal_error("User directory MUST be on a writeable volume");
-			FreeVec(current_user);
-			return NULL;
-		}
-		FreeDosObject(DOS_INFODATA, infodata);
-#else
-#warning FIXME for OS3 and older OS4
-#endif
-	} else {
-//TODO: check volume write status using old API
-	}
+  if(LIB_IS_AT_LEAST((struct Library *)DOSBase, 51, 96)) {
+  #ifdef __amigaos4__
+    struct InfoData *infodata = AllocDosObject(DOS_INFODATA, 0);
+    if(infodata == NULL) {
+      ami_misc_fatal_error("Failed to allocate memory");
+      FreeVec(current_user);
+      return NULL;
+    }
+    GetDiskInfoTags(GDI_StringNameInput, users_dir,
+          GDI_InfoData, infodata,
+          TAG_DONE);
+    if(infodata->id_DiskState == ID_DISKSTATE_WRITE_PROTECTED) {
+      FreeDosObject(DOS_INFODATA, infodata);
+      ami_misc_fatal_error("User directory MUST be on a writeable volume");
+      FreeVec(current_user);
+      return NULL;
+    }
+    FreeDosObject(DOS_INFODATA, infodata);
+  #else
+    /* OS3 and older: test writability by creating a temporary file */
+    {
+      char testfile[1024];
+      BPTR fh;
+  
+      strlcpy(testfile, users_dir, sizeof(testfile));
+      AddPart(testfile, ".netsurf_write_test", sizeof(testfile));
+  
+      fh = Open(testfile, MODE_NEWFILE);
+      if(fh != 0) {
+        Close(fh);
+        DeleteFile(testfile);
+      } else {
+        ami_misc_fatal_error("User directory MUST be on a writeable volume");
+        FreeVec(current_user);
+        return NULL;
+      }
+    }
+  #endif
+  } else {
+    /* Older DOS: same pragmatic write test */
+    char testfile[1024];
+    BPTR fh;
+  
+    strlcpy(testfile, users_dir, sizeof(testfile));
+    AddPart(testfile, ".netsurf_write_test", sizeof(testfile));
+  
+    fh = Open(testfile, MODE_NEWFILE);
+    if(fh != 0) {
+      Close(fh);
+      DeleteFile(testfile);
+    } else {
+      ami_misc_fatal_error("User directory MUST be on a writeable volume");
+      FreeVec(current_user);
+      return NULL;
+    }
+  }
 
 	int len = strlen(current_user);
 	len += strlen(users_dir);
@@ -6565,6 +6664,7 @@ int main(int argc, char** argv)
 #ifdef __amigaos4__
 	signal(SIGINT, SIG_IGN);
 #endif
+
 	ret = netsurf_register(&amiga_table);
 	if (ret != NSERROR_OK) {
 		ami_misc_fatal_error("NetSurf operation table failed registration");
@@ -6608,7 +6708,7 @@ int main(int argc, char** argv)
 	}
 
 	ami_mime_init("PROGDIR:Resources/mimetypes");
-	sprintf(temp, "%s/mimetypes.user", current_user_dir);
+	snprintf(temp, 1023, "%s/mimetypes.user", current_user_dir);
 	ami_mime_init(temp);
 
 #ifdef __amigaos4__
@@ -6717,6 +6817,10 @@ int main(int argc, char** argv)
 
 	netsurf_exit();
 
+	NSLOG(netsurf, INFO, "Closing screen");
+	ami_gui_close_screen(scrn, locked_screen, FALSE);
+	if(nsscreentitle) FreeVec(nsscreentitle);
+	
 	nsoption_finalise(nsoptions, nsoptions_default);
 	ami_nsoption_free();
 	free(current_user_dir);

@@ -69,6 +69,7 @@
 #include "html/form_internal.h"
 #include "html/layout.h"
 #include "html/layout_internal.h"
+#include "html/object.h"
 #include "html/table.h"
 
 /** Array of per-side access functions for computed style margins. */
@@ -87,12 +88,12 @@ const css_len_func padding_funcs[4] = {
 	[LEFT]   = css_computed_padding_left,
 };
 
-/** Array of per-side access functions for computed style border_widths. */
-const css_len_func border_width_funcs[4] = {
-	[TOP]    = css_computed_border_top_width,
-	[RIGHT]  = css_computed_border_right_width,
-	[BOTTOM] = css_computed_border_bottom_width,
-	[LEFT]   = css_computed_border_left_width,
+/** Array of per-side access functions for border widths in device pixels. */
+const css_border_width_px_func border_width_px_funcs[4] = {
+	[TOP]    = css_computed_border_top_width_px,
+	[RIGHT]  = css_computed_border_right_width_px,
+	[BOTTOM] = css_computed_border_bottom_width_px,
+	[LEFT]   = css_computed_border_left_width_px,
 };
 
 /** Array of per-side access functions for computed style border styles. */
@@ -121,6 +122,7 @@ static void layout_minmax_block(
  * Compute the size of replaced boxes with auto dimensions, according to
  * content.
  *
+ * \param  unit_len_ctx  Length conversion context
  * \param  box     Box with object
  * \param  width   Width value in px or AUTO.  If AUTO, updated to value in px.
  * \param  height  Height value in px or AUTO. If AUTO, updated to value in px.
@@ -132,10 +134,12 @@ static void layout_minmax_block(
  * See CSS 2.1 sections 10.3 and 10.6.
  */
 void
-layout_get_object_dimensions(struct box *box,
-			     int *width, int *height,
-			     int min_width, int max_width,
-			     int min_height, int max_height)
+layout_get_object_dimensions(
+		const css_unit_ctx *unit_len_ctx,
+		struct box *box,
+		int *width, int *height,
+		int min_width, int max_width,
+		int min_height, int max_height)
 {
 	assert(box->object != NULL);
 	assert(width != NULL && height != NULL);
@@ -147,8 +151,10 @@ layout_get_object_dimensions(struct box *box,
 		 * This is only reached when REPLACE_DIM is not set,
 		 * meaning at least one dimension involved a percentage
 		 * or was resolved from a non-fixed CSS value. */
-		int intrinsic_width = content_get_width(box->object);
-		int intrinsic_height = content_get_height(box->object);
+		int intrinsic_width = html_object_width(unit_len_ctx,
+				box->object);
+		int intrinsic_height = html_object_height(unit_len_ctx,
+				box->object);
 		css_fixed ar_w, ar_h;
 
 		/* layout_find_dimensions() has used a ratio in the style */
@@ -177,8 +183,10 @@ layout_get_object_dimensions(struct box *box,
 		/* No given dimensions */
 
 		bool scaled = false;
-		int intrinsic_width = content_get_width(box->object);
-		int intrinsic_height = content_get_height(box->object);
+		int intrinsic_width = html_object_width(unit_len_ctx,
+				box->object);
+		int intrinsic_height = html_object_height(unit_len_ctx,
+				box->object);
 
 		/* use intrinsic dimensions */
 		*width = intrinsic_width;
@@ -229,8 +237,9 @@ layout_get_object_dimensions(struct box *box,
 				ar_w > 0 && ar_h > 0) {
 			*width = (int64_t) *height * ar_w / ar_h;
 		} else {
-			int intrinsic_width = content_get_width(box->object);
-			int intrinsic_height = content_get_height(
+			int intrinsic_width = html_object_width(unit_len_ctx,
+				box->object);
+			int intrinsic_height = html_object_height(unit_len_ctx,
 					box->object);
 
 			if (intrinsic_height != 0)
@@ -262,8 +271,9 @@ layout_get_object_dimensions(struct box *box,
 				ar_w > 0 && ar_h > 0) {
 			*height = (int64_t) *width * ar_h / ar_w;
 		} else {
-			int intrinsic_width = content_get_width(box->object);
-			int intrinsic_height = content_get_height(
+			int intrinsic_width = html_object_width(unit_len_ctx,
+				box->object);
+			int intrinsic_height = html_object_height(unit_len_ctx,
 					box->object);
 
 			if (intrinsic_width != 0)
@@ -767,7 +777,8 @@ layout_minmax_line(struct box *first,
 		if (b->object || (b->flags & REPLACE_DIM)) {
 			if (b->object) {
 				int temp_height = height;
-				layout_get_object_dimensions(b,
+				layout_get_object_dimensions(
+						&content->unit_len_ctx, b,
 						&width, &temp_height,
 						INT_MIN, INT_MAX,
 						INT_MIN, INT_MAX);
@@ -1075,7 +1086,8 @@ static void layout_minmax_block(
 			min = html_get_box_tree(block->object)->min_width;
 			max = html_get_box_tree(block->object)->max_width;
 		} else {
-			min = max = content_get_width(block->object);
+			min = max = html_object_width(&content->unit_len_ctx,
+					block->object);
 		}
 
 		block->flags |= HAS_HEIGHT;
@@ -1287,12 +1299,13 @@ static void layout_minmax_block(
  * \return  next box that current margin collapses to, or NULL if none.
  */
 static struct box*
-layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
-			 struct box *box,
-			 struct box *block,
-			 int viewport_height,
-			 int *max_pos_margin,
-			 int *max_neg_margin)
+layout_next_margin_block(
+		const css_unit_ctx *unit_len_ctx,
+		struct box *box,
+		struct box *block,
+		int viewport_height,
+		int *max_pos_margin,
+		int *max_neg_margin)
 {
 	assert(block != NULL);
 
@@ -1325,6 +1338,7 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
 			/* Check whether box is the box current margin collapses
 			 * to */
 			if (box->flags & MAKE_HEIGHT ||
+					box->type == BOX_FLEX ||
 					box->border[TOP].width ||
 					box->padding[TOP] ||
 					(box->style &&
@@ -1632,12 +1646,13 @@ layout_solve_width(struct box *box,
  * See CSS 2.1 10.3.3, 10.3.4, 10.6.2, and 10.6.3.
  */
 static void
-layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
-			     int available_width,
-			     int viewport_height,
-			     int lm,
-			     int rm,
-			     struct box *box)
+layout_block_find_dimensions(
+		const css_unit_ctx *unit_len_ctx,
+		int available_width,
+		int viewport_height,
+		int lm,
+		int rm,
+		struct box *box)
 {
 	int width, max_width, min_width;
 	int height, max_height, min_height;
@@ -1653,7 +1668,8 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
 	if (box->object && !(box->flags & REPLACE_DIM) &&
 			content_get_type(box->object) != CONTENT_HTML) {
 		/* block-level replaced element, see 10.3.4 and 10.6.2 */
-		layout_get_object_dimensions(box, &width, &height,
+		layout_get_object_dimensions(unit_len_ctx, box,
+				&width, &height,
 				min_width, max_width, min_height, max_height);
 	}
 
@@ -2586,12 +2602,12 @@ layout_text_box_split(html_content *content,
  * Compute dimensions of box, margins, paddings, and borders for a floating
  * element using shrink-to-fit. Also used for inline-blocks.
  *
- * \param  unit_len_ctx          CSS length conversion context for document.
+ * \param  unit_len_ctx     CSS length conversion context for document.
  * \param  available_width  Max width available in pixels
- * \param  style	    Box's style
- * \param  box		    Box for which to find dimensions
- *				Box margins, borders, paddings, width and
- *				height are updated.
+ * \param  style            Box's style
+ * \param  box              Box for which to find dimensions
+ *                            Box margins, borders, paddings, width and
+ *                            height are updated.
  */
 static void
 layout_float_find_dimensions(
@@ -2633,7 +2649,8 @@ layout_float_find_dimensions(
 			content_get_type(box->object) != CONTENT_HTML) {
 		/* Floating replaced element, with intrinsic width or height.
 		 * See 10.3.6 and 10.6.2 */
-		layout_get_object_dimensions(box, &width, &height,
+		layout_get_object_dimensions(unit_len_ctx, box,
+				&width, &height,
 				min_width, max_width, min_height, max_height);
 	} else if (box->gadget && (box->gadget->type == GADGET_TEXTBOX ||
 			box->gadget->type == GADGET_PASSWORD ||
@@ -3101,7 +3118,8 @@ layout_line(struct box *first,
 				NULL, NULL, NULL);
 
 		if (b->object && !(b->flags & REPLACE_DIM)) {
-			layout_get_object_dimensions(b, &b->width, &b->height,
+			layout_get_object_dimensions(&content->unit_len_ctx,
+					b, &b->width, &b->height,
 					min_width, max_width,
 					min_height, max_height);
 		} else if (b->flags & IFRAME) {
@@ -3764,7 +3782,8 @@ bool layout_block_context(
 		int temp_width = block->width;
 		if (!layout_block_object(block))
 			return false;
-		layout_get_object_dimensions(block, &temp_width,
+		layout_get_object_dimensions(&content->unit_len_ctx,
+				block, &temp_width,
 				&block->height, INT_MIN, INT_MAX,
 				INT_MIN, INT_MAX);
 		return true;
@@ -4636,11 +4655,13 @@ layout_lists(const html_content *content, struct box *box)
 				}
 			}
 			if (marker->object) {
-				marker->width =
-					content_get_width(marker->object);
+				marker->width = html_object_width(
+						&content->unit_len_ctx,
+						marker->object);
 				marker->x = -marker->width;
-				marker->height =
-					content_get_height(marker->object);
+				marker->height = html_object_height(
+						&content->unit_len_ctx,
+						marker->object);
 				marker->y = (line_height(
 						&content->unit_len_ctx,
 						marker->style) -
@@ -4692,13 +4713,14 @@ layout_lists(const html_content *content, struct box *box)
  * See CSS 2.1 9.3.2. containing_block must have width and height.
  */
 static void
-layout_compute_offsets(const css_unit_ctx *unit_len_ctx,
-		       struct box *box,
-		       struct box *containing_block,
-		       int *top,
-		       int *right,
-		       int *bottom,
-		       int *left)
+layout_compute_offsets(
+		const css_unit_ctx *unit_len_ctx,
+		struct box *box,
+		struct box *containing_block,
+		int *top,
+		int *right,
+		int *bottom,
+		int *left)
 {
 	uint32_t type;
 	css_fixed value = 0;

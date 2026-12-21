@@ -334,14 +334,14 @@ static int ns_EVP_PKEY_get_octet_string_param(const EVP_PKEY *pkey,
  * \return NSERROR_OK on success else error code
  */
 static nserror
-xname_to_info(X509_NAME *xname, struct ns_cert_name *iname)
+xname_to_info(const X509_NAME *xname, struct ns_cert_name *iname)
 {
 	int entryidx;
 	int entrycnt;
-	X509_NAME_ENTRY *entry; /* current name entry */
-	ASN1_STRING *value;
+	const X509_NAME_ENTRY *entry; /* current name entry */
+	const ASN1_STRING *value;
 	const unsigned char *value_str;
-	ASN1_OBJECT *name;
+	const ASN1_OBJECT *name;
 	int name_nid;
 	char **field;
 
@@ -636,8 +636,6 @@ pkey_to_info(EVP_PKEY *pkey, struct ns_cert_pkey *ikey)
 		break;
 	}
 
-	EVP_PKEY_free(pkey);
-
 	return res;
 }
 
@@ -720,7 +718,7 @@ der_to_certinfo(const uint8_t *der,
 
 	/* not before date */
 	mem = BIO_new(BIO_s_mem());
-	ASN1_TIME_print(mem, X509_get_notBefore(cert));
+	ASN1_TIME_print(mem, X509_get0_notBefore(cert));
 	BIO_get_mem_ptr(mem, &buf);
 	(void) BIO_set_close(mem, BIO_NOCLOSE);
 	BIO_free(mem);
@@ -733,7 +731,7 @@ der_to_certinfo(const uint8_t *der,
 	/* not after date */
 	mem = BIO_new(BIO_s_mem());
 	ASN1_TIME_print(mem,
-			X509_get_notAfter(cert));
+			X509_get0_notAfter(cert));
 	BIO_get_mem_ptr(mem, &buf);
 	(void) BIO_set_close(mem, BIO_NOCLOSE);
 	BIO_free(mem);
@@ -806,7 +804,7 @@ der_to_certinfo(const uint8_t *der,
 	xname_to_info(X509_get_subject_name(cert), &info->subject_name);
 
 	/* public key */
-	pkey_to_info(X509_get_pubkey(cert), &info->public_key);
+	pkey_to_info(X509_get0_pubkey(cert), &info->public_key);
 
 	X509_free(cert);
 

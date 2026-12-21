@@ -1317,7 +1317,8 @@ static bool layout_item(struct grid_ctx *ctx, struct item *item)
 
 	if (box->object != NULL && (box->flags & REPLACE_DIM) == 0 &&
 			content_get_type(box->object) != CONTENT_HTML)
-		layout_get_object_dimensions(box, &width, &height, min_width,
+		layout_get_object_dimensions(&ctx->content->unit_len_ctx,
+				box, &width, &height, min_width,
 				max_width, item->min_height, item->max_height);
 
 	is_auto = width == AUTO;

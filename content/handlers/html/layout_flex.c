@@ -254,7 +254,8 @@ static bool layout_flex__size_item(struct flex_ctx *ctx,
 			content_get_type(b->object) != CONTENT_HTML) {
 		int object_height = height;
 
-		layout_get_object_dimensions(b, &width, &object_height,
+		layout_get_object_dimensions(ctx->unit_len_ctx,
+				b, &width, &object_height,
 				item->min_width, item->max_width,
 				item->min_height, item->max_height);
 	}

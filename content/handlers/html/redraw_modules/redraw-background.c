@@ -38,6 +38,7 @@
 #include "html/form_internal.h"
 #include "html/private.h"
 #include "html/layout.h"
+#include "html/object.h"
 
 #include "html/redraw_modules/redraw-background.h"
 
@@ -216,7 +217,7 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 				&hpos, &hunit, &vpos, &vunit);
 		if (hunit == CSS_UNIT_PCT) {
 			x += (width -
-				content_get_width(background->background)) *
+				html_object_width(unit_len_ctx, background->background)) *
 				scale * FIXTOFLT(hpos) / 100.;
 		} else {
 			x += (int) (FIXTOFLT(css_unit_len2device_px(
@@ -225,7 +226,7 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 		}
 		if (vunit == CSS_UNIT_PCT) {
 			y += (height -
-				content_get_height(background->background)) *
+				html_object_height(unit_len_ctx, background->background)) *
 				scale * FIXTOFLT(vpos) / 100.;
 		} else {
 			y += (int) (FIXTOFLT(css_unit_len2device_px(
@@ -302,8 +303,8 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 		}
 		/* and plot the image */
 		if (plot_content) {
-			int bg_iw = content_get_width(background->background);
-			int bg_ih = content_get_height(background->background);
+			int bg_iw = html_object_width(unit_len_ctx, background->background);
+			int bg_ih = html_object_height(unit_len_ctx, background->background);
 			int bg_w = bg_iw;
 			int bg_h = bg_ih;
 
@@ -513,7 +514,7 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 				&hpos, &hunit, &vpos, &vunit);
 		if (hunit == CSS_UNIT_PCT) {
 			x += (b.x1 - b.x0 -
-					content_get_width(box->background) *
+					html_object_width(unit_len_ctx, box->background) *
 					scale) * FIXTOFLT(hpos) / 100.;
 
 			if (!repeat_x && ((hpos < 2 && !first) ||
@@ -528,7 +529,7 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 
 		if (vunit == CSS_UNIT_PCT) {
 			y += (b.y1 - b.y0 -
-					content_get_height(box->background) *
+					html_object_height(unit_len_ctx, box->background) *
 					scale) * FIXTOFLT(vpos) / 100.;
 		} else {
 			y += (int) (FIXTOFLT(css_unit_len2device_px(
@@ -554,8 +555,8 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 	}
 	/* and plot the image */
 	if (plot_content) {
-		int bg_iw = content_get_width(box->background);
-		int bg_ih = content_get_height(box->background);
+		int bg_iw = html_object_width(unit_len_ctx, box->background);
+		int bg_ih = html_object_height(unit_len_ctx, box->background);
 		int width = bg_iw;
 		int height = bg_ih;
 		int box_w = b.x1 - b.x0;

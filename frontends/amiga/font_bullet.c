@@ -1,5 +1,5 @@
 /*
- * Copyright 2008 - 2019 Chris Young <chris@unsatisfactorysoftware.co.uk>
+ * Copyright 2008 - 2026 Chris Young <chris@unsatisfactorysoftware.co.uk>
  *
  * This file is part of NetSurf, http://www.netsurf-browser.org/
  *
@@ -23,6 +23,7 @@
 
 #include "amiga/os3support.h"
 
+#include <assert.h>
 #include <stdlib.h>
 
 #ifndef __amigaos4__
@@ -63,9 +64,9 @@
 #define NSA_VALUE_SHEARSIN (1 << 14)
 #define NSA_VALUE_SHEARCOS (1 << 16)
 
-#define NSA_FONT_EMWIDTH(s) (s / PLOT_STYLE_SCALE) * (ami_font_dpi_get_xdpi() / 72.0)
+#define NSA_FONT_EMWIDTH(s) ((s / PLOT_STYLE_SCALE) * (ami_font_dpi_get_xdpi() / 72.0))
 
-const uint16 sc_table[] = {
+static const uint16 sc_table[] = {
 		0x0061, 0x1D00, /* a */
 		0x0062, 0x0299, /* b */
 		0x0063, 0x1D04, /* c */
@@ -93,11 +94,15 @@ const uint16 sc_table[] = {
 		0x0079, 0x028F, /* y */
 		0x007A, 0x1D22, /* z */
 
-		0x00C6, 0x1D01, /* ae */
+		0x00E6, 0x1D01, /* ae */
 		0x0153, 0x0276, /* oe */
 
 #if 0
-/* TODO: fill in the non-small caps character ids for these */
+/*
+ * Disabled: This table maps base codepoints to "small caps"/modifier glyph codepoints.
+ * For the entries below the base codepoint mapping is ambiguous or font-dependent.
+ * Keep disabled until a reliable mapping/source is defined.
+ */
 		0x0000, 0x1D03, /* barred b */
 		0x0000, 0x0281, /* inverted r */
 		0x0000, 0x1D19, /* reversed r */
@@ -132,6 +137,13 @@ const uint16 sc_table[] = {
 #endif
 		0, 0};
 
+struct font_cache_userdata {
+	struct OutlineFont *font;
+	char *bold;
+	char *italic;
+	char *bolditalic;
+};
+
 static lwc_string *glypharray[0xffff + 1];
 
 static struct List ami_diskfontlib_list;
@@ -157,7 +169,11 @@ static inline int amiga_nsfont_utf16_char_length(const uint16 *char1)
 static inline uint32 amiga_nsfont_decode_surrogate(const uint16 *char1)
 {
 	if(__builtin_expect((amiga_nsfont_utf16_char_length(char1) == 2), 0)) {
-		return ((uint32)char1[0] << 10) + char1[1] - 0x35FDC00;
+		if((char1[1] >= 0xDC00) && (char1[1] <= 0xDFFF)) {
+			return ((uint32)char1[0] << 10) + char1[1] - 0x35FDC00;
+		} else {
+			return (uint32)*char1;
+		}
 	} else {
 		return (uint32)*char1;
 	}
@@ -167,6 +183,11 @@ static nserror amiga_nsfont_width(const plot_font_style_t *fstyle,
 		const char *string, size_t length,
 		int *width)
 {
+	if((length <= 0) || (string == NULL) || (string[0] == '\0')) {
+		*width = 0;
+		return NSERROR_OK;
+	}
+	
 	*width = ami_font_unicode_width(string, length, fstyle, 0, 0, false);
 
 	if(*width <= 0) {
@@ -192,6 +213,12 @@ static nserror amiga_nsfont_position_in_string(const plot_font_style_t *fstyle,
 		const char *string, size_t length,
 		int x, size_t *char_offset, int *actual_x)
 {
+	if((length <= 0) || (string == NULL) || (string[0] == '\0')) {
+		*char_offset = length;
+		*actual_x = x;
+		return NSERROR_OK;
+	}
+	
 	uint16 *utf16 = NULL, *outf16 = NULL;
 	uint16 *utf16next = NULL;
 	struct OutlineFont *ofont, *ufont = NULL;
@@ -203,7 +230,10 @@ static nserror amiga_nsfont_position_in_string(const plot_font_style_t *fstyle,
 
 	if(utf8_to_enc(string,"UTF-16",length,(char **)&utf16) != NSERROR_OK) return NSERROR_INVALID;
 	outf16 = utf16;
-	if(!(ofont = ami_open_outline_font(fstyle, 0))) return NSERROR_INVALID;
+	if(!(ofont = ami_open_outline_font(fstyle, 0))) {
+		free(outf16);
+		return NSERROR_INVALID;
+	}
 
 	*char_offset = 0;
 	*actual_x = 0;
@@ -275,6 +305,12 @@ static nserror amiga_nsfont_split(const plot_font_style_t *fstyle,
 		const char *string, size_t length,
 		int x, size_t *char_offset, int *actual_x)
 {
+	if((length <= 0) || (string == NULL) || (string[0] == '\0')) {
+		*char_offset = length;
+		*actual_x = x;
+		return NSERROR_OK;
+	}
+	
 	uint16 *utf16_str = NULL;
 	const uint16 *utf16 = NULL;
 	const uint16 *utf16next = NULL;
@@ -290,8 +326,10 @@ static nserror amiga_nsfont_split(const plot_font_style_t *fstyle,
 		return NSERROR_INVALID;
 
 	utf16 = utf16_str;
-	if (!(ofont = ami_open_outline_font(fstyle, 0)))
+	if (!(ofont = ami_open_outline_font(fstyle, 0))) {
+		free(utf16_str);
 		return NSERROR_INVALID;
+	}
 
 	*char_offset = 0;
 	*actual_x = 0;
@@ -347,14 +385,14 @@ static nserror amiga_nsfont_split(const plot_font_style_t *fstyle,
 /**
  * Search for a font in the list and load from disk if not present
  */
-static struct ami_font_cache_node *ami_font_open(const char *font, bool critical)
+static struct ami_cache_node *ami_font_open(const char *font, bool critical)
 {
 	if(font == NULL) {
 		NSLOG(netsurf, INFO, "Requested NULL font");
 		return NULL;
 	}
 
-	struct ami_font_cache_node *nodedata = ami_font_cache_locate(font);
+	struct ami_cache_node *nodedata = ami_font_cache_locate(font);
 	if(nodedata) return nodedata;
 
 	nodedata = ami_font_cache_alloc_entry(font);
@@ -364,40 +402,45 @@ static struct ami_font_cache_node *ami_font_open(const char *font, bool critical
 		return NULL;
 	}
 
-	nodedata->font = OpenOutlineFont(font, &ami_diskfontlib_list, OFF_OPEN);
+	struct font_cache_userdata *userdata = malloc(sizeof(struct font_cache_userdata));
+
+	userdata->font = OpenOutlineFont(font, &ami_diskfontlib_list, OFF_OPEN);
 	
-	if(!nodedata->font)
+	if(!userdata->font)
 	{
 		NSLOG(netsurf, INFO, "Requested font not found: %s", font);
 		if(critical == true) amiga_warn_user("CompError", font);
+		free(userdata);
 		free(nodedata);
 		return NULL;
 	}
 
-	nodedata->bold = (char *)GetTagData(OT_BName, 0, nodedata->font->olf_OTagList);
-	if(nodedata->bold)
+	userdata->bold = (char *)GetTagData(OT_BName, 0, userdata->font->olf_OTagList);
+	if(userdata->bold)
 		NSLOG(netsurf, INFO, "Bold font defined for %s is %s", font,
-		      nodedata->bold);
+		      userdata->bold);
 	else
 		NSLOG(netsurf, INFO,
 		      "Warning: No designed bold font defined for %s", font);
 
-	nodedata->italic = (char *)GetTagData(OT_IName, 0, nodedata->font->olf_OTagList);
-	if(nodedata->italic)
+	userdata->italic = (char *)GetTagData(OT_IName, 0, userdata->font->olf_OTagList);
+	if(userdata->italic)
 		NSLOG(netsurf, INFO, "Italic font defined for %s is %s",
-		      font, nodedata->italic);
+		      font, userdata->italic);
 	else
 		NSLOG(netsurf, INFO,
 		      "Warning: No designed italic font defined for %s", font);
 
-	nodedata->bolditalic = (char *)GetTagData(OT_BIName, 0, nodedata->font->olf_OTagList);
-	if(nodedata->bolditalic)
+	userdata->bolditalic = (char *)GetTagData(OT_BIName, 0, userdata->font->olf_OTagList);
+	if(userdata->bolditalic)
 		NSLOG(netsurf, INFO, "Bold-italic font defined for %s is %s",
-		      font, nodedata->bolditalic);
+		      font, userdata->bolditalic);
 	else
 		NSLOG(netsurf, INFO,
 		      "Warning: No designed bold-italic font defined for %s",
 		      font);
+
+	nodedata->userdata = (void *)userdata;
 
 	ami_font_cache_insert(nodedata, font);
 	return nodedata;
@@ -413,8 +456,8 @@ static struct ami_font_cache_node *ami_font_open(const char *font, bool critical
 static struct OutlineFont *ami_open_outline_font(const plot_font_style_t *fstyle,
 		const uint16 *codepoint)
 {
-	struct ami_font_cache_node *node;
-	struct ami_font_cache_node *designed_node = NULL;
+	struct ami_cache_node *node;
+	struct ami_cache_node *designed_node = NULL;
 	struct OutlineFont *ofont;
 	char *fontname;
 	ULONG ysize;
@@ -469,10 +512,12 @@ static struct OutlineFont *ami_open_outline_font(const plot_font_style_t *fstyle
 	if (fstyle->weight >= 700)
 		tstyle += NSA_BOLD;
 
+	struct font_cache_userdata *userdata = (struct font_cache_userdata *)node->userdata;
+
 	switch(tstyle)
 	{
 		case NSA_ITALIC:
-			if(node->italic) designed_node = ami_font_open(node->italic, false);
+			if(userdata->italic) designed_node = ami_font_open(userdata->italic, false);
 
 			if(designed_node == NULL) {
 				shearsin = NSA_VALUE_SHEARSIN;
@@ -486,7 +531,7 @@ static struct OutlineFont *ami_open_outline_font(const plot_font_style_t *fstyle
 		break;
 
 		case NSA_BOLD:
-			if(node->bold) designed_node = ami_font_open(node->bold, false);
+			if(userdata->bold) designed_node = ami_font_open(userdata->bold, false);
 
 			if(designed_node == NULL) {
 				emboldenx = NSA_VALUE_BOLDX;
@@ -498,7 +543,7 @@ static struct OutlineFont *ami_open_outline_font(const plot_font_style_t *fstyle
 			shearsin = NSA_VALUE_SHEARSIN;
 			shearcos = NSA_VALUE_SHEARCOS;
 
-			if(node->bold) designed_node = ami_font_open(node->bold, false);
+			if(userdata->bold) designed_node = ami_font_open(userdata->bold, false);
 
 			if(designed_node == NULL) {
 				emboldenx = NSA_VALUE_BOLDX;
@@ -507,7 +552,7 @@ static struct OutlineFont *ami_open_outline_font(const plot_font_style_t *fstyle
 		break;
 
 		case NSA_BOLDITALIC:
-			if(node->bolditalic) designed_node = ami_font_open(node->bolditalic, false);
+			if(userdata->bolditalic) designed_node = ami_font_open(userdata->bolditalic, false);
 
 			if(designed_node == NULL) {
 				emboldenx = NSA_VALUE_BOLDX;
@@ -522,9 +567,10 @@ static struct OutlineFont *ami_open_outline_font(const plot_font_style_t *fstyle
 	ysize = fstyle->size * ((1 << 16) / PLOT_STYLE_SCALE);
 
 	if(designed_node == NULL) {
-		ofont = node->font;
+		ofont = userdata->font;
 	} else {
-		ofont = designed_node->font;
+		struct font_cache_userdata *designed_userdata = (struct font_cache_userdata *)designed_node->userdata;
+		ofont = designed_userdata->font;
 	}
 
 #ifndef __amigaos4__
@@ -568,7 +614,7 @@ static inline int32 ami_font_plot_glyph(struct OutlineFont *ofont, struct RastPo
 	
 	if (__builtin_expect(((*char2 >= 0xD800) && (*char2 <= 0xDBFF)), 0)) {
 		/* Don't attempt to kern a UTF-16 surrogate */
-		*char2 = 0;
+		skip_c2 = true;
 	}
 #endif
 
@@ -590,7 +636,7 @@ static inline int32 ami_font_plot_glyph(struct OutlineFont *ofont, struct RastPo
 #endif
  
 	long_char_1 = amiga_nsfont_decode_surrogate(char1);
-	long_char_2 = amiga_nsfont_decode_surrogate(char2);
+	if(skip_c2 == false) long_char_2 = amiga_nsfont_decode_surrogate(char2);
 	/**\todo use OT_GlyphCode_32 so we get an error for old font engines */
 
 	if(ESetInfo(AMI_OFONT_ENGINE,
@@ -603,9 +649,8 @@ static inline int32 ami_font_plot_glyph(struct OutlineFont *ofont, struct RastPo
 			TAG_END) == 0)
 		{
 			glyphbm = glyph->glm_BitMap;
-			if(!glyphbm) return 0;
-
-			if(rp) {
+			
+			if(rp && glyphbm) {
 #ifdef __amigaos4__
 				BltBitMapTags(BLITA_SrcX, glyph->glm_BlackLeft,
 					BLITA_SrcY, glyph->glm_BlackTop,
@@ -643,7 +688,7 @@ static inline int32 ami_font_plot_glyph(struct OutlineFont *ofont, struct RastPo
 								OT_TextKernPair, &kern,
 								TAG_END);
 
-			char_advance = (ULONG)(((glyph->glm_Width - kern) * emwidth) / 65536);
+			char_advance = (ULONG)((((glyph->glm_Width - kern) * emwidth) + 32768) / 65536);
 
 			EReleaseInfo(AMI_OFONT_ENGINE,
 				glyphmaptag, glyph,
@@ -719,7 +764,7 @@ static inline int32 ami_font_width_glyph(struct OutlineFont *ofont,
 								TAG_END);
 				}
 			}
-			char_advance = (ULONG)(((char1w - kern) * emwidth) / 65536);
+			char_advance = (ULONG)((((char1w - kern) * emwidth) + 32768)/ 65536);
 			
 			if(!skip_c2) EReleaseInfo(AMI_OFONT_ENGINE,
 				OT_TextKernPair, kern,
@@ -742,18 +787,20 @@ static const uint16 *ami_font_translate_smallcaps(uint16 *utf16char)
 	while (*p != 0)
 	{
 		if(*p == *utf16char) return &p[1];
-		p++;
+		p+=2;
 	}
 
 	return utf16char;
 }
 
 static ULONG amiga_nsfont_text(struct RastPort *rp, const char *string, ULONG length,
-			const plot_font_style_t *fstyle, ULONG dx, ULONG dy, bool aa)
+			const plot_font_style_t *fstyle, int dx, int dy, bool aa)
 {
-	uint16 *restrict utf16 = NULL, *restrict outf16 = NULL;
-	uint16 *restrict utf16charsc = 0, *restrict utf16nextsc = 0;
-	uint16 *restrict utf16next = 0;
+	if((length <= 0) || (string == NULL) || (string[0] == '\0')) return 0;
+
+	uint16 *utf16 = NULL, *outf16 = NULL;
+	uint16 *utf16charsc = 0, *utf16nextsc = 0;
+	uint16 *utf16next = 0;
 	int utf16charlen;
 	struct OutlineFont *restrict ofont, *restrict ufont = NULL;
 	uint32 x=0;
@@ -768,7 +815,10 @@ static ULONG amiga_nsfont_text(struct RastPort *rp, const char *string, ULONG le
 	if(utf8_to_enc(string,"UTF-16",length,(char **)&utf16) != NSERROR_OK) return 0;
 	outf16 = utf16;
 	if(!(ofont = ami_open_outline_font(fstyle, 0))) {
-		if(!(ofont = ami_open_outline_font(fstyle, &utf16_a))) return 0;
+		if(!(ofont = ami_open_outline_font(fstyle, &utf16_a))) {
+			free(outf16);
+			return 0;
+		}
 	}
 
 	while(*utf16 != 0)
@@ -816,9 +866,9 @@ static ULONG amiga_nsfont_text(struct RastPort *rp, const char *string, ULONG le
 static inline ULONG ami_font_unicode_width(const char *string, ULONG length,
 			const plot_font_style_t *fstyle, ULONG dx, ULONG dy, bool aa)
 {
-	uint16 *restrict utf16 = NULL, *restrict outf16 = NULL;
-	uint16 *restrict utf16charsc = 0, *restrict utf16nextsc = 0;
-	uint16 *restrict utf16next = 0;
+	uint16 *utf16 = NULL, *outf16 = NULL;
+	uint16 *utf16charsc = 0, *utf16nextsc = 0;
+	uint16 *utf16next = 0;
 	int utf16charlen;
 	struct OutlineFont *restrict ofont, *restrict ufont = NULL;
 	uint32 x=0;
@@ -832,7 +882,10 @@ static inline ULONG ami_font_unicode_width(const char *string, ULONG length,
 	if(utf8_to_enc(string,"UTF-16",length,(char **)&utf16) != NSERROR_OK) return 0;
 	outf16 = utf16;
 	if(!(ofont = ami_open_outline_font(fstyle, 0))) {
-		if(!(ofont = ami_open_outline_font(fstyle, &utf16_a))) return 0;
+		if(!(ofont = ami_open_outline_font(fstyle, &utf16_a)))  {
+			free(outf16);
+			return 0;
+		}
 	}
 
 	while(*utf16 != 0)
@@ -875,10 +928,15 @@ static inline ULONG ami_font_unicode_width(const char *string, ULONG length,
 	return x;
 }
 
-void ami_font_bullet_close(void *nso)
+BOOL ami_font_bullet_close(void *nso)
 {
-	struct ami_font_cache_node *node = (struct ami_font_cache_node *)nso;
-	CloseOutlineFont(node->font, &ami_diskfontlib_list);
+	struct ami_cache_node *node = (struct ami_cache_node *)nso;
+	struct font_cache_userdata *userdata = (struct font_cache_userdata *)node->userdata;
+	CloseOutlineFont(userdata->font, &ami_diskfontlib_list);
+	free(userdata);
+	node->userdata = NULL;
+	
+	return TRUE;
 }
 
 const struct ami_font_functions ami_font_bullet_table = {
