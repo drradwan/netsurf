@@ -2306,6 +2306,14 @@ static const char *html_encoding(const struct content *c, enum content_encoding_
 		return messages_get(enc_token);
 	}
 
+	/* while it is parsed, the parser's guess so far (frames made then
+	 * are decoded as it is) */
+	if (html->encoding == NULL && html->xml == false &&
+			html->parser != NULL) {
+		dom_hubbub_encoding_source source;
+
+		return dom_hubbub_parser_get_encoding(html->parser, &source);
+	}
 	return html->encoding;
 }
 

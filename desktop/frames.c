@@ -67,7 +67,8 @@ void browser_window_scroll_callback(void *client_data,
 	case SCROLLBAR_MSG_MOVED:
 		browser_window_page_scrolled(bw);
 		if (bw->browser_window_type == BROWSER_WINDOW_IFRAME) {
-			html_redraw_a_box(bw->parent->current_content, bw->box);
+			/* a frame with no box is not seen */
+			browser_window_invalidate_iframe(bw);
 		} else {
 			struct rect rect;
 
@@ -377,7 +378,9 @@ static nserror iframe_update(struct browser_window *bw,
 				nsurl_compare(cur.url,
 					corestring_nsurl_about_blank,
 					NSURL_COMPLETE)) {
-			while (window->loading_content != NULL &&
+			/* script its steps run may take the frame away */
+			while (browser_window_iframe_of(bw, node) == window &&
+					window->loading_content != NULL &&
 					hlcache_handle_load_now(
 						window->loading_content) ==
 					NSERROR_NEED_DATA)
@@ -461,17 +464,11 @@ nserror browser_window_create_iframes(struct browser_window *bw)
 
 
 /* exported function documented in desktop/frames.h */
-nserror browser_window_sync_iframes(struct browser_window *bw)
+bool browser_window_prune_iframes(struct browser_window *bw)
 {
-	nserror ret = NSERROR_OK;
-	bool added = false, went = false;
-	dom_node *node;
+	bool went = false;
 	int index;
 
-	if (!has_iframes(bw))
-		return NSERROR_OK;
-
-	/* the windows of iframes no longer in the page */
 	for (index = 0; index < bw->iframe_count;) {
 		struct browser_window *window = bw->iframes[index];
 
@@ -483,6 +480,22 @@ nserror browser_window_sync_iframes(struct browser_window *bw)
 			index++;
 		}
 	}
+	return went;
+}
+
+
+/* exported function documented in desktop/frames.h */
+nserror browser_window_sync_iframes(struct browser_window *bw)
+{
+	nserror ret = NSERROR_OK;
+	bool added = false, went;
+	struct hlcache_handle *page = bw->current_content;
+	dom_node *node;
+
+	if (!has_iframes(bw))
+		return NSERROR_OK;
+
+	went = browser_window_prune_iframes(bw);
 
 	/* every iframe of the page, shown or not: new ones, those sent
 	 * elsewhere, those shown again */
@@ -490,10 +503,13 @@ nserror browser_window_sync_iframes(struct browser_window *bw)
 	if (node != NULL)
 		dom_node_ref(node);
 	for (; node != NULL; node = next_in_tree(node)) {
-		if (is_iframe(node) && ret == NSERROR_OK)
-			ret = iframe_update(bw, bw->current_content, node,
-					&added);
+		/* script run by a step may have sent the window elsewhere */
+		if (is_iframe(node) && ret == NSERROR_OK &&
+				bw->current_content == page)
+			ret = iframe_update(bw, page, node, &added);
 	}
+	if (bw->current_content != page)
+		return ret;
 
 	if (added) {
 		browser_window_update_extent(bw);

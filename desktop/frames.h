@@ -78,6 +78,14 @@ void browser_window_iframe_show(struct browser_window *bw,
 void browser_window_iframe_hide(struct box *box);
 
 /**
+ * Free the windows of iframes that are no longer of a page of the window:
+ * taken out, or of a page that loaded no further (stopped, failed)
+ *
+ * \return whether any went
+ */
+bool browser_window_prune_iframes(struct browser_window *bw);
+
+/**
  * Recalculate iframe positions following a resize.
  *
  * \param bw The browser window to reposition iframes for

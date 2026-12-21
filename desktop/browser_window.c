@@ -1468,6 +1468,8 @@ browser_window__handle_error(struct browser_window *bw,
 	}
 
 	hlcache_handle_release(c);
+	/* the frames of a page that failed go with it */
+	browser_window_prune_iframes(bw);
 
 	switch (code) {
 	case NSERROR_BAD_AUTH:
@@ -4261,6 +4263,8 @@ void browser_window_stop(struct browser_window *bw)
 		hlcache_handle_abort(bw->loading_content);
 		hlcache_handle_release(bw->loading_content);
 		bw->loading_content = NULL;
+		/* the frames its script or parser made go with it */
+		browser_window_prune_iframes(bw);
 	}
 
 	if (bw->current_content != NULL &&
