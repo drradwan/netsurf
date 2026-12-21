@@ -1055,8 +1055,8 @@ static nsurl *srcdoc_url(dom_string *s)
 		return NULL;
 	memcpy(address, prefix, j);
 	for (i = 0; i < len; i++) {
-		if (ascii_is_alphanumerical(text[i]) ||
-				strchr("-._~", text[i]) != NULL) {
+		if (ascii_is_alphanumerical(text[i]) || (text[i] != '\0' &&
+				strchr("-._~", text[i]) != NULL)) {
 			address[j++] = text[i];
 		} else {
 			address[j++] = '%';
@@ -1101,6 +1101,7 @@ box_iframe(dom_node *n,
 
 	/* what the frame shows: its srcdoc, else its src, else about:blank
 	 * (HTML, "process the iframe attributes") */
+	s = NULL;
 	err = dom_element_get_attribute(n, corestring_dom_srcdoc, &s);
 	if (err == DOM_NO_ERR && s != NULL) {
 		srcdoc = true;
@@ -1110,6 +1111,7 @@ box_iframe(dom_node *n,
 			return false;
 	} else {
 		url = NULL;
+		s = NULL;
 		err = dom_element_get_attribute(n, corestring_dom_src, &s);
 		if (err == DOM_NO_ERR && s != NULL && !is_blank(s) &&
 				box_extract_link(content, s, content->base_url,
