@@ -1016,7 +1016,8 @@ void html_object_show_kept(html_content *html)
 /**
  * Give a new box the object of a replaced one that asked for the same
  *
- * Objects that are documents stay behind: they are opened in their box.
+ * A document stays the same document, with what script did to it (Acid3's
+ * tests 74 and 79 use an object's after the page changed around it).
  */
 static bool html_object_keep(html_content *c, nsurl *url, struct box *box,
 		content_type permitted_types, bool background)
@@ -1028,9 +1029,7 @@ static bool html_object_keep(html_content *c, nsurl *url, struct box *box,
 		if (object->retired && object->content != NULL &&
 				object->permitted_types == permitted_types &&
 				nsurl_compare(object->url, url,
-						NSURL_WITH_FRAGMENT) &&
-				content_get_type(object->content) !=
-						CONTENT_HTML)
+						NSURL_WITH_FRAGMENT))
 			break;
 	}
 	if (*link == NULL)

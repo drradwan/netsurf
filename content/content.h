@@ -542,6 +542,12 @@ bool content_saw_insecure_objects(struct hlcache_handle *h);
 struct dom_document;
 
 /**
+ * Whether a MIME type is an XML one (MIME Sniffing, 4.6): text/xml,
+ * application/xml, or a subtype ending in +xml.
+ */
+bool content_mime_is_xml(lwc_string *mime);
+
+/**
  * Make a document of an XML content (text/xml, application/xml, or a type
  * ending in +xml, such as an SVG file), from its source.
  *

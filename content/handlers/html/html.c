@@ -29,6 +29,7 @@
 #include <strings.h>
 #include <stdlib.h>
 #include <nsutils/time.h>
+#include <dom/bindings/xml/xmlparser.h>
 
 #include "utils/utils.h"
 #include "utils/config.h"
@@ -50,6 +51,7 @@
 #include "netsurf/layout.h"
 #include "netsurf/misc.h"
 #include "content/hlcache.h"
+#include "content/content.h"
 #include "content/content_factory.h"
 #include "content/textsearch.h"
 #include "desktop/selection.h"
@@ -92,8 +94,20 @@
 
 static const char *html_types[] = {
 	"application/xhtml+xml",
-	"text/html"
+	"application/xml",
+	"text/html",
+	"text/xml"
 };
+
+static void html_destroy_parser(html_content *c);
+
+static void html_xml_message(uint32_t severity, void *ctx, const char *msg,
+		...)
+{
+	(void) severity;
+	(void) ctx;
+	NSLOG(netsurf, INFO, "xml: %s", msg);
+}
 
 /**
  * Fire an event at the DOM
@@ -344,8 +358,7 @@ static void html_box_convert_done(html_content *c, bool success)
 	/*imagemap_dump(c);*/
 
 	/* Destroy the parser binding */
-	dom_hubbub_parser_destroy(c->parser);
-	c->parser = NULL;
+	html_destroy_parser(c);
 
 	content_set_ready(&c->base);
 
@@ -523,6 +536,19 @@ html_document_user_data_handler(dom_node_operation operation,
 }
 
 
+/** Destroy the document's parser, whichever it is */
+static void html_destroy_parser(html_content *c)
+{
+	if (c->parser != NULL) {
+		dom_hubbub_parser_destroy(c->parser);
+		c->parser = NULL;
+	}
+	if (c->xml_parser != NULL) {
+		dom_xml_parser_destroy(c->xml_parser);
+		c->xml_parser = NULL;
+	}
+}
+
 static nserror
 html_create_html_data(html_content *c, const http_parameter *params)
 {
@@ -609,6 +635,25 @@ html_create_html_data(html_content *c, const http_parameter *params)
 		c->encoding_source = DOM_HUBBUB_ENCODING_SOURCE_HEADER;
 	}
 
+	/* An XML document (XHTML) is made by the XML parser: well-formed,
+	 * namespaces as written (HTML, 2.1.6 XML documents) */
+	c->xml = content_mime_is_xml(c->base.mime_type);
+	if (c->xml) {
+		c->xml_parser = dom_xml_parser_create_html(c->encoding,
+				html_xml_message, c, html_dom_event_fetcher,
+				c, &c->document);
+		if (c->xml_parser == NULL) {
+			nsurl_unref(c->base_url);
+			c->base_url = NULL;
+			lwc_string_unref(c->universal);
+			c->universal = NULL;
+			lwc_string_unref(c->media.prefers_color_scheme);
+			c->media.prefers_color_scheme = NULL;
+			return NSERROR_NOMEM;
+		}
+		goto document_made;
+	}
+
 	/* Create the parser binding */
 	parse_params.enc = c->encoding;
 	parse_params.fix_enc = true;
@@ -644,6 +689,7 @@ html_create_html_data(html_content *c, const http_parameter *params)
 
 		return libdom_hubbub_error_to_nserror(error);
 	}
+document_made:
 	dom_document_set_mutation_interest(c->document, html_wants_mutation,
 			c);
 
@@ -652,8 +698,7 @@ html_create_html_data(html_content *c, const http_parameter *params)
 				     c, html_document_user_data_handler,
 				     (void *) &old_node_data);
 	if (err != DOM_NO_ERR) {
-		dom_hubbub_parser_destroy(c->parser);
-		c->parser = NULL;
+		html_destroy_parser(c);
 		nsurl_unref(c->base_url);
 		c->base_url = NULL;
 
@@ -828,6 +873,19 @@ html_process_data(struct content *c, const char *data, unsigned int size)
 	dom_hubbub_error dom_ret;
 	nserror err = NSERROR_OK; /* assume its all going to be ok */
 
+	if (html->xml) {
+		/* Not well-formed: what came after the error is not the
+		 * document's (XML 1.0, 1.2 fatal error) */
+		if (html->xml_broken == false &&
+				dom_xml_parser_parse_chunk(html->xml_parser,
+				(uint8_t *) data, size) != DOM_XML_OK) {
+			NSLOG(netsurf, INFO, "%s is not well-formed",
+					nsurl_access(content_get_url(c)));
+			html->xml_broken = true;
+		}
+		return true;
+	}
+
 	dom_ret = dom_hubbub_parser_parse_chunk(html->parser,
 					      (const uint8_t *) data,
 					      size);
@@ -950,6 +1008,13 @@ html_begin_conversion(html_content *htmlc)
 	 * multiple times, so store a flag to indicate that parsing is
 	 * complete to avoid repeating the completion pointlessly.
 	 */
+	if (htmlc->parse_completed == false && htmlc->xml) {
+		if (htmlc->xml_broken == false &&
+				dom_xml_parser_completed(htmlc->xml_parser) !=
+				DOM_XML_OK)
+			htmlc->xml_broken = true;
+		htmlc->parse_completed = true;
+	}
 	if (htmlc->parse_completed == false) {
 		NSLOG(netsurf, INFO, "Completing parse (%p)", htmlc);
 		/* complete parsing */
@@ -1007,6 +1072,18 @@ html_begin_conversion(html_content *htmlc)
 	if (htmlc->has_deferred == false)
 		html_fire_content_loaded(htmlc);
 
+	/* XML's own default (XML 1.0, 4.3.3); expat read any other the
+	 * document declares */
+	if (htmlc->encoding == NULL && htmlc->xml) {
+		htmlc->encoding = strdup("UTF-8");
+		if (htmlc->encoding == NULL) {
+			content_broadcast_error(&htmlc->base,
+						NSERROR_NOMEM,
+						NULL);
+			return false;
+		}
+	}
+
 	/* get encoding */
 	if (htmlc->encoding == NULL) {
 		const char *encoding;
@@ -1037,10 +1114,11 @@ html_begin_conversion(html_content *htmlc)
 		return false;
 	}
 
+	/* an XML document's root is whatever it is (svg, ...) */
 	exc = dom_node_get_node_name(html, &node_name);
 	if ((exc != DOM_NO_ERR) ||
 	    (node_name == NULL) ||
-	    (!dom_string_caseless_lwc_isequal(node_name,
+	    (htmlc->xml == false && !dom_string_caseless_lwc_isequal(node_name,
 			corestring_lwc_html))) {
 		NSLOG(netsurf, INFO, "root element not html");
 		content_broadcast_error(&htmlc->base, NSERROR_DOM, NULL);
@@ -1454,10 +1532,7 @@ static void html_destroy(struct content *c)
 		html->jsthread = NULL;
 	}
 
-	if (html->parser != NULL) {
-		dom_hubbub_parser_destroy(html->parser);
-		html->parser = NULL;
-	}
+	html_destroy_parser(html);
 
 	if (html->document != NULL) {
 		/* script can keep it for longer */

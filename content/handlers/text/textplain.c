@@ -1673,17 +1673,6 @@ nserror textplain_init(void)
 		lwc_string_unref(textplain_default_charset);
 	}
 
-	/* XML files show their source; a frame's document is parsed from it
-	 * when asked for (browser_window_get_document()) */
-	error = content_factory_register_handler("text/xml",
-						 &textplain_content_handler);
-	if (error == NSERROR_OK)
-		error = content_factory_register_handler("application/xml",
-						 &textplain_content_handler);
-	if (error != NSERROR_OK) {
-		lwc_string_unref(textplain_default_charset);
-	}
-
 	return error;
 }
 

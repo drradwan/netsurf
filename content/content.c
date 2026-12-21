@@ -1481,25 +1481,29 @@ nserror content_abort(struct content *c)
 }
 
 
-/**
- * Whether a content's type is an XML MIME type (MIME Sniffing, 4.6):
- * text/xml, application/xml, or a subtype ending in +xml.
- */
-static bool content_is_xml_type(struct hlcache_handle *h)
+/* exported interface documented in content/content.h */
+bool content_mime_is_xml(lwc_string *mime)
 {
-	lwc_string *mime = content_get_mime_type(h);
 	const char *s;
 	size_t len;
-	bool xml;
 
 	if (mime == NULL)
 		return false;
 	s = lwc_string_data(mime);
 	len = lwc_string_length(mime);
-	xml = (len == 8 && strncasecmp(s, "text/xml", 8) == 0) ||
+	return (len == 8 && strncasecmp(s, "text/xml", 8) == 0) ||
 		(len == 15 && strncasecmp(s, "application/xml", 15) == 0) ||
 		(len > 4 && strncasecmp(s + len - 4, "+xml", 4) == 0);
-	lwc_string_unref(mime);
+}
+
+/** Whether a content's type is an XML MIME type */
+static bool content_is_xml_type(struct hlcache_handle *h)
+{
+	lwc_string *mime = content_get_mime_type(h);
+	bool xml = content_mime_is_xml(mime);
+
+	if (mime != NULL)
+		lwc_string_unref(mime);
 	return xml;
 }
 

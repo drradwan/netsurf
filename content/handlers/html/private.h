@@ -94,6 +94,10 @@ typedef struct html_content {
 	struct content base;
 
 	dom_hubbub_parser *parser; /**< Parser object handle */
+	/** An XML document's parser (XHTML), instead of parser */
+	struct dom_xml_parser *xml_parser;
+	bool xml; /**< The document is XML: xml_parser makes it */
+	bool xml_broken; /**< It was not well-formed: parsing stopped */
 	bool parse_completed; /**< Whether the parse has been completed */
 	bool conversion_begun; /**< Whether or not the conversion has begun */
 	bool has_deferred; /**< The page shows before its deferred scripts run */
