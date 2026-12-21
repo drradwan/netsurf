@@ -1282,6 +1282,11 @@ box_image(dom_node *n,
 		/* We expect to know them. This keeps its place free, so that
 		 * the page does not move when it comes. */
 		box->flags |= REPLACE_DIM | RATIO_DIM;
+	} else if ((wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT) ||
+		   (htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT)) {
+		/* An image that will come is a replaced element of the size
+		 * its style gives (HTML 15.4.2), not a line of alt text */
+		box->flags |= REPLACE_DIM | PENDING_DIM;
 	}
 
 	return ok;

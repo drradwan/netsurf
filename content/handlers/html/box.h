@@ -92,8 +92,10 @@ typedef enum {
 	REMAKE_WITHIN = 1 << 14,	/* so are those of a box it is in */
 	RATIO_DIM   = 1 << 15,	/* REPLACE_DIM, but the height is by the
 				 * aspect-ratio: see html_object_done() */
-	RATIO_HINT  = 1 << 16	/* that is by the attributes of an image, whose
+	RATIO_HINT  = 1 << 16,	/* that is by the attributes of an image, whose
 				 * own ratio goes before it */
+	PENDING_DIM = 1 << 17	/* REPLACE_DIM until the image comes or fails:
+				 * one side is set, the other is 0 till then */
 } box_flags;
 
 

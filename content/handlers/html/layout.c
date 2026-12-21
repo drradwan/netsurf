@@ -782,6 +782,8 @@ layout_minmax_line(struct box *first,
 		} else {
 			height = AUTO;
 		}
+		if (width == AUTO && (b->flags & PENDING_DIM))
+			width = 0;
 
 		if (b->object || (b->flags & REPLACE_DIM)) {
 			if (b->object) {

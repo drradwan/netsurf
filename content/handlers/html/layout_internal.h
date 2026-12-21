@@ -638,6 +638,14 @@ static inline void layout_find_dimensions(
 		}
 	}
 
+	/* An image still coming has no size of its own yet */
+	if (box != NULL && (box->flags & PENDING_DIM)) {
+		if (width && *width == AUTO)
+			*width = 0;
+		if (height && *height == AUTO)
+			*height = 0;
+	}
+
 	if (max_width) {
 		enum css_max_width_e type;
 		css_fixed value = 0;

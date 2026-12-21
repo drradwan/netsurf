@@ -91,6 +91,8 @@ html_object_failed(struct box *box, html_content *content, bool background)
 	 * instead of trying to render the failed object.  CSS2.1 requires
 	 * <object> fallback children to display when the object fails. */
 	box->flags &= ~IS_REPLACED;
+	if (box->flags & PENDING_DIM)
+		box->flags &= ~(REPLACE_DIM | PENDING_DIM);
 	box->object = NULL;
 
 	/* Invalidate ancestor widths so layout recomputes from children. */
@@ -158,6 +160,8 @@ html_object_done(struct box *box,
 
 	if ((box->flags & RATIO_DIM) && has_expected_ratio(box) == false)
 		box->flags &= ~(REPLACE_DIM | RATIO_DIM);
+	if (box->flags & PENDING_DIM)
+		box->flags &= ~(REPLACE_DIM | PENDING_DIM);
 
 	/* Normalise the box type, now it has been replaced. */
 	switch (box->type) {
