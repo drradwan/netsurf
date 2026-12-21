@@ -30,6 +30,8 @@
 #include <string.h>
 #include <math.h>
 #include <nsutils/time.h>
+#include <dom/dom.h>
+#include <dom/bindings/xml/xmlparser.h>
 
 #include "utils/errors.h"
 #include "utils/log.h"
@@ -50,6 +52,7 @@
 
 #include "html/html.h"
 #include "html/form_internal.h"
+#include "html/html_save.h"
 #include "javascript/js.h"
 
 #include "desktop/browser_private.h"
@@ -819,6 +822,16 @@ static void browser_window_update(struct browser_window *bw, bool scroll_to_top)
 }
 
 
+
+/** Drops the XML document parsed from the window's content. */
+static void browser_window_drop_document(struct browser_window *bw)
+{
+	if (bw->xml_document != NULL) {
+		dom_node_unref(bw->xml_document);
+		bw->xml_document = NULL;
+	}
+}
+
 /**
  * handle message for content ready on browser window
  */
@@ -828,6 +841,7 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 	nserror res = NSERROR_OK;
 
 	/* close and release the current window content */
+	browser_window_drop_document(bw);
 	if (bw->current_content != NULL) {
 		content_close(bw->current_content);
 		hlcache_handle_release(bw->current_content);
@@ -1418,6 +1432,7 @@ browser_window__handle_error(struct browser_window *bw,
 	if (c == bw->loading_content) {
 		bw->loading_content = NULL;
 	} else if (c == bw->current_content) {
+		browser_window_drop_document(bw);
 		bw->current_content = NULL;
 		browser_window_remove_caret(bw, false);
 	}
@@ -1906,6 +1921,7 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 		bw->loading_content = NULL;
 	}
 
+	browser_window_drop_document(bw);
 	if (bw->current_content != NULL) {
 		content_close(bw->current_content);
 		hlcache_handle_release(bw->current_content);
@@ -4004,6 +4020,77 @@ bool browser_window_has_content(struct browser_window *bw)
 struct hlcache_handle *browser_window_get_content(struct browser_window *bw)
 {
 	return bw->current_content;
+}
+
+
+/**
+ * Whether a content's type is an XML MIME type (MIME Sniffing, 4.6):
+ * text/xml, application/xml, or a subtype ending in +xml.
+ */
+static bool browser_window_is_xml_type(struct hlcache_handle *h)
+{
+	lwc_string *mime = content_get_mime_type(h);
+	const char *s;
+	size_t len;
+	bool xml;
+
+	if (mime == NULL)
+		return false;
+	s = lwc_string_data(mime);
+	len = lwc_string_length(mime);
+	xml = (len == 8 && strncasecmp(s, "text/xml", 8) == 0) ||
+		(len == 15 && strncasecmp(s, "application/xml", 15) == 0) ||
+		(len > 4 && strncasecmp(s + len - 4, "+xml", 4) == 0);
+	lwc_string_unref(mime);
+	return xml;
+}
+
+static void browser_window_xml_message(uint32_t severity, void *ctx,
+		const char *msg, ...)
+{
+	(void) severity;
+	(void) ctx;
+	NSLOG(netsurf, INFO, "xml document: %s", msg);
+}
+
+/* exported interface documented in desktop/browser_private.h */
+struct dom_document *browser_window_get_document(struct browser_window *bw)
+{
+	struct hlcache_handle *h = bw->current_content;
+	dom_xml_parser *parser;
+	dom_document *doc = NULL;
+	const uint8_t *data;
+	size_t size;
+
+	if (h == NULL)
+		return NULL;
+	if (content_get_type(h) == CONTENT_HTML)
+		return html_get_document(h);
+	if (bw->xml_document != NULL)
+		return bw->xml_document;
+	if (!browser_window_is_xml_type(h))
+		return NULL;
+
+	data = content_get_source_data(h, &size);
+	if (data == NULL)
+		return NULL;
+	parser = dom_xml_parser_create(NULL, NULL,
+			browser_window_xml_message, NULL, &doc);
+	if (parser == NULL)
+		return NULL;
+	if (dom_xml_parser_parse_chunk(parser, (unsigned char *) data,
+			size) != DOM_XML_OK ||
+			dom_xml_parser_completed(parser) != DOM_XML_OK) {
+		/* not well-formed: no document (an XML parse error page
+		 * would be one, later) */
+		dom_xml_parser_destroy(parser);
+		if (doc != NULL)
+			dom_node_unref(doc);
+		return NULL;
+	}
+	dom_xml_parser_destroy(parser);
+	bw->xml_document = doc;
+	return doc;
 }
 
 

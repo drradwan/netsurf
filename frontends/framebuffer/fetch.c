@@ -89,6 +89,8 @@ static const char *fetch_filetype(const char *unix_path)
 		return "image/svg";
 	if (2 < l && strcasecmp(unix_path + l - 3, "bmp") == 0)
 		return "image/bmp";
+	if (3 < l && strcasecmp(unix_path + l - 4, ".xml") == 0)
+		return "application/xml";
 	return "text/html";
 }
 

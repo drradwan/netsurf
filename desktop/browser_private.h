@@ -245,6 +245,9 @@ struct browser_window {
 	struct dom_node *iframe_node;
 	/** the address an iframe was last sent to, to tell a new src */
 	struct nsurl *iframe_url;
+	/** the document of current_content when that is XML but not HTML
+	 * (an SVG file in a frame), parsed when first asked for */
+	struct dom_document *xml_document;
 
 	/** [cols * rows] children */
 	struct browser_window *children;
@@ -425,5 +428,15 @@ typedef nserror (*browser_window_query_callback)(bool proceed, void *pw);
  * \param bw The browser window to cause to navigate
  */
 nserror browser_window__reload_current_parameters(struct browser_window *bw);
+
+/**
+ * The document a browser window shows: its HTML content's, or one parsed
+ * from an XML content's source (an SVG file in a frame).
+ *
+ * \param bw The browser window
+ * \return The document, which the window keeps (no reference given), or
+ *         NULL when its content is not a document
+ */
+struct dom_document *browser_window_get_document(struct browser_window *bw);
 
 #endif
