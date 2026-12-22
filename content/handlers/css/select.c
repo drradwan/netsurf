@@ -1998,7 +1998,7 @@ css_error node_is_lang(void *pw, void *node,
 			break;
 		}
 
-		dom_element_parent_node(n, (struct dom_element **) &parent);
+		dom_element_parent_node((dom_element *) n, (struct dom_element **) &parent);
 		dom_node_unref(n);
 		n = parent;
 	}
