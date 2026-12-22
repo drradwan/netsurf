@@ -23,6 +23,7 @@
  */
 
 #include <string.h>
+#include <strings.h>
 
 #include "utils/config.h"
 #include "utils/utils.h"
@@ -877,6 +878,19 @@ dom_default_action_finished_cb(struct dom_event *evt, void *pw)
 }
 
 
+static bool is_media(dom_node *node)
+{
+	dom_string *name = NULL;
+	bool media;
+
+	if (dom_node_get_node_name(node, &name) != DOM_NO_ERR || name == NULL)
+		return false;
+	media = strcasecmp(dom_string_data(name), "video") == 0 ||
+			strcasecmp(dom_string_data(name), "audio") == 0;
+	dom_string_unref(name);
+	return media;
+}
+
 /* exported interface documented in html/dom_event.h */
 bool html_wants_mutation(dom_mutation_what what, struct dom_node *target,
 		void *pw)
@@ -901,6 +915,9 @@ bool html_wants_mutation(dom_mutation_what what, struct dom_node *target,
 		return type == DOM_ELEMENT_NODE;
 
 	case DOM_MUTATION_OF_ATTRIBUTE:
+		/* the src of media loads it, shown or not */
+		return html_follows_changes(htmlc) || is_media(target);
+
 	case DOM_MUTATION_OF_TEXT:
 		return html_follows_changes(htmlc);
 
