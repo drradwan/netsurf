@@ -18,6 +18,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -117,6 +118,88 @@ static inline void group_move_point(int *x, int *y)
 		*x -= group->tx0;
 		*y -= group->ty0;
 	}
+}
+
+
+/* The groups are after the plotters that use them for what is not opaque */
+static nserror framebuffer_plot_group_opacity_start(
+		const struct redraw_context *ctx, const struct rect *area,
+		unsigned int opacity);
+static nserror framebuffer_plot_group_opacity_end(
+		const struct redraw_context *ctx);
+
+/**
+ * Blend a colour over what is in a rectangle
+ *
+ * \param rect  in the coordinates of the current surface
+ * \param c     a colour with an opacity
+ * \return false if the surface has another format
+ */
+static bool fill_blended(const nsfb_bbox_t *rect, colour c)
+{
+	/* 0 to 256, so that opaque is all of it */
+	uint32_t weight = colour_opacity(c) + (colour_opacity(c) >> 7);
+	const uint8_t bytes[4] = { c >> 16, c >> 8, c, 0 };
+	enum nsfb_format_e format;
+	nsfb_bbox_t clip;
+	uint32_t source, even, odd;
+	uint8_t *ptr;
+	int linelen, x, y, x0, y0, x1, y1;
+
+	nsfb_get_geometry(nsfb, NULL, NULL, &format);
+	if (format != NSFB_FMT_XRGB8888)
+		return false;
+	nsfb_plot_get_clip(nsfb, &clip);
+	x0 = rect->x0 > clip.x0 ? rect->x0 : clip.x0;
+	y0 = rect->y0 > clip.y0 ? rect->y0 : clip.y0;
+	x1 = rect->x1 < clip.x1 ? rect->x1 : clip.x1;
+	y1 = rect->y1 < clip.y1 ? rect->y1 : clip.y1;
+
+	nsfb_get_buffer(nsfb, &ptr, &linelen);
+	/* The bytes of a pixel are blended alike, in whichever order the
+	 * machine has them */
+	memcpy(&source, bytes, sizeof(source));
+	even = (source & 0xff00ff) * weight;
+	odd = ((source >> 8) & 0xff00ff) * weight;
+	weight = 256 - weight;
+	for (y = y0; y < y1; y++) {
+		uint32_t *row = (uint32_t *)(ptr + y * linelen);
+
+		for (x = x0; x < x1; x++) {
+			uint32_t t = row[x];
+
+			row[x] = (((even + (t & 0xff00ff) * weight) >> 8) &
+					0xff00ff) |
+				((odd + ((t >> 8) & 0xff00ff) * weight) &
+					0xff00ff00);
+		}
+	}
+	return true;
+}
+
+/**
+ * Have what is drawn next blended if its colour is not opaque
+ *
+ * \param c        Made opaque
+ * \param started  Updated with whether a group is to be ended
+ * \return false if nothing of it shows
+ */
+static bool start_blending(const struct redraw_context *ctx,
+		const struct rect *area, colour *c, bool *started)
+{
+	unsigned int opacity = colour_opacity(*c);
+	nserror res;
+
+	*started = false;
+	*c &= 0xffffff;
+	if (opacity == 255)
+		return true;
+	if (opacity == 0)
+		return false;
+	res = framebuffer_plot_group_opacity_start(ctx, area, opacity);
+	*started = res == NSERROR_OK;
+	/* It is outside of the clip rectangle */
+	return res != NSERROR_INVALID;
 }
 
 
@@ -226,8 +309,21 @@ framebuffer_plot_line(const struct redraw_context *ctx,
 		const plot_style_t *style,
 		const struct rect *line)
 {
+	int half = plot_style_fixed_to_int(style->stroke_width) / 2 + 1;
+	struct rect area = {
+		.x0 = (line->x0 < line->x1 ? line->x0 : line->x1) - half,
+		.y0 = (line->y0 < line->y1 ? line->y0 : line->y1) - half,
+		.x1 = (line->x0 < line->x1 ? line->x1 : line->x0) + half + 1,
+		.y1 = (line->y0 < line->y1 ? line->y1 : line->y0) + half + 1
+	};
+	colour stroke = style->stroke_colour;
 	nsfb_bbox_t rect;
 	nsfb_plot_pen_t pen;
+	bool blended = false;
+
+	if (style->stroke_type != PLOT_OP_TYPE_NONE &&
+			start_blending(ctx, &area, &stroke, &blended) == false)
+		return NSERROR_OK;
 
 	rect.x0 = line->x0;
 	rect.y0 = line->y0;
@@ -247,12 +343,12 @@ framebuffer_plot_line(const struct redraw_context *ctx,
 			pen.stroke_type = NFSB_PLOT_OPTYPE_SOLID;
 		}
 
-		pen.stroke_colour = style->stroke_colour;
+		pen.stroke_colour = stroke;
 		pen.stroke_width = plot_style_fixed_to_int(style->stroke_width);
 		nsfb_plot_line(nsfb, &rect, &pen);
 	}
 
-	return NSERROR_OK;
+	return blended ? framebuffer_plot_group_opacity_end(ctx) : NSERROR_OK;
 }
 
 
@@ -284,7 +380,9 @@ framebuffer_plot_rectangle(const struct redraw_context *ctx,
 	rect.y1 = nsrect->y1;
 	group_move_bbox(&rect);
 
-	if (style->fill_type != PLOT_OP_TYPE_NONE) {
+	if (style->fill_type != PLOT_OP_TYPE_NONE &&
+			(colour_opacity(style->fill_colour) == 255 ||
+			fill_blended(&rect, style->fill_colour) == false)) {
 		nsfb_plot_rectangle_fill(nsfb, &rect, style->fill_colour);
 	}
 
@@ -327,7 +425,19 @@ framebuffer_plot_polygon(const struct redraw_context *ctx,
 {
 	const int *points = p;
 	int *moved = NULL;
-	bool plotted;
+	colour fill = style->fill_colour;
+	struct rect area = { INT_MAX, INT_MAX, INT_MIN, INT_MIN };
+	bool plotted, blended;
+	unsigned int k;
+
+	for (k = 0; k < n; k++) {
+		if (p[k * 2] < area.x0) area.x0 = p[k * 2];
+		if (p[k * 2] >= area.x1) area.x1 = p[k * 2] + 1;
+		if (p[k * 2 + 1] < area.y0) area.y0 = p[k * 2 + 1];
+		if (p[k * 2 + 1] >= area.y1) area.y1 = p[k * 2 + 1] + 1;
+	}
+	if (start_blending(ctx, &area, &fill, &blended) == false)
+		return NSERROR_OK;
 
 	if (fb_group_depth > 0) {
 		const struct fb_group *group = &fb_groups[fb_group_depth - 1];
@@ -335,6 +445,8 @@ framebuffer_plot_polygon(const struct redraw_context *ctx,
 
 		moved = malloc(n * 2 * sizeof(int));
 		if (moved == NULL) {
+			if (blended)
+				framebuffer_plot_group_opacity_end(ctx);
 			return NSERROR_NOMEM;
 		}
 		for (i = 0; i < n; i++) {
@@ -344,8 +456,10 @@ framebuffer_plot_polygon(const struct redraw_context *ctx,
 		points = moved;
 	}
 
-	plotted = nsfb_plot_polygon(nsfb, points, n, style->fill_colour);
+	plotted = nsfb_plot_polygon(nsfb, points, n, fill);
 	free(moved);
+	if (blended)
+		framebuffer_plot_group_opacity_end(ctx);
 
 	if (!plotted) {
 		return NSERROR_INVALID;
@@ -544,8 +658,12 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 	FT_BitmapGlyph bglyph;
 	nsfb_bbox_t loc;
 
+	unsigned int opacity = colour_opacity(fstyle->foreground);
+	uint8_t *faded = NULL;
+	size_t faded_size = 0;
+
 	/* color: transparent */
-	if (fstyle->foreground == NS_TRANSPARENT)
+	if (fstyle->foreground == NS_TRANSPARENT || opacity == 0)
 		return NSERROR_OK;
 
 	group_move_point(&x, &y);
@@ -574,9 +692,27 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 					     bglyph->bitmap.pitch,
 					     fstyle->foreground);
 			} else {
+			    const uint8_t *shape = bglyph->bitmap.buffer;
+			    size_t size = (size_t)abs(bglyph->bitmap.pitch) *
+					    bglyph->bitmap.rows, i;
+
+			    /* The glyph is kept for others */
+			    if (opacity < 255 && size > faded_size) {
+				    uint8_t *more = realloc(faded, size);
+
+				    if (more == NULL)
+					    break;
+				    faded = more;
+				    faded_size = size;
+			    }
+			    if (opacity < 255) {
+				    for (i = 0; i < size; i++)
+					    faded[i] = shape[i] * opacity / 255;
+				    shape = faded;
+			    }
 			    nsfb_plot_glyph8(nsfb,
 					     &loc,
-					     bglyph->bitmap.buffer,
+					     shape,
 					     bglyph->bitmap.pitch,
 					     fstyle->foreground);
 			}
@@ -584,6 +720,7 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 		x += glyph->advance.x >> 16;
 
 	}
+	free(faded);
 	return NSERROR_OK;
 
 }

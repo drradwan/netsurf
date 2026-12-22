@@ -38,6 +38,12 @@
 /** Transparent colour value. */
 #define NS_TRANSPARENT 0x01000000
 
+/**
+ * The opacity of a colour, 0 to 255: its top byte has what is left to 255, as
+ * nscss_color_to_ns() writes it, so that a plain 0xBBGGRR is opaque
+ */
+#define colour_opacity(c) (255 - (((c) >> 24) & 0xff))
+
 /** 22:10 fixed point */
 #define PLOT_STYLE_RADIX (10)
 

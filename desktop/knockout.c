@@ -530,7 +530,18 @@ knockout_plot_rectangle(const struct redraw_context *ctx,
 	int kx0, ky0, kx1, ky1;
 	nserror res = NSERROR_OK;
 
-	if (pstyle->fill_type != PLOT_OP_TYPE_NONE) {
+	if (pstyle->fill_type != PLOT_OP_TYPE_NONE &&
+			colour_opacity(pstyle->fill_colour) < 255) {
+		/* What is below shows through, so that nothing is knocked out,
+		 * and it is not either, being drawn over that in one piece */
+		knockout_entries[knockout_entry_cur].data.rectangle.r = *rect;
+		knockout_entries[knockout_entry_cur].data.rectangle.plot_style = *pstyle;
+		knockout_entries[knockout_entry_cur].data.rectangle.plot_style.stroke_type = PLOT_OP_TYPE_NONE;
+		knockout_entries[knockout_entry_cur].type = KNOCKOUT_PLOT_RECTANGLE;
+		if (++knockout_entry_cur >= KNOCKOUT_ENTRIES) {
+			res = knockout_plot_flush(ctx);
+		}
+	} else if (pstyle->fill_type != PLOT_OP_TYPE_NONE) {
 		/* filled draw */
 
 		/* get our bounds */
@@ -1055,7 +1066,7 @@ bool knockout_plot_end(const struct redraw_context *ctx)
 {
 	/* only output when we've finished any nesting */
 	if (--nested_depth == 0) {
-		return knockout_plot_flush(ctx);
+		return knockout_plot_flush(ctx) == NSERROR_OK;
 	}
 
 	assert(nested_depth > 0);

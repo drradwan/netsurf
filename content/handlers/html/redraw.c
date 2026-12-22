@@ -99,6 +99,19 @@ bool html_redraw_debug = false;
 
 
 
+/** The colour of a page whose background may not be opaque: it is on white */
+static colour over_white(colour c)
+{
+	unsigned int opacity = colour_opacity(c), shift;
+	colour result = 0;
+
+	for (shift = 0; shift < 24; shift += 8)
+		result |= ((((c >> shift) & 0xff) * opacity +
+				255 * (255 - opacity)) / 255) << shift;
+	return result;
+}
+
+
 /**
  * Draw a CONTENT_HTML using the current set of plotters (plot).
  *
@@ -149,7 +162,8 @@ bool html_redraw(struct content *c, struct content_redraw_data *data,
 		result = (ctx->plot->clip(ctx, clip) == NSERROR_OK);
 
 		if (html->background_colour != NS_TRANSPARENT)
-			pstyle_fill_bg.fill_colour = html->background_colour;
+			pstyle_fill_bg.fill_colour = over_white(
+					html->background_colour);
 
 		result &= (ctx->plot->rectangle(ctx, &pstyle_fill_bg, clip) == NSERROR_OK);
 

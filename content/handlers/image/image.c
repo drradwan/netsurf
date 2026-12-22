@@ -137,6 +137,8 @@ bool image_bitmap_plot(struct bitmap *bitmap,
 			if (guit->bitmap->get_opaque(bitmap) ||
 			    ((fill_style.fill_colour & 0xff000000) == 0xff000000)) {
 
+				/* a colour is opaque without a top byte */
+				fill_style.fill_colour &= 0xffffff;
 				area = *clip;
 
 				if (data->repeat_x != true) {

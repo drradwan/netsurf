@@ -82,7 +82,7 @@ fb_text_font_style(fbtk_widget_t *widget, int *font_height, int *padding,
 	font_style->weight = 400;
 	font_style->flags = FONTF_NONE;
 	font_style->background = widget->bg;
-	font_style->foreground = widget->fg;
+	font_style->foreground = widget->fg & 0xffffff; /* opaque */
 }
 
 /** Text redraw callback.

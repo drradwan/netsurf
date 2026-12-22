@@ -282,7 +282,7 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 			 */
 			if ((r.x0 >= r.x1) ||
 			    (r.y0 >= r.y1) ||
-			    (nscss_color_is_transparent(bgcol) == false) ||
+			    (bgcol >> 24) == 0xff ||
 			    ((clip_box->background != NULL) &&
 			     content_get_opaque(clip_box->background)))
 				continue;
@@ -294,7 +294,10 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 		if (nscss_color_is_transparent(bgcol) == false) {
 			*background_colour = nscss_color_to_ns(bgcol);
 			pstyle_fill_bg.fill_colour = *background_colour;
-			if (plot_colour) {
+			/* That of the page is in what the page is cleared to:
+			 * once is enough if it is not opaque */
+			if (plot_colour && (box->parent != NULL ||
+					(bgcol >> 24) == 0xff)) {
 				res = ctx->plot->rectangle(ctx, &pstyle_fill_bg, &r);
 				if (res != NSERROR_OK) {
 					return false;
