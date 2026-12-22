@@ -1304,10 +1304,7 @@ static void html_lay_out(html_content *htmlc, int width, int height)
 		layout->margin[BOTTOM];
 
 	/* if boxes overflow right or bottom edge, expand to contain it */
-	if (c->width < layout->x + layout->descendant_x1)
-		c->width = layout->x + layout->descendant_x1;
-	if (c->height < layout->y + layout->descendant_y1)
-		c->height = layout->y + layout->descendant_y1;
+	html_page_end(layout, layout->x, layout->y, &c->width, &c->height);
 
 	selection_reinit(htmlc->sel);
 

@@ -714,7 +714,7 @@ static int minimum_width(const struct grid_ctx *ctx, const struct item *item)
 		return content;
 
 	if (css_computed_min_width_is_auto(box->style) == false ||
-			css_computed_overflow_x(box->style) !=
+			box_overflow_x(box) !=
 				CSS_OVERFLOW_VISIBLE) {
 		calculate_mbp_width(&ctx->content->unit_len_ctx, box->style,
 				LEFT, true, true, true, &fixed, &frac);

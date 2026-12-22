@@ -98,4 +98,15 @@ void html_was_scrolled(struct html_content *c, struct box *box);
 /** Forget what is yet to be told of scrolling */
 void html_scroll_events_free(struct html_content *c);
 
+/**
+ * Move the ends of the page to what a box and all in it reach
+ *
+ * What is fixed is no part of what scrolls (CSS Overflow 3, 2.2), so this is
+ * not by the box's descendant_x1, which has all that is to be drawn.
+ *
+ * \param x, y    The place of the box in the page
+ * \param x1, y1  Updated
+ */
+void html_page_end(const struct box *box, int x, int y, int *x1, int *y1);
+
 #endif

@@ -622,6 +622,7 @@ layout_minmax_line(struct box *first,
 		NSLOG(layout, DEBUG, "%p: min %i, max %i", b, min, max);
 
 		if (b->type == BOX_BR) {
+			*line_has_height = true;
 			b = b->next;
 			break;
 		}
@@ -644,12 +645,14 @@ layout_minmax_line(struct box *first,
 
 		if (b->type == BOX_INLINE_BLOCK || b->type == BOX_INLINE_FLEX) {
 			layout_minmax_block(b, font_func, content);
+			if (b->style != NULL && lh__box_is_absolute(b))
+				continue;	/* not on the line */
 			if (min < b->min_width)
 				min = b->min_width;
 			max += b->max_width;
 
-			if (b->flags & HAS_HEIGHT)
-				*line_has_height = true;
+			/* however low, it makes a line */
+			*line_has_height = true;
 			continue;
 		}
 
@@ -670,7 +673,9 @@ layout_minmax_line(struct box *first,
 						&fixed, &frac);
 			if (0 < fixed)
 				max += fixed;
-			*line_has_height = true;
+			/* empty ones make no line: see layout_has_no_line() */
+			if (fixed != 0 || frac != 0)
+				*line_has_height = true;
 			/* \todo  update min width, consider fractional extra */
 		} else if (b->type == BOX_INLINE_END) {
 			int max_before = max;
@@ -696,7 +701,8 @@ layout_minmax_line(struct box *first,
 				max += b->space;
 			}
 
-			*line_has_height = true;
+			if (fixed != 0 || frac != 0)
+				*line_has_height = true;
 			continue;
 		}
 
@@ -1343,6 +1349,82 @@ static void layout_minmax_block(
 }
 
 
+/** Whether an inline box, or its end, has width of its own on some side */
+static bool has_side(const css_unit_ctx *unit_len_ctx, const struct box *box)
+{
+	int fixed = 0;
+	float frac = 0;
+
+	if (box->style == NULL)
+		return false;
+	/* the end has the right side of its inline box */
+	if (box->type == BOX_INLINE)
+		calculate_mbp_width(unit_len_ctx, box->style, LEFT,
+				true, true, true, &fixed, &frac);
+	if (box->type == BOX_INLINE_END || box->inline_end == NULL)
+		calculate_mbp_width(unit_len_ctx, box->type == BOX_INLINE_END &&
+				box->inline_end != NULL ?
+				box->inline_end->style : box->style, RIGHT,
+				true, true, true, &fixed, &frac);
+	return fixed != 0 || frac != 0;
+}
+
+/**
+ * Whether nothing in an inline container makes a line
+ *
+ * Inline boxes without text, margins, padding or borders do not; what floats
+ * or is positioned is not in the line (CSS 2.1 9.4.2).
+ */
+static bool layout_has_no_line(const css_unit_ctx *unit_len_ctx,
+		const struct box *inline_container)
+{
+	const struct box *c;
+
+	if (inline_container->parent->gadget != NULL)
+		return false;
+	for (c = inline_container->children; c != NULL; c = c->next) {
+		if (lh__box_is_float_box(c) || (c->type == BOX_TEXT &&
+				c->length == 0))
+			continue;
+		if (c->type == BOX_INLINE_BLOCK && c->style != NULL &&
+				lh__box_is_absolute(c))
+			continue;
+		if ((c->type != BOX_INLINE && c->type != BOX_INLINE_END) ||
+				c->text != NULL || c->gadget != NULL ||
+				lh__box_is_replace(c) ||
+				has_side(unit_len_ctx, c))
+			return false;
+	}
+	return true;
+}
+
+/** Whether margins collapse through an inline container */
+static bool layout_margins_go_through(const css_unit_ctx *unit_len_ctx,
+		const struct box *inline_container)
+{
+	const struct box *c;
+
+	for (c = inline_container->children; c != NULL; c = c->next) {
+		if (lh__box_is_float_box(c))
+			return false;	/* it is placed below the margin */
+	}
+	return layout_has_no_line(unit_len_ctx, inline_container);
+}
+
+/** Whether the margins in a block do not reach its own bottom margin */
+static bool closed_below(const struct box *box)
+{
+	css_fixed height = 0;
+	css_unit unit = CSS_UNIT_PX;
+
+	return box->padding[BOTTOM] != 0 || box->border[BOTTOM].width != 0 ||
+			box->type != BOX_BLOCK ||
+			box_overflow_y(box) != CSS_OVERFLOW_VISIBLE ||
+			(box->style != NULL && css_computed_height(box->style,
+				&height, &unit) == CSS_HEIGHT_SET &&
+				unit != CSS_UNIT_PCT && height > 0);
+}
+
 /**
  * Find next block that current margin collapses to.
  *
@@ -1393,25 +1475,31 @@ layout_next_margin_block(
 
 			/* Check whether box is the box current margin collapses
 			 * to */
-			if (box->flags & MAKE_HEIGHT ||
+			if ((box->type != BOX_BLOCK &&
+					(box->flags & MAKE_HEIGHT) != 0) ||
+					(box->type == BOX_BLOCK &&
+					(box->children == NULL || box->object) &&
+					((box->flags & MAKE_HEIGHT) != 0 ||
+					closed_below(box))) ||
 					box->type == BOX_FLEX ||
 					box->border[TOP].width ||
 					box->padding[TOP] ||
 					(box->style &&
-					css_computed_overflow_y(box->style) !=
+					box_overflow_y(box) !=
 					CSS_OVERFLOW_VISIBLE) ||
 					(box->type == BOX_INLINE_CONTAINER &&
-					!box_is_first_child(box))) {
+					!layout_margins_go_through(unit_len_ctx,
+						box))) {
 				/* Collapse to this box; return it */
 				return box;
 			}
 		}
 
 
-		/* Find next box */
+		/* Find next box: not one in what is positioned */
 		if (box->type == BOX_BLOCK && !box->object && box->children &&
-				box->style &&
-				css_computed_overflow_y(box->style) ==
+				box->style && !lh__box_is_absolute(box) &&
+				box_overflow_y(box) ==
 				CSS_OVERFLOW_VISIBLE) {
 			/* Down into children. */
 			box = box->children;
@@ -1431,6 +1519,9 @@ layout_next_margin_block(
 							-box->margin[BOTTOM];
 
 					box = box->parent;
+					if (box != block &&
+							closed_below(box))
+						return box;
 				} while (box != block && !box->next);
 
 				if (box == block) {
@@ -1755,8 +1846,8 @@ static void layout_block_add_scrollbar(struct box *box, int which)
 	if (box->style == NULL)
 		return;
 
-	overflow_x = css_computed_overflow_x(box->style);
-	overflow_y = css_computed_overflow_y(box->style);
+	overflow_x = box_overflow_x(box);
+	overflow_y = box_overflow_y(box);
 
 	if (which == BOTTOM &&
 			(overflow_x == CSS_OVERFLOW_SCROLL ||
@@ -1885,8 +1976,8 @@ bool layout_table(
 						c->style, 0, 0, 0, 0, 0, 0,
 						0, c->padding, c->border);
 
-				overflow_x = css_computed_overflow_x(c->style);
-				overflow_y = css_computed_overflow_y(c->style);
+				overflow_x = box_overflow_x(c);
+				overflow_y = box_overflow_y(c);
 
 				if (overflow_x == CSS_OVERFLOW_SCROLL ||
 						overflow_x ==
@@ -3037,7 +3128,7 @@ static int layout_inline_block_baseline(const struct box *d)
 	int r;
 
 	if (d->style != NULL &&
-			css_computed_overflow_y(d->style) ==
+			box_overflow_y(d) ==
 					CSS_OVERFLOW_VISIBLE &&
 			d->object == NULL && d->gadget == NULL &&
 			layout_block_baseline(d, &r))
@@ -3065,7 +3156,7 @@ static int layout_block_baseline(const struct box *box, int *baseline)
 						CSS_POSITION_ABSOLUTE ||
 				css_computed_position(c->style) ==
 						CSS_POSITION_FIXED ||
-				css_computed_overflow_y(c->style) !=
+				box_overflow_y(c) !=
 						CSS_OVERFLOW_VISIBLE)
 			continue;
 		if (layout_block_baseline(c, &r)) {
@@ -4070,41 +4161,89 @@ layout_line(struct box *first,
 
 
 /**
- * Whether nothing in an inline container makes a line, once it is laid out
+ * Blocks that margins collapse through, and how far down each is
  *
- * Inline boxes without text, margins, padding or borders do not; what floats
- * or is positioned is not in the line (CSS 2.1 9.4.2).
+ * The margins are applied below such a block, but its own place is where it were
+ * if it had a border: after the margins above it and its own (CSS 2.1 8.3.1).
+ * It shows by what is positioned in it. It is moved there once all is laid out,
+ * as those after it are placed by where it was.
  */
-static bool layout_has_no_line(const struct box *inline_container)
-{
-	const struct box *c;
+struct shifts {
+	struct shift {
+		struct box *box;
+		int down;	/**< From where the margins began */
+	} *shift;
+	size_t n, size;
+};
 
-	if (inline_container->parent->gadget != NULL)
-		return false;
-	for (c = inline_container->children; c != NULL; c = c->next) {
-		if (lh__box_is_float_box(c) || (c->type == BOX_TEXT &&
-				c->length == 0))
-			continue;
-		if (c->type == BOX_INLINE_BLOCK && c->style != NULL &&
-				(css_computed_position(c->style) ==
-					CSS_POSITION_ABSOLUTE ||
-				css_computed_position(c->style) ==
-					CSS_POSITION_FIXED))
-			continue;
-		if ((c->type != BOX_INLINE && c->type != BOX_INLINE_END) ||
-				c->text != NULL || c->gadget != NULL ||
-				lh__box_is_replace(c))
-			return false;
-		/* the end has the right side of its inline box */
-		if ((c->type == BOX_INLINE && (c->margin[LEFT] != 0 ||
-				c->padding[LEFT] != 0 ||
-				c->border[LEFT].width != 0)) ||
-				c->margin[RIGHT] != 0 ||
-				c->padding[RIGHT] != 0 ||
-				c->border[RIGHT].width != 0)
-			return false;
+/** \param down  The margins above, with that of the box */
+static void shifts_add(struct shifts *s, struct box *box, int down)
+{
+	if ((box->parent->flags & SHIFTED) != 0) {
+		/* It stays in the corner of the one it is in, down which its
+		 * margins go too */
+		s->shift[s->n - 1].down = down;
+	} else {
+		if (down == 0)
+			return;
+		if (s->n == s->size) {
+			size_t size = s->size * 2 + 8;
+			struct shift *more = realloc(s->shift,
+					size * sizeof(*more));
+
+			if (more == NULL)
+				return;
+			s->shift = more;
+			s->size = size;
+		}
+		s->shift[s->n].box = box;
+		s->shift[s->n++].down = down;
 	}
-	return true;
+	box->flags |= SHIFTED;
+}
+
+/** Margins are applied to a box */
+static void shifts_end(struct shifts *s, const struct box *box)
+{
+	/** \todo The place and height of what it is in, which has no height
+	 * but margins: an empty flex container in a block */
+	if ((box->parent->flags & SHIFTED) != 0)
+		s->shift[s->n - 1].down = 0;
+}
+
+/** Move them, and free the list */
+static void shifts_apply(struct shifts *s)
+{
+	size_t i;
+
+	for (i = 0; i < s->n; i++) {
+		struct box *top = s->shift[i].box, *box = top;
+
+		top->y += s->shift[i].down;
+		while (box != NULL) {
+			struct box *next = (box->flags & SHIFTED) != 0 ?
+					box->children : NULL;
+
+			box->flags &= ~SHIFTED;
+			while (next == NULL && box != top) {
+				next = box->next;
+				box = box->parent;
+			}
+			box = next;
+		}
+	}
+	free(s->shift);
+	s->shift = NULL;
+	s->n = s->size = 0;
+}
+
+/** Collapse a margin with others */
+static void add_margin(int margin, int *pos, int *neg)
+{
+	if (*pos < margin)
+		*pos = margin;
+	else if (*neg < -margin)
+		*neg = -margin;
 }
 
 /**
@@ -4176,7 +4315,8 @@ static bool layout_inline_container(struct box *inline_container, int width,
 		first_line = false;
 	}
 
-	if (has_text_children == false && layout_has_no_line(inline_container))
+	if (has_text_children == false && layout_has_no_line(&content->unit_len_ctx,
+				inline_container))
 		y = 0;
 	inline_container->width = maxwidth;
 	inline_container->height = y;
@@ -4199,6 +4339,9 @@ bool layout_block_context(
 	int lm, rm;
 	struct box *margin_collapse = NULL;
 	bool in_margin = false;
+	int above_pos = 0, above_neg = 0; /* of those not applied, the ones
+					   * above the current box */
+	struct shifts shifts = { NULL, 0, 0 };
 	css_fixed gadget_size;
 	css_unit gadget_unit; /* Checkbox / radio buttons */
 
@@ -4321,8 +4464,8 @@ bool layout_block_context(
 
 		/* Find box's overflow properties */
 		if (box->style) {
-			overflow_x = css_computed_overflow_x(box->style);
-			overflow_y = css_computed_overflow_y(box->style);
+			overflow_x = box_overflow_x(box);
+			overflow_y = box_overflow_y(box);
 		}
 
 		/* Blocks establishing a block formatting context get minimum
@@ -4399,7 +4542,7 @@ bool layout_block_context(
 			}
 			if (!layout_table(box, box->parent->width - lm - rm,
 					content))
-				return false;
+				goto failed;
 			layout_solve_width(box, box->parent->width, box->width,
 					lm, rm, -1, -1);
 		}
@@ -4420,7 +4563,8 @@ bool layout_block_context(
 		     box->type == BOX_FLEX ||
 		     box->type == BOX_TABLE ||
 		     (box->type == BOX_INLINE_CONTAINER &&
-		      !box_is_first_child(box)) ||
+		      !layout_margins_go_through(&content->unit_len_ctx,
+				box)) ||
 		     margin_collapse == box) &&
 		    in_margin == true) {
 			/* Margin goes above this box. */
@@ -4430,6 +4574,14 @@ bool layout_block_context(
 			/* Current margin has been applied. */
 			in_margin = false;
 			max_pos_margin = max_neg_margin = 0;
+		}
+
+		if (in_margin == false) {
+			shifts_end(&shifts, box);
+			above_pos = above_neg = 0;
+		} else if (box->type == BOX_BLOCK) {
+			add_margin(box->margin[TOP], &above_pos, &above_neg);
+			shifts_add(&shifts, box, above_pos - above_neg);
 		}
 
 		/* Handle clearance */
@@ -4449,7 +4601,7 @@ bool layout_block_context(
 
 			if (box->type == BOX_FLEX) {
 				if (!layout_flex(box, box->width, content)) {
-					return false;
+					goto failed;
 				}
 			} else {
 				layout_block_context(box,
@@ -4481,13 +4633,13 @@ bool layout_block_context(
 		/* Layout (except tables). */
 		if (box->object) {
 			if (!layout_block_object(box))
-				return false;
+				goto failed;
 
 		} else if (box->type == BOX_INLINE_CONTAINER) {
 			box->width = box->parent->width;
 			if (!layout_inline_container(box, box->width, block,
 					cx, cy, content))
-				return false;
+				goto failed;
 
 		} else if (box->type == BOX_TABLE) {
 			/* Move down to avoid floats if necessary. */
@@ -4534,9 +4686,12 @@ bool layout_block_context(
 				box->children) {
 			/* Down into children. */
 
-			if (box == margin_collapse) {
+			if (box == margin_collapse &&
+					(box->padding[TOP] != 0 ||
+					box->border[TOP].width != 0)) {
 				/* Current margin collapsed though to this box.
-				 * Unset margin_collapse. */
+				 * Unset margin_collapse. If the box is open
+				 * above, the margin has that of all in it. */
 				margin_collapse = NULL;
 			}
 
@@ -4578,18 +4733,29 @@ bool layout_block_context(
 					max_pos_margin = box->margin[BOTTOM];
 				else if (max_neg_margin < -box->margin[BOTTOM])
 					max_neg_margin = -box->margin[BOTTOM];
+				add_margin(box->margin[BOTTOM], &above_pos,
+						&above_neg);
 
 				box = box->parent;
 				if (box == block)
 					break;
 
-				/* Margin is invalidated if this is a box
-				 * margins can't collapse through. */
-				if (box->type == BOX_BLOCK &&
-						box->flags & MAKE_HEIGHT) {
+				if (box->height != AUTO ||
+						closed_below(box)) {
+					/* What is below does not collapse with
+					 * margins in it: they make it higher,
+					 * if its height is not given */
+					if (box->height == AUTO &&
+							box != margin_collapse) {
+						y += max_pos_margin -
+								max_neg_margin;
+						cy += max_pos_margin -
+								max_neg_margin;
+					}
 					margin_collapse = NULL;
 					in_margin = false;
 					max_pos_margin = max_neg_margin = 0;
+					above_pos = above_neg = 0;
 				}
 
 				if (box->height == AUTO) {
@@ -4639,10 +4805,12 @@ bool layout_block_context(
 			max_pos_margin = box->margin[BOTTOM];
 		else if (max_neg_margin < -box->margin[BOTTOM])
 			max_neg_margin = -box->margin[BOTTOM];
+		add_margin(box->margin[BOTTOM], &above_pos, &above_neg);
 
 		box = box->next;
 		box->y = y;
 	}
+	shifts_apply(&shifts);
 
 	/* Account for bottom margin of last contained block */
 	cy += max_pos_margin - max_neg_margin;
@@ -4666,6 +4834,16 @@ bool layout_block_context(
 		layout_apply_minmax_height(&content->unit_len_ctx, block, NULL);
 	}
 
+	if (block->gadget != NULL && (block->gadget->type == GADGET_SUBMIT ||
+			block->gadget->type == GADGET_RESET ||
+			block->gadget->type == GADGET_BUTTON)) {
+		/* What is in a button is in its middle (HTML 15.5.2) */
+		int room = block->height - (cy - block->padding[TOP]);
+
+		if (room > 1)
+			layout_move_children(block, 0, room / 2);
+	}
+
 	if (block->gadget &&
 			(block->gadget->type == GADGET_TEXTAREA ||
 			block->gadget->type == GADGET_PASSWORD ||
@@ -4685,6 +4863,10 @@ bool layout_block_context(
 	}
 
 	return true;
+
+failed:
+	shifts_apply(&shifts);
+	return false;
 }
 
 /**
@@ -5962,7 +6144,7 @@ layout_get_box_bbox(
 	/* To stop the top of text getting clipped when css line-height is
 	 * reduced, we increase the top of the descendant bbox. */
 	if (box->type == BOX_BLOCK && box->style != NULL &&
-			css_computed_overflow_y(box->style) ==
+			box_overflow_y(box) ==
 					CSS_OVERFLOW_VISIBLE &&
 			box->object == NULL) {
 		css_fixed font_size = 0;
@@ -6008,8 +6190,8 @@ layout_update_descendant_bbox(
 	enum css_overflow_e overflow_y = CSS_OVERFLOW_VISIBLE;
 
 	if (child->style != NULL) {
-		overflow_x = css_computed_overflow_x(child->style);
-		overflow_y = css_computed_overflow_y(child->style);
+		overflow_x = box_overflow_x(child);
+		overflow_y = box_overflow_y(child);
 	}
 
 	/* Get child's border edge */
@@ -6122,9 +6304,9 @@ static void layout_calculate_descendant_bboxes(
 
 		layout_calculate_descendant_bboxes(unit_len_ctx, child);
 
-		if (!(box->style && css_computed_overflow_x(box->style) ==
+		if (!(box->style && box_overflow_x(box) ==
 				CSS_OVERFLOW_HIDDEN &&
-				css_computed_overflow_y(box->style) ==
+				box_overflow_y(box) ==
 				CSS_OVERFLOW_HIDDEN))
 			layout_update_descendant_bbox(unit_len_ctx, box,
 					child, 0, 0);

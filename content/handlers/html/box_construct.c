@@ -714,8 +714,10 @@ construct_element(struct box_construct_ctx *ctx,
 		/* Special case for absolute positioning: make absolute inlines
 		 * into inline block so that the boxes are constructed in an
 		 * inline container as if they were not absolutely positioned.
-		 * Layout expects and handles this. */
-		box->type = box_map[CSS_DISPLAY_INLINE_BLOCK];
+		 * Layout expects and handles this. In a flex container they
+		 * are blocks, which are no items if positioned. */
+		box->type = box__containing_block_is_flex(&props) ? BOX_BLOCK :
+				box_map[CSS_DISPLAY_INLINE_BLOCK];
 	} else if (props.node_is_root) {
 		/* Special case for root element: force it to BLOCK, or the
 		 * rest of the layout will break. */
@@ -752,6 +754,13 @@ construct_element(struct box_construct_ctx *ctx,
 				     box,
 				     convert_children) == false) {
 		return false;
+	}
+	/* Controls are inline blocks to these, whatever their display */
+	if (box__containing_block_is_flex(&props)) {
+		if (box->type == BOX_INLINE_BLOCK)
+			box->type = BOX_BLOCK;
+		else if (box->type == BOX_INLINE_FLEX)
+			box->type = BOX_FLEX;
 	}
 
 	/* Handle the :before pseudo element (an inline's once it is on its
@@ -1100,6 +1109,12 @@ static bool construct_text(struct box_construct_ctx *ctx,
 	err = dom_characterdata_get_data(ctx->n, &content);
 	if (err != DOM_NO_ERR || content == NULL)
 		return false;
+
+	if (dom_string_byte_length(content) == 0) {
+		/* Templates mark places with these; a box would be a flex item */
+		dom_string_unref(content);
+		return true;
+	}
 
 	if (css_computed_white_space(props.parent_style) ==
 			CSS_WHITE_SPACE_NORMAL ||

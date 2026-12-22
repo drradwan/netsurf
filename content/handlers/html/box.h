@@ -96,8 +96,10 @@ typedef enum {
 				 * own ratio goes before it */
 	PENDING_DIM = 1 << 17,	/* REPLACE_DIM until the image comes or fails:
 				 * one side is set, the other is 0 till then */
-	TABLE_CAPTION = 1 << 18	/* a block of display: table-caption; in a
+	TABLE_CAPTION = 1 << 18,	/* a block of display: table-caption; in a
 				 * table, after its row groups (box_normalise) */
+	IS_BODY     = 1 << 19,	/* of <body>: see box_overflow_x() */
+	SHIFTED     = 1 << 20	/* in struct shifts, while laid out */
 } box_flags;
 
 

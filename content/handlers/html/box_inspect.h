@@ -161,6 +161,17 @@ struct box *box_pick_text_box(struct html_content *html, int x, int y, int dir, 
 
 
 /**
+ * The overflow a box is laid out and drawn with
+ *
+ * The scrolling of the root element, or of <body> if the root has none, is the
+ * window's, which has scrollbars of its own; the element itself is as if it
+ * were visible (CSS Overflow 3, 3.3). What they hide stays hidden in them, since
+ * the window's scrolling cannot be turned off.
+ */
+enum css_overflow_e box_overflow_x(const struct box *box);
+enum css_overflow_e box_overflow_y(const struct box *box);
+
+/**
  * Check if layout box is a first child.
  *
  * \param[in] b  Box to check.

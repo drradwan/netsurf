@@ -167,7 +167,7 @@ box_contains_point(const css_unit_ctx *unit_len_ctx,
 		*physically = true;
 		return true;
 	}
-	if ((box->style && css_computed_overflow_x(box->style) ==
+	if ((box->style && box_overflow_x(box) ==
 	     CSS_OVERFLOW_VISIBLE) || !box->style) {
 		if (box->descendant_x0 <= x &&
 		    x < box->descendant_x1) {
@@ -175,7 +175,7 @@ box_contains_point(const css_unit_ctx *unit_len_ctx,
 			return true;
 		}
 	}
-	if ((box->style && css_computed_overflow_y(box->style) ==
+	if ((box->style && box_overflow_y(box) ==
 	     CSS_OVERFLOW_VISIBLE) || !box->style) {
 		if (box->descendant_y0 <= y &&
 		    y < box->descendant_y1) {
@@ -184,6 +184,45 @@ box_contains_point(const css_unit_ctx *unit_len_ctx,
 		}
 	}
 	return false;
+}
+
+
+/** Whether the window scrolls in the place of a box */
+static bool scrolls_as_window(const struct box *box)
+{
+	const struct box *root = box->parent;
+
+	if (root == NULL)
+		return true;
+	return (box->flags & IS_BODY) != 0 && root->parent == NULL &&
+			root->style != NULL &&
+			css_computed_overflow_x(root->style) ==
+					CSS_OVERFLOW_VISIBLE &&
+			css_computed_overflow_y(root->style) ==
+					CSS_OVERFLOW_VISIBLE;
+}
+
+static enum css_overflow_e used_overflow(const struct box *box,
+		enum css_overflow_e computed)
+{
+	return (computed == CSS_OVERFLOW_SCROLL ||
+			computed == CSS_OVERFLOW_AUTO) &&
+			scrolls_as_window(box) ? CSS_OVERFLOW_VISIBLE :
+			computed;
+}
+
+/* Exported function documented in html/box_inspect.h */
+enum css_overflow_e box_overflow_x(const struct box *box)
+{
+	return box->style == NULL ? CSS_OVERFLOW_VISIBLE : used_overflow(box,
+			css_computed_overflow_x(box->style));
+}
+
+/* Exported function documented in html/box_inspect.h */
+enum css_overflow_e box_overflow_y(const struct box *box)
+{
+	return box->style == NULL ? CSS_OVERFLOW_VISIBLE : used_overflow(box,
+			css_computed_overflow_y(box->style));
 }
 
 

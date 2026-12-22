@@ -317,22 +317,10 @@ bool html_element_bounds(html_content *c, dom_node *element,
 	return true;
 }
 
-static enum css_overflow_e overflow_x(const struct box *box)
-{
-	return box->style == NULL ? CSS_OVERFLOW_VISIBLE :
-			css_computed_overflow_x(box->style);
-}
-
-static enum css_overflow_e overflow_y(const struct box *box)
-{
-	return box->style == NULL ? CSS_OVERFLOW_VISIBLE :
-			css_computed_overflow_y(box->style);
-}
-
 /** The room scrollbars take in a box, as html_redraw_box() makes them */
 static void scrollbar_room(const struct box *box, int *right, int *bottom)
 {
-	enum css_overflow_e x = overflow_x(box), y = overflow_y(box);
+	enum css_overflow_e x = box_overflow_x(box), y = box_overflow_y(box);
 
 	*right = *bottom = 0;
 	if (is_wrapper(box) || box->type == BOX_TABLE || box->parent == NULL)
@@ -365,7 +353,7 @@ static void contents_end(const struct box *box, int *x1, int *y1)
 		}
 		if (child->width == UNKNOWN_WIDTH)
 			continue;
-		if (overflow_x(child) == CSS_OVERFLOW_VISIBLE &&
+		if (box_overflow_x(child) == CSS_OVERFLOW_VISIBLE &&
 				child->type != BOX_INLINE &&
 				child->type != BOX_TEXT) {
 			*x1 = max(*x1, x + child->descendant_x1);
@@ -385,6 +373,43 @@ static void contents_end(const struct box *box, int *x1, int *y1)
 		*x1 = max(*x1, child->x + child->descendant_x1);
 		*y1 = max(*y1, child->y + child->descendant_y1);
 	}
+}
+
+/* exported interface documented in html/geometry.h */
+void html_page_end(const struct box *box, int x, int y, int *x1, int *y1)
+{
+	const struct box *child;
+	int in_x1, in_y1;
+
+	if ((x + box->descendant_x1 <= *x1 && y + box->descendant_y1 <= *y1) ||
+			(box->style != NULL && css_computed_position(box->style)
+					== CSS_POSITION_FIXED))
+		return;
+	if (box->object != NULL) {
+		*x1 = max(*x1, x + box->descendant_x1);
+		*y1 = max(*y1, y + box->descendant_y1);
+		return;
+	}
+	*x1 = max(*x1, x + box->padding[LEFT] + box->width +
+			box->padding[RIGHT] + box->border[RIGHT].width);
+	*y1 = max(*y1, y + box->padding[TOP] + box->height +
+			box->padding[BOTTOM] + box->border[BOTTOM].width);
+
+	in_x1 = *x1;
+	in_y1 = *y1;
+	for (child = box->children; child != NULL; child = child->next) {
+		if (is_float(child) == false && child->width != UNKNOWN_WIDTH)
+			html_page_end(child, x + child->x, y + child->y,
+					&in_x1, &in_y1);
+	}
+	for (child = box->float_children; child != NULL;
+	     child = child->next_float)
+		html_page_end(child, x + child->x, y + child->y,
+				&in_x1, &in_y1);
+	if (box_overflow_x(box) == CSS_OVERFLOW_VISIBLE)
+		*x1 = in_x1;
+	if (box_overflow_y(box) == CSS_OVERFLOW_VISIBLE)
+		*y1 = in_y1;
 }
 
 /** Width and height of all that can be scrolled to in a box */
@@ -527,8 +552,8 @@ void html_element_content_size(html_content *c, dom_node *element,
 static bool can_scroll(const struct box *box)
 {
 	return is_wrapper(box) == false && box->type != BOX_TABLE &&
-			(overflow_x(box) != CSS_OVERFLOW_VISIBLE ||
-			overflow_y(box) != CSS_OVERFLOW_VISIBLE);
+			(box_overflow_x(box) != CSS_OVERFLOW_VISIBLE ||
+			box_overflow_y(box) != CSS_OVERFLOW_VISIBLE);
 }
 
 static void scroll_box_to(html_content *c, struct box *box, int x, int y)
@@ -543,9 +568,9 @@ static void scroll_box_to(html_content *c, struct box *box, int x, int y)
 	width -= box->padding[LEFT] + box->width + box->padding[RIGHT] - right;
 	height -= box->padding[TOP] + box->height + box->padding[BOTTOM] -
 			bottom;
-	x = overflow_x(box) == CSS_OVERFLOW_VISIBLE ? 0 :
+	x = box_overflow_x(box) == CSS_OVERFLOW_VISIBLE ? 0 :
 			max(0, min(x, width));
-	y = overflow_y(box) == CSS_OVERFLOW_VISIBLE ? 0 :
+	y = box_overflow_y(box) == CSS_OVERFLOW_VISIBLE ? 0 :
 			max(0, min(y, height));
 	if (x == had_x && y == had_y)
 		return;

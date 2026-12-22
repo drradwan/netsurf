@@ -45,6 +45,7 @@
 #include "html/html.h"
 #include "html/private.h"
 #include "html/box_inspect.h"
+#include "html/form_internal.h"
 #include "html/layout_internal.h"
 
 /** No limit to the size of an item */
@@ -150,10 +151,12 @@ bool layout_item_box(struct box *b, int available_width, int height,
 /* Documented in layout_internal.h */
 bool layout_stretch_item(struct box *b, int height, html_content *content)
 {
-	/* Nothing in a block depends on a height its style does not give, so
+	/* Nothing in a block that is no control depends on a height its style
+	 * does not give, so
 	 * it need not be laid out again: containers in containers would be
 	 * laid out twice as often with each level */
-	if (b->type != BOX_BLOCK &&
+	b->height = height;
+	if ((b->type != BOX_BLOCK || b->gadget != NULL) &&
 			layout_item_box(b, b->width, height, content) == false)
 		return false;
 	b->height = height;
@@ -167,7 +170,10 @@ static bool layout_flex__is_stretched(const struct flex_ctx *ctx,
 	enum css_align_self_e align = lh__box_align_self(ctx->flex, b);
 	css_fixed w, h;
 
-	if (align != CSS_ALIGN_SELF_STRETCH || lh__box_is_replace(b) ||
+	if (align != CSS_ALIGN_SELF_STRETCH || lh__box_is_object(b) ||
+			(b->gadget != NULL &&
+			(b->gadget->type == GADGET_CHECKBOX ||
+			b->gadget->type == GADGET_RADIO)) ||
 			lh__box_size_cross_is_auto(ctx->horizontal, b) ==
 				false ||
 			css_computed_aspect_ratio(b->style, &w, &h) ==
@@ -274,7 +280,7 @@ static bool layout_flex__size_item(struct flex_ctx *ctx,
 		item->max_main = item->max_width < 0 ? UNLIMITED :
 				item->max_width + outer;
 		if (css_computed_min_width_is_auto(b->style) &&
-				css_computed_overflow_x(b->style) ==
+				box_overflow_x(b) ==
 				CSS_OVERFLOW_VISIBLE) {
 			least = b->min_width;
 			if (width != AUTO)
@@ -305,7 +311,7 @@ static bool layout_flex__size_item(struct flex_ctx *ctx,
 				item->max_height + outer;
 		/* What the content of one with a height needs is not known */
 		if (height == AUTO && item->min_height == 0 &&
-				css_computed_overflow_y(b->style) ==
+				box_overflow_y(b) ==
 				CSS_OVERFLOW_VISIBLE)
 			item->min_main = min(b->height + outer,
 					item->max_main);

@@ -764,6 +764,7 @@ box_body(dom_node *n,
 	} else {
 		content->background_colour = nscss_color_to_ns(color);
 	}
+	box->flags |= IS_BODY;
 
 	return true;
 }
@@ -803,7 +804,9 @@ box_button(dom_node *n,
 	box->flags |= IS_REPLACED;
 	gadget->box = box;
 
-	box->type = BOX_INLINE_BLOCK;
+	/* as wide as what is in it, also if it is a block */
+	box->type = box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX ?
+			BOX_INLINE_FLEX : BOX_INLINE_BLOCK;
 
 	/* Just render the contents */
 
