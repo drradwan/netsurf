@@ -60,12 +60,14 @@ bool layout_table(
  *
  * \param[in] flex             table to layout
  * \param[in] available_width  width of containing block
+ * \param[in] height           height given from outside, or AUTO
  * \param[in] content          memory pool for any new boxes
  * \return  true on success, false on memory exhaustion
  */
 bool layout_flex(
 		struct box *flex,
 		int available_width,
+		int height,
 		html_content *content);
 
 /** Layout a grid container, as layout_flex

@@ -2091,7 +2091,10 @@ bool layout_table(
 			if (containing_block && containing_block->style) {
 				css_fixed ignored = 0;
 
-				htype = css_computed_height(
+				htype = (containing_block->flags &
+						HEIGHT_GIVEN) != 0 ?
+						CSS_HEIGHT_SET :
+						css_computed_height(
 						containing_block->style,
 						&ignored, &unit);
 			}
@@ -2632,8 +2635,9 @@ static bool layout_apply_minmax_height(
 
 		/* the viewport, a fixed box's, has no style */
 		if (containing_block && containing_block->style) {
-			htype = css_computed_height(containing_block->style,
-					&value, &unit);
+			htype = (containing_block->flags & HEIGHT_GIVEN) != 0 ?
+					CSS_HEIGHT_SET : css_computed_height(
+					containing_block->style, &value, &unit);
 		}
 
 		/* CSS 2.1 §10.1: containing block for abs/fixed-pos is
@@ -3032,7 +3036,7 @@ static bool layout_float(struct box *b, int width, html_content *content)
 			if (!layout_table(b, width, content))
 				return false;
 		} else {
-			if (!layout_flex(b, width, content))
+			if (!layout_flex(b, width, AUTO, content))
 				return false;
 		}
 		if (b->margin[LEFT] == AUTO)
@@ -4615,7 +4619,7 @@ bool layout_block_context(
 				 is_own_context(box))) {
 
 			if (box->type == BOX_FLEX) {
-				if (!layout_flex(box, box->width, content)) {
+				if (!layout_flex(box, box->width, AUTO, content)) {
 					goto failed;
 				}
 			} else {
@@ -5483,7 +5487,8 @@ layout_absolute(struct box *box,
 {
 	int static_left, static_top;  /* static position */
 	int top, right, bottom, left;
-	int width, height, max_width, min_width;
+	int width, height, max_width, min_width, max_height, min_height;
+	int given = AUTO;	/* the height by top and bottom */
 	int *margin = box->margin;
 	int *padding = box->padding;
 	struct box_border *border = box->border;
@@ -5526,9 +5531,28 @@ layout_absolute(struct box *box,
 	box->float_container = containing_block;
 	layout_find_dimensions(&content->unit_len_ctx, available_width, -1,
 			box, box->style, &width, &height,
-			&max_width, &min_width, 0, 0,
+			&max_width, &min_width, &max_height, &min_height,
 			margin, padding, border);
 	box->float_container = NULL;
+
+	/* What is in the box may be by that height (Position 3, 5.1), so it has
+	 * to be known before; 10.6.4 below comes to the same */
+	if (top != AUTO && bottom != AUTO && height == AUTO &&
+			(box->type == BOX_FLEX ||
+			box->type == BOX_INLINE_FLEX ||
+			((box->type == BOX_BLOCK ||
+			box->type == BOX_INLINE_BLOCK) &&
+			box->object == NULL && box->gadget == NULL &&
+			(box->flags & IFRAME) == 0))) {
+		given = containing_block->height - top - bottom -
+				(margin[TOP] == AUTO ? 0 : margin[TOP]) -
+				(margin[BOTTOM] == AUTO ? 0 : margin[BOTTOM]) -
+				border[TOP].width - padding[TOP] -
+				padding[BOTTOM] - border[BOTTOM].width;
+		if (max_height >= 0 && given > max_height)
+			given = max_height;
+		given = max(given, max(min_height, 0));
+	}
 
 	/* 10.3.7 */
 	NSLOG(layout, DEBUG,
@@ -5716,8 +5740,10 @@ layout_absolute(struct box *box,
 		/** \todo inline ancestors */
 	}
 	box->width = width;
-	box->height = height;
+	box->height = given != AUTO ? given : height;
 
+	if (given != AUTO)
+		box->flags |= HEIGHT_GIVEN;
 	if (box->type == BOX_BLOCK || box->type == BOX_INLINE_BLOCK ||
 			box->object || box->flags & IFRAME) {
 		if (!layout_block_context(box, -1, content))
@@ -5736,10 +5762,11 @@ layout_absolute(struct box *box,
 		/* layout_table also expects the containing block to be
 		 * stored in the float_container field */
 		box->float_container = containing_block;
-		if (!layout_flex(box, width, content))
+		if (!layout_flex(box, width, given, content))
 			return false;
 		box->float_container = NULL;
 	}
+	box->flags &= ~HEIGHT_GIVEN;
 
 	/* 10.6.4 */
 	NSLOG(layout, DEBUG,

@@ -886,8 +886,8 @@ static bool layout_container(struct box *flex, int available_width, int height,
 }
 
 /* Documented in layout_internal.h */
-bool layout_flex(struct box *flex, int available_width,
+bool layout_flex(struct box *flex, int available_width, int height,
 		html_content *content)
 {
-	return layout_container(flex, available_width, AUTO, content);
+	return layout_container(flex, available_width, height, content);
 }
