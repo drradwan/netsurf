@@ -1257,6 +1257,23 @@ int html_object_height(const css_unit_ctx *unit_len_ctx,
 
 
 /* exported interface documented in html/object.h */
+int html_box_object_width(const css_unit_ctx *unit_len_ctx,
+		const struct box *box)
+{
+	return html_image_css_px(html_object_width(unit_len_ctx, box->object),
+			box->image_density);
+}
+
+/* exported interface documented in html/object.h */
+int html_box_object_height(const css_unit_ctx *unit_len_ctx,
+		const struct box *box)
+{
+	return html_image_css_px(html_object_height(unit_len_ctx, box->object),
+			box->image_density);
+}
+
+
+/* exported interface documented in html/object.h */
 struct dom_document *html_object_get_document(struct dom_node *element,
 		struct nsurl *client)
 {

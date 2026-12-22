@@ -8,6 +8,7 @@
  * the Free Software Foundation; version 2 of the License.
  */
 
+#include <math.h>
 #include <stdlib.h>
 #include <strings.h>
 
@@ -25,6 +26,8 @@
 #include "html/box_construct.h"
 #include "html/html.h"
 #include "html/image_events.h"
+#include "html/image_source.h"
+#include "html/rebuild.h"
 #include "html/private.h"
 
 /** The image of one img element */
@@ -37,11 +40,25 @@ struct html_image {
 	hlcache_handle *handle;
 	enum { IMAGE_LOADING, IMAGE_LOADED, IMAGE_BROKEN } state;
 	bool told;		/**< Whether load or error was fired */
-	int width;
+	int width;		/**< In its own pixels */
 	int height;
+	float density;		/**< How many of them make a CSS pixel */
+	/** Its attributes or those of its picture changed since, by script,
+	 * which may not be done with it (HTML 4.8.4.3.5: await a stable state) */
+	bool outdated;
+	/** What says which image it is was set, maybe to the same: load or error
+	 * is fired again (HTML 4.8.4.3.5, 7) */
+	bool again;
+	bool any;		/**< Whether the element says anything of an image */
 };
 
 static void tell(void *pw);
+
+static bool same_url(nsurl *a, nsurl *b)
+{
+	return a == NULL || b == NULL ? a == b :
+			nsurl_compare(a, b, NSURL_COMPLETE);
+}
 
 static void release(struct html_image *image)
 {
@@ -135,13 +152,57 @@ static nserror image_callback(hlcache_handle *handle,
 
 static struct html_image *image_of(html_content *html, dom_node *img)
 {
-	struct html_image *image;
+	struct html_image *image = NULL;
 
-	for (image = html->images; image != NULL; image = image->next) {
-		if (image->node == img)
-			return image;
+	if (dom_node_get_user_data(img, corestring_dom___ns_key_image_node_data,
+			(void *) &image) != DOM_NO_ERR || image == NULL ||
+			image->html != html)
+		return NULL;	/* or it was another document's */
+	return image;
+}
+
+static void update_soon(void *pw);
+
+/** An image's size in CSS pixels. A density next to 0 makes it huge.
+ * IMAGE_CSS_MAX: safety limit; far beyond any page, and what layout adds to it
+ * still fits an int; fails if smaller: a picture is cut to it. */
+#define IMAGE_CSS_MAX (1 << 24)
+
+/* exported interface documented in html/image_events.h */
+int html_image_css_px(int pixels, float density)
+{
+	const float px = pixels / density;
+
+	return px >= 0 && px < IMAGE_CSS_MAX ? (int) lroundf(px) :
+			IMAGE_CSS_MAX;
+}
+
+/** The image of an img element, made if there is none yet */
+static struct html_image *make_image(html_content *html, dom_node *img)
+{
+	struct html_image *image = image_of(html, img);
+	void *old;
+
+	if (image != NULL)
+		return image;
+	image = calloc(1, sizeof(*image));
+	if (image == NULL)
+		return NULL;
+	image->html = html;
+	image->node = dom_node_ref(img);
+	image->state = IMAGE_BROKEN;
+	image->told = true;	/* nothing to tell yet */
+	image->density = 1;
+	image->next = html->images;
+	html->images = image;
+	if (dom_node_set_user_data(img, corestring_dom___ns_key_image_node_data,
+			image, NULL, &old) != DOM_NO_ERR) {
+		html->images = image->next;
+		dom_node_unref(img);
+		free(image);
+		return NULL;
 	}
-	return NULL;
+	return image;
 }
 
 /* exported interface documented in html/image_events.h */
@@ -149,45 +210,35 @@ void html_image_update(html_content *html, dom_node *img)
 {
 	struct html_image *image = image_of(html, img);
 	hlcache_child_context child;
-	dom_string *src = NULL;
-	nsurl *url = NULL;
+	nsurl *url;
+	float density;
+	const bool any = html_image_choose(html, img, &url, &density,
+			NULL);
 
-	if (dom_element_get_attribute(img, corestring_dom_src, &src) ==
-			DOM_NO_ERR && src != NULL) {
-		if (dom_string_byte_length(src) > 0 &&
-				nsurl_join(html->base_url,
-				dom_string_data(src), &url) != NSERROR_OK)
-			url = NULL;
-		dom_string_unref(src);
-	} else if (image == NULL) {
+	if (any == false && image == NULL)
 		return;		/* nothing yet */
-	}
-
-	if (image != NULL && url != NULL && image->url != NULL &&
-			nsurl_compare(url, image->url, NSURL_COMPLETE)) {
-		nsurl_unref(url);
+	image = make_image(html, img);
+	if (image == NULL) {
+		if (url != NULL)
+			nsurl_unref(url);
 		return;
 	}
+	image->density = density;
 
-	if (image == NULL) {
-		image = calloc(1, sizeof(*image));
-		if (image == NULL) {
-			if (url != NULL)
-				nsurl_unref(url);
-			return;
-		}
-		image->html = html;
-		image->node = dom_node_ref(img);
-		image->next = html->images;
-		html->images = image;
+	if (any == image->any && same_url(url, image->url)) {
+		if (url != NULL)
+			nsurl_unref(url);
+		return;
 	}
+	image->any = any;
+	image->again = false;	/* it hears of the new one */
 
 	release(image);
 	image->url = url;
 	image->width = image->height = 0;
-	image->told = src == NULL;	/* taken away: that is no error */
+	image->told = any == false;	/* taken away: that is no error */
 	image->state = IMAGE_BROKEN;
-	if (src == NULL) {
+	if (any == false) {
 		html_fire_load_soon(html);
 		return;
 	}
@@ -205,6 +256,83 @@ void html_image_update(html_content *html, dom_node *img)
 		image->handle = NULL;
 	}
 	guit->misc->schedule(0, tell, image);
+}
+
+/** What an img element shows may be another image now (scheduled) */
+static void update_soon(void *pw)
+{
+	struct html_image *image = pw;
+	const float density = image->density;
+	nsurl *url = image->url != NULL ? nsurl_ref(image->url) : NULL;
+
+	image->outdated = false;
+	html_image_update(image->html, image->node);
+	if (density != image->density || same_url(url, image->url) == false) {
+		html_box_outdated(image->html, image->node);
+	} else if (image->again && image->any && image->told) {
+		/* it is there, or it failed: script hears so once more */
+		image->told = false;
+		guit->misc->schedule(0, tell, image);
+	}
+	image->again = false;
+	html_fire_load_soon(image->html);	/* it waited for this */
+	if (url != NULL)
+		nsurl_unref(url);
+}
+
+/* exported interface documented in html/image_events.h */
+void html_image_changed(html_content *html, dom_node *img, bool again)
+{
+	struct html_image *image = image_of(html, img);
+	bool has = false;
+
+	if (image == NULL) {
+		dom_element_has_attribute(img, corestring_dom_src, &has);
+		if (has == false)
+			dom_element_has_attribute(img, corestring_dom_srcset,
+					&has);
+		if (has == false) {
+			dom_node *picture = html_picture_of(img);
+
+			if (picture == NULL)
+				return;
+			dom_node_unref(picture);
+		}
+		image = make_image(html, img);
+	}
+	if (image == NULL)
+		return;
+	image->again |= again;
+	if (image->outdated)
+		return;
+	image->outdated = true;
+	guit->misc->schedule(0, update_soon, image);
+}
+
+/* exported interface documented in html/image_events.h */
+void html_picture_changed(html_content *html, dom_node *picture)
+{
+	dom_node *child = NULL, *next;
+
+	dom_node_get_first_child(picture, &child);
+	while (child != NULL) {
+		if (html_element_is_named(child, "img"))
+			html_image_changed(html, child, true);
+		next = NULL;
+		dom_node_get_next_sibling(child, &next);
+		dom_node_unref(child);
+		child = next;
+	}
+}
+
+/* exported interface documented in html/image_events.h */
+nsurl *html_image_url(html_content *html, dom_node *img, float *density)
+{
+	struct html_image *image = image_of(html, img);
+
+	if (density != NULL)
+		*density = image != NULL ? image->density : 1;
+	return image != NULL ? image->url : NULL;
 }
 
 /* exported interface documented in html/image_events.h */
@@ -248,7 +376,7 @@ bool html_images_awaited(html_content *html)
 	struct html_image *image;
 
 	for (image = html->images; image != NULL; image = image->next)
-		if (image->told == false)
+		if (image->told == false || image->outdated)
 			return true;
 	return false;
 }
@@ -263,10 +391,10 @@ bool html_image_state(dom_node *img, int *width, int *height)
 	if (image == NULL)
 		return true;
 	if (image->state == IMAGE_LOADED) {
-		*width = image->width;
-		*height = image->height;
+		*width = html_image_css_px(image->width, image->density);
+		*height = html_image_css_px(image->height, image->density);
 	}
-	return image->state != IMAGE_LOADING;
+	return image->state != IMAGE_LOADING && image->outdated == false;
 }
 
 /* exported interface documented in html/image_events.h */
@@ -274,9 +402,14 @@ void html_images_free(html_content *html)
 {
 	while (html->images != NULL) {
 		struct html_image *image = html->images;
+		void *old;
 
 		html->images = image->next;
+		guit->misc->schedule(-1, update_soon, image);
 		release(image);
+		dom_node_set_user_data(image->node,
+				corestring_dom___ns_key_image_node_data, NULL,
+				NULL, &old);
 		dom_node_unref(image->node);
 		free(image);
 	}

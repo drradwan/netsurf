@@ -26,6 +26,7 @@
 #include "utils/utils.h"
 
 #include "css/hints.h"
+#include "html/image_source.h"
 #include "css/select.h"
 
 #define LOG_STATS
@@ -1200,9 +1201,12 @@ bool css_hint_image_ratio(dom_node *node, css_fixed *width, css_fixed *height)
 	size_t consumed;
 	bool known = false;
 
-	if (dom_element_get_attribute(node, corestring_dom_width, &w_attr) !=
-			DOM_NO_ERR || w_attr == NULL)
+	node = html_image_sized_by(node);
+	dom_element_get_attribute(node, corestring_dom_width, &w_attr);
+	if (w_attr == NULL) {
+		dom_node_unref(node);
 		return false;
+	}
 	if (dom_element_get_attribute(node, corestring_dom_height, &h_attr) ==
 			DOM_NO_ERR && h_attr != NULL) {
 		known = parse_number((const char *) dom_string_data(w_attr),
@@ -1213,6 +1217,7 @@ bool css_hint_image_ratio(dom_node *node, css_fixed *width, css_fixed *height)
 		dom_string_unref(h_attr);
 	}
 	dom_string_unref(w_attr);
+	dom_node_unref(node);
 	return known;
 }
 
@@ -1706,6 +1711,16 @@ css_error node_presentational_hint(void *pw, void *node,
 	case DOM_HTML_ELEMENT_TYPE_IMG:
 		css_hint_margin_hspace_vspace(pw, node);
 		css_hint_aspect_ratio_img(pw, node);
+		if (tag_type == DOM_HTML_ELEMENT_TYPE_IMG) {
+			dom_node *sized_by = html_image_sized_by(node);
+
+			css_hint_height(pw, sized_by);
+			css_hint_width(pw, sized_by);
+			dom_node_unref(sized_by);
+			css_hint_vertical_align_replaced(pw, node);
+			css_hint_float(pw, node);
+			break;
+		}
 		fallthrough;
 	case DOM_HTML_ELEMENT_TYPE_EMBED:
 	case DOM_HTML_ELEMENT_TYPE_IFRAME:

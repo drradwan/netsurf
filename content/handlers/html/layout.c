@@ -162,10 +162,8 @@ layout_get_object_dimensions(
 		 * once it is here (CSS Sizing 4, aspect-ratio: auto w/h). One
 		 * the style sets is used as it is, whatever the image's
 		 * ratio: object-fit places it in them (CSS 2.1 10.3.2). */
-		int intrinsic_width = html_object_width(unit_len_ctx,
-				box->object);
-		int intrinsic_height = html_object_height(unit_len_ctx,
-				box->object);
+		int intrinsic_width = html_box_object_width(unit_len_ctx, box);
+		int intrinsic_height = html_box_object_height(unit_len_ctx, box);
 		css_fixed value, ar_w, ar_h;
 		css_unit unit;
 		bool auto_width = css_computed_width(box->style, &value,
@@ -203,10 +201,8 @@ layout_get_object_dimensions(
 		/* No given dimensions */
 
 		bool scaled = false;
-		int intrinsic_width = html_object_width(unit_len_ctx,
-				box->object);
-		int intrinsic_height = html_object_height(unit_len_ctx,
-				box->object);
+		int intrinsic_width = html_box_object_width(unit_len_ctx, box);
+		int intrinsic_height = html_box_object_height(unit_len_ctx, box);
 
 		/* use intrinsic dimensions */
 		*width = intrinsic_width;
@@ -257,10 +253,8 @@ layout_get_object_dimensions(
 				ar_w > 0 && ar_h > 0) {
 			*width = (int64_t) *height * ar_w / ar_h;
 		} else {
-			int intrinsic_width = html_object_width(unit_len_ctx,
-				box->object);
-			int intrinsic_height = html_object_height(unit_len_ctx,
-					box->object);
+			int intrinsic_width = html_box_object_width(unit_len_ctx, box);
+			int intrinsic_height = html_box_object_height(unit_len_ctx, box);
 
 			if (intrinsic_height != 0)
 				*width = (*height * intrinsic_width) /
@@ -291,10 +285,8 @@ layout_get_object_dimensions(
 				ar_w > 0 && ar_h > 0) {
 			*height = (int64_t) *width * ar_h / ar_w;
 		} else {
-			int intrinsic_width = html_object_width(unit_len_ctx,
-				box->object);
-			int intrinsic_height = html_object_height(unit_len_ctx,
-					box->object);
+			int intrinsic_width = html_box_object_width(unit_len_ctx, box);
+			int intrinsic_height = html_box_object_height(unit_len_ctx, box);
 
 			if (intrinsic_width != 0)
 				*height = (*width * intrinsic_height) /
@@ -1157,8 +1149,8 @@ static void layout_minmax_block(
 			min = html_get_box_tree(block->object)->min_width;
 			max = html_get_box_tree(block->object)->max_width;
 		} else {
-			min = max = html_object_width(&content->unit_len_ctx,
-					block->object);
+			min = max = html_box_object_width(
+					&content->unit_len_ctx, block);
 		}
 
 		block->flags |= HAS_HEIGHT;

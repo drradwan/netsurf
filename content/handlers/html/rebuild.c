@@ -772,6 +772,15 @@ static void note_change(html_content *c, dom_node *element, enum change change)
 	html_dom_changed(c);
 }
 
+/* exported interface documented in html/rebuild.h */
+void html_box_outdated(html_content *c, dom_node *element)
+{
+	if (is_followed(c)) {
+		outdate(element, false);	/* its size can be a source's */
+		note_change(c, element, CHANGED_BOX);
+	}
+}
+
 /** The :has() of an element may be another now, if it was asked for */
 static void ask_again(html_content *c, dom_node *n)
 {

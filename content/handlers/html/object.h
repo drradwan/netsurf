@@ -168,4 +168,13 @@ struct dom_document *html_object_get_document(struct dom_node *element,
  */
 void html_object_layout(void *pw);
 
+/** The width of what is in a box, as html_object_width(): an image from srcset
+ * may have several pixels for each CSS pixel */
+int html_box_object_width(const struct css_unit_ctx *unit_len_ctx,
+		const struct box *box);
+
+/** Its height */
+int html_box_object_height(const struct css_unit_ctx *unit_len_ctx,
+		const struct box *box);
+
 #endif

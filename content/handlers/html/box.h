@@ -284,6 +284,12 @@ struct box {
 
 
 	/**
+	 * How many pixels of an img element's image make a CSS pixel
+	 * (srcset); 1 for any other object.
+	 */
+	float image_density;
+
+	/**
 	 * Coordinate of left padding edge relative to parent box, or
 	 * relative to ancestor that contains this box in
 	 * float_children for FLOAT_.

@@ -313,6 +313,7 @@ CORESTRING_DOM_STRING(size);
 CORESTRING_DOM_STRING(sizes);
 CORESTRING_DOM_STRING(src);
 CORESTRING_DOM_STRING(srcdoc);
+CORESTRING_DOM_STRING(srcset);
 CORESTRING_DOM_STRING(stalled);
 CORESTRING_DOM_STRING(start);
 CORESTRING_DOM_STRING(storage);
@@ -368,6 +369,7 @@ CORESTRING_DOM_STRING(sort);
 CORESTRING_DOM_STRING(toggle);
 /* DOM userdata keys, not really CSS */
 CORESTRING_DOM_STRING(__ns_key_box_node_data);
+CORESTRING_DOM_STRING(__ns_key_image_node_data);
 CORESTRING_DOM_STRING(__ns_key_libcss_node_data);
 CORESTRING_DOM_STRING(__ns_key_file_name_node_data);
 CORESTRING_DOM_STRING(__ns_key_image_coords_node_data);

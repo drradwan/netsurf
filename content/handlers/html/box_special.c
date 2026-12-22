@@ -1674,30 +1674,15 @@ box_image(dom_node *n,
 	if (box->usemap && box->usemap[0] == '#')
 		box->usemap++;
 
-	/* get image URL */
-	err = dom_element_get_attribute(n, corestring_dom_src, &s);
-	if (err != DOM_NO_ERR || s == NULL)
+	/* what its script changed is waited for no longer */
+	html_image_update(content, n);
+	url = html_image_url(content, n, &box->image_density);
+	if (url == NULL || html_image_failed(content, n, url))
 		return true;
-
-	if (box_extract_link(content, s, content->base_url, &url) == false) {
-		dom_string_unref(s);
-		return false;
-	}
-
-	dom_string_unref(s);
-
-	if (url == NULL)
-		return true;
-
-	if (html_image_failed(content, n, url)) {
-		nsurl_unref(url);
-		return true;
-	}
 
 	/* start fetch */
 	box->flags |= IS_REPLACED;
 	ok = html_fetch_object(content, url, box, image_types, false);
-	nsurl_unref(url);
 
 	if (css_computed_aspect_ratio(box->style, &ratio_width,
 			&ratio_height) == CSS_ASPECT_RATIO_RATIO &&

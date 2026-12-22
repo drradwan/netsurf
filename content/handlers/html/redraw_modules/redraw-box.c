@@ -1010,10 +1010,10 @@ static bool redraw_box(const html_content *html, struct box *box,
 			uint8_t object_fit = css_computed_object_fit(
 					box->style);
 			if (object_fit != CSS_OBJECT_FIT_FILL) {
-				int iw = html_object_width(&html->unit_len_ctx,
-						box->object);
-				int ih = html_object_height(&html->unit_len_ctx,
-						box->object);
+				int iw = html_box_object_width(
+						&html->unit_len_ctx, box);
+				int ih = html_box_object_height(
+						&html->unit_len_ctx, box);
 				if (iw > 0 && ih > 0) {
 					int cw = width;
 					int ch = height;

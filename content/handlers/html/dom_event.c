@@ -48,6 +48,7 @@
 #include "html/dom_event.h"
 #include "html/rebuild.h"
 #include "html/image_events.h"
+#include "html/image_source.h"
 
 
 /**
@@ -541,7 +542,10 @@ static void html_process_inserted(html_content *htmlc, dom_node *node)
 		break;
 
 	case DOM_HTML_ELEMENT_TYPE_IMG:
-		html_image_update(htmlc, node);
+		if (js_is_running())
+			html_image_changed(htmlc, node, false);
+		else
+			html_image_update(htmlc, node);
 		break;
 
 	case DOM_HTML_ELEMENT_TYPE_LINK:
@@ -584,6 +588,19 @@ static void tell_script(html_content *htmlc, const struct js_mutation *m)
 
 
 /** Pass on that a node was put into another or is taken out of it */
+/** A child of a picture element came or is going, or a source in one changed */
+static void html_picture_child_changed(html_content *htmlc, dom_node *parent,
+		dom_node *child)
+{
+	if (html_element_is_named(parent, "picture") == false)
+		return;
+	if (html_element_is_named(child, "img"))
+		html_image_changed(htmlc, child, true);
+	else if (html_element_is_named(child, "source"))
+		html_picture_changed(htmlc, parent);
+}
+
+
 static void tell_of_child(html_content *htmlc, struct dom_event *evt,
 		bool inserted)
 {
@@ -608,6 +625,8 @@ static void tell_of_child(html_content *htmlc, struct dom_event *evt,
 			tell_script(htmlc, &m);
 			html_child_changed(htmlc, parent, (dom_node *) node,
 					inserted);
+			html_picture_child_changed(htmlc, parent,
+					(dom_node *) node);
 			dom_node_unref(parent);
 		}
 	}
@@ -742,8 +761,8 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 				/* The parser sets src before it inserts the
 				 * element, which then starts the fetch */
 				if (htmlc->parse_completed || js_is_running())
-					html_image_update(htmlc,
-							(dom_node *)node);
+					html_image_changed(htmlc,
+							(dom_node *)node, false);
 				break;
 			case DOM_HTML_ELEMENT_TYPE_SCRIPT:
 				/* e.g. its src set after it was inserted */
@@ -762,6 +781,15 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 		}
 		dom_node_unref(node);
 	}
+}
+
+
+/** Whether an attribute of an img element says which image it has */
+static bool is_image_attribute(dom_string *name)
+{
+	return dom_string_caseless_isequal(name, corestring_dom_src) ||
+			dom_string_caseless_isequal(name, corestring_dom_srcset) ||
+			dom_string_caseless_isequal(name, corestring_dom_sizes);
 }
 
 
@@ -795,6 +823,17 @@ dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
 	if (name != NULL)
 		tell_script(htmlc, &m);
 	html_attribute_changed(htmlc, (dom_node *) node, name, prev, next);
+	if (name != NULL && js_is_running() && is_image_attribute(name) &&
+			html_element_is_named((dom_node *) node, "img"))
+		html_image_changed(htmlc, (dom_node *) node, true);
+	else if (html_element_is_named((dom_node *) node, "source")) {
+		dom_node *picture = html_picture_of((dom_node *) node);
+
+		if (picture != NULL) {
+			html_picture_changed(htmlc, picture);
+			dom_node_unref(picture);
+		}
+	}
 
 	if (ns != NULL)
 		dom_string_unref(ns);

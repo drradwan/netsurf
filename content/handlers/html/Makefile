@@ -17,6 +17,7 @@ S_HTML := activation.c	\
 	geometry.c		\
 	html.c			\
 	image_events.c		\
+	image_source.c		\
 	imagemap.c		\
 	interaction.c		\
 	layout.c		\

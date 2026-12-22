@@ -32,10 +32,33 @@ struct nsurl;
 /**
  * Load the image of an img element, unless that is its image already
  *
- * Called when the element is made or its src changes. load or error is fired
- * at it from the main loop.
+ * Called when the parser made the element, and before it gets a box. load or
+ * error is fired at it from the main loop.
  */
 void html_image_update(struct html_content *html, dom_node *img);
+
+/**
+ * Script may have changed which image an img element has: see once it ends
+ *
+ * \param again  it set one of what says so: the event is fired again if that is
+ *               the same image
+ */
+void html_image_changed(struct html_content *html, dom_node *img, bool again);
+
+/** A size of an image in CSS pixels, by how many of its pixels make one */
+int html_image_css_px(int pixels, float density);
+
+/** The same for those in a picture element whose children changed */
+void html_picture_changed(struct html_content *html, dom_node *picture);
+
+/**
+ * The address of the image that an img element has now
+ *
+ * \param density  updated with how many of its pixels make a CSS pixel, or NULL
+ * \return the address, without a reference, or NULL
+ */
+struct nsurl *html_image_url(struct html_content *html, dom_node *img,
+		float *density);
 
 /**
  * Tell about the image of an img element

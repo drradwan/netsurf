@@ -93,6 +93,9 @@ css_select_results *html_current_style(struct html_content *c,
 /** The styles an element was last given, without a reference, or NULL */
 css_select_results *html_kept_style(dom_node *n);
 
+/** The box of an element is to be made again */
+void html_box_outdated(struct html_content *c, dom_node *element);
+
 /** An element got a shadow root */
 void html_shadow_attached(dom_node *host);
 
