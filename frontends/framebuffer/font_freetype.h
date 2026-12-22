@@ -26,14 +26,5 @@
 extern int ft_load_type;
 
 FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4);
-/**
- * Make a web font available to text layout (CSS @font-face)
- *
- * \param name family name a plot font style's font-family may list
- * \param data font file
- * \param data_len byte length of data
- * \return NSERROR_OK when the font can be used, else an error
- */
-nserror fb_font_add_web_font(const char *name, const uint8_t *data, size_t data_len);
 
 #endif /* NETSURF_FB_FONT_FREETYPE_H */

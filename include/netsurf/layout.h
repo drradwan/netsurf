@@ -32,9 +32,29 @@
 #ifndef _NETSURF_LAYOUT_H_
 #define _NETSURF_LAYOUT_H_
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct plot_font_style;
+struct web_font;
+
+/** A face of a web font, as a page declares it */
+struct web_font_face {
+	const char *name;	/**< family name font-family lists */
+	/** the document whose text may take it: that of a style with the same
+	 * fonts_of */
+	const void *owner;
+	int weight_min;		/**< the weights it is for, 1 to 1000 */
+	int weight_max;
+	bool italic;		/**< or oblique */
+	/** first and last of the characters it is for; none: all */
+	const uint32_t (*ranges)[2];
+	size_t n_ranges;
+	/** text needs its file; called in the middle of a layout */
+	void (*want)(void *pw);
+	void *pw;
+};
 
 struct gui_layout_table
 {
@@ -90,19 +110,38 @@ struct gui_layout_table
 	nserror (*split)(const struct plot_font_style *fstyle, const char *string, size_t length, int x, size_t *char_offset, int *actual_x);
 
 	/**
-	 * Make a web font available to text layout (CSS @font-face).
+	 * Declare a face of a web font (CSS @font-face), without its file.
 	 *
-	 * optional, may be NULL: web fonts are then ignored.
+	 * optional, may be NULL: web fonts are then ignored; the next four
+	 * are there if this is.
 	 *
-	 * The font is used for a plot font style whose font-family lists
-	 * \a name. The implementation takes its own copy of the font file.
+	 * Text whose font-family lists the name takes the face whose weight and
+	 * style come nearest, for each character of those that are for it. Once
+	 * that is one without a file, its want() is called, once, and what comes
+	 * next in font-family is taken until it has one.
 	 *
-	 * \param[in] name family name the style's font-family lists
-	 * \param[in] data font file
+	 * \param[in] face what the page says of it; copied
+	 * \return the font, or NULL if memory ran out
+	 */
+	struct web_font *(*declare_font)(const struct web_font_face *face);
+
+	/**
+	 * Give a declared font its file.
+	 *
+	 * \param[in] data font file, copied if it is one
 	 * \param[in] length byte length of data
 	 * \return NSERROR_OK when the font can be used, else an error
 	 */
-	nserror (*add_font)(const char *name, const uint8_t *data, size_t length);
+	nserror (*give_font)(struct web_font *font, const uint8_t *data, size_t length);
+
+	/** Give a declared font the file that another one has. */
+	nserror (*share_font)(struct web_font *font, struct web_font *with);
+
+	/** A declared font will have no file: text is to take others for it. */
+	void (*fail_font)(struct web_font *font);
+
+	/** Forget a declared font, which no text is to take any more. */
+	void (*drop_font)(struct web_font *font);
 
 	/**
 	 * The ascent and descent of a font style, in pixels: where the

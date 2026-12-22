@@ -71,6 +71,7 @@
 #include "html/image_events.h"
 #include "html/dom_event.h"
 #include "html/css.h"
+#include "html/web_font.h"
 #include "html/object.h"
 #include "html/html_save.h"
 #include "html/interaction.h"
@@ -1030,7 +1031,9 @@ static bool html_convert(struct content *c)
  */
 static bool html_is_awaited(const html_content *htmlc)
 {
-	return htmlc->base.active > html_script_count_late(htmlc);
+	/* nor do fonts: until one comes text has another */
+	return htmlc->base.active > html_script_count_late(htmlc) +
+			htmlc->web_faces_awaited;
 }
 
 /* Exported interface documented in html_internal.h */
@@ -1668,7 +1671,7 @@ static void html_destroy(struct content *c)
 	html->media.prefers_color_scheme = NULL;
 
 	/* Stop the web fonts still being fetched */
-	html_css_free_font_fetches(html);
+	html_web_fonts_free(html);
 
 	/* Free stylesheets */
 	html_css_free_stylesheets(html);

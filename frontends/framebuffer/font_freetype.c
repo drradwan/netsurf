@@ -24,6 +24,7 @@
 
 #include <ft2build.h>
 #include FT_CACHE_H
+#include FT_MULTIPLE_MASTERS_H
 
 #include "netsurf/inttypes.h"
 #include "utils/errors.h"
@@ -59,6 +60,7 @@ typedef struct fb_faceid_s {
         int cidx; /* character map index for unicode */
         const uint8_t *data; /* web font file, owned by the web font table */
         size_t data_len;
+        int weight; /* what a font with variations is set to, or 0 */
 } fb_faceid_t;
 
 
@@ -81,45 +83,263 @@ enum fb_face_e {
 
 static fb_faceid_t *fb_faces[FB_FACE_COUNT];
 
-/* Web fonts (CSS @font-face): the bytes a page downloaded, one face for
- * each registered family name.  They stay until fb_font_finalise(): the
- * FreeType cache holds faces that read them. */
-struct fb_web_font {
-	char *name;		/* family name, lower case */
-	uint8_t *data;		/* font file */
-	size_t data_len;
-	fb_faceid_t *face;
+/* ── Web fonts (CSS @font-face) ────────────────────────────────────────── */
+
+/** A font file, unpacked if it was a WOFF or WOFF2 */
+struct web_file {
+	uint8_t *data;
+	size_t len;
+	int cidx;		/* character map index for unicode */
+	bool variable;		/* whether it has an axis of weights */
+	unsigned int users;
 };
 
-static struct fb_web_font *fb_web_fonts = NULL;
-static unsigned int fb_web_font_count = 0;
+/** A font at one weight, which is a face to FreeType's cache */
+struct web_instance {
+	fb_faceid_t id;		/* first, as the cache has its address */
+	struct web_instance *next;
+};
+
+struct web_font {
+	struct web_font *next;	/* in its family, the last declared first */
+	struct web_family *family;
+	struct web_font_face face;	/* its name is not kept */
+	uint32_t (*ranges)[2];
+	enum { WEB_DECLARED, WEB_WANTED, WEB_LOADED, WEB_FAILED } state;
+	struct web_file *file;	/* once loaded */
+	struct web_instance *instances;
+	unsigned int passed;	/* over in this search, see web_choose() */
+};
+
+/* What was found for a character, weight and style. A power of 2; if smaller,
+ * more is searched again: Latin text in some weights fits. */
+#define WEB_KNOWN 256
+
+struct web_family {
+	struct web_family *next;
+	const void *owner;	/* the document it is of */
+	lwc_string *name;
+	struct web_font *fonts;
+	struct {
+		uint32_t key;	/* 0: nothing */
+		FT_UInt glyph;
+		fb_faceid_t *id;	/* NULL: no font of the family has it */
+	} known[WEB_KNOWN];
+};
+
+static struct web_family *web_families;
+
+static void web_forget_known(struct web_family *family)
+{
+	memset(family->known, 0, sizeof(family->known));
+}
+
+/** The font at a weight */
+static fb_faceid_t *web_instance_of(struct web_font *font, int weight)
+{
+	struct web_instance *i;
+
+	if (font->file->variable == false)
+		weight = 0;
+	else if (weight < font->face.weight_min)
+		weight = font->face.weight_min;
+	else if (weight > font->face.weight_max)
+		weight = font->face.weight_max;
+
+	for (i = font->instances; i != NULL; i = i->next)
+		if (i->id.weight == weight)
+			return &i->id;
+	i = calloc(1, sizeof(*i));
+	if (i == NULL)
+		return NULL;
+	i->id.data = font->file->data;
+	i->id.data_len = font->file->len;
+	i->id.cidx = font->file->cidx;
+	i->id.weight = weight;
+	i->next = font->instances;
+	font->instances = i;
+	return &i->id;
+}
+
+/** How far a font is from a weight, by the order in which CSS Fonts 4, 5.2 looks
+ * for others */
+static int web_distance(const struct web_font *font, int weight)
+{
+	const int min = font->face.weight_min, max = font->face.weight_max;
+
+	if (weight >= min && weight <= max)
+		return 0;
+	if (weight >= 400 && weight <= 500) {
+		if (min > weight && min <= 500)
+			return min - weight;
+		return max < weight ? 1000 + weight - max : 2000 + min - weight;
+	}
+	if (weight < 400)
+		return max < weight ? weight - max : 1000 + min - weight;
+	return min > weight ? min - weight : 1000 + weight - max;
+}
+
+static bool web_is_for(const struct web_font *font, uint32_t ucs4)
+{
+	size_t i;
+
+	for (i = 0; i < font->face.n_ranges; i++)
+		if (ucs4 >= font->ranges[i][0] && ucs4 <= font->ranges[i][1])
+			return true;
+	return font->face.n_ranges == 0;
+}
+
+/** Whether two are of the same weights and style */
+static bool web_alike(const struct web_font *a, const struct web_font *b)
+{
+	return a->face.weight_min == b->face.weight_min &&
+			a->face.weight_max == b->face.weight_max &&
+			a->face.italic == b->face.italic;
+}
 
 /**
- * The web font registered for a CSS font-family name, or NULL
+ * The font of a family for a character
  *
- * CSS matches family names case-insensitively.  Of several faces
- * registered under one name the latest is used.
- *
- * \param family family name from a plot font style
- * \return the face, or NULL when the name is not a web font
+ * \param want   whether to ask for the file of one that has none yet
+ * \param glyph  updated with the character's index in it
+ * \return its face, or NULL if there is none that can be used now
  */
-static fb_faceid_t *
-fb_web_face(lwc_string *family)
+static fb_faceid_t *web_choose(struct web_family *family,
+		const plot_font_style_t *fstyle, uint32_t ucs4, bool want,
+		FT_UInt *glyph)
 {
-	const char *name = lwc_string_data(family);
-	size_t len = lwc_string_length(family);
-	unsigned int i;
+	static unsigned int searches;
+	const bool italic = (fstyle->flags & (FONTF_ITALIC | FONTF_OBLIQUE)) != 0;
+	const int weight = fstyle->weight;
+	const uint32_t key = 1u << 31 | (uint32_t) italic << 30 |
+			(uint32_t) (weight / 100 & 15) << 26 | ucs4;
+	const unsigned int slot = (ucs4 ^ weight / 100 * 37 ^ italic * 128) %
+			WEB_KNOWN;
+	struct web_font *font, *best, *first = NULL;
+	fb_faceid_t *id = NULL;
 
-	for (i = fb_web_font_count; i > 0; i--) {
-		const struct fb_web_font *font = &fb_web_fonts[i - 1];
-
-		if (strlen(font->name) == len &&
-				strncasecmp(font->name, name, len) == 0) {
-			return font->face;
-		}
+	if (family->known[slot].key == key) {
+		*glyph = family->known[slot].glyph;
+		return family->known[slot].id;
 	}
 
+	searches++;
+	for (;;) {
+		int nearest = 0;
+
+		best = NULL;
+		for (font = family->fonts; font != NULL; font = font->next) {
+			int distance;
+
+			if (font->passed == searches)
+				continue;
+			if (font->state == WEB_FAILED ||
+					web_is_for(font, ucs4) == false ||
+					(first != NULL && web_alike(first,
+						font) == false)) {
+				font->passed = searches;
+				continue;
+			}
+			distance = web_distance(font, weight) +
+					(font->face.italic == italic ? 0 : 10000);
+			if (best == NULL || distance < nearest) {
+				best = font;
+				nearest = distance;
+			}
+		}
+		if (best == NULL)
+			break;
+		if (best->state != WEB_LOADED) {
+			if (best->state == WEB_DECLARED && want) {
+				best->state = WEB_WANTED;
+				best->face.want(best->face.pw);
+			}
+			return NULL;	/* not for long */
+		}
+		id = web_instance_of(best, weight);
+		*glyph = id == NULL ? 0 : FTC_CMapCache_Lookup(ft_cmap_cache,
+				(FTC_FaceID) id, id->cidx, ucs4);
+		if (*glyph != 0)
+			break;
+		/* It lacks the character. So do the others of the family then,
+		 * but for those of the same weight and style, which make one
+		 * font with it (CSS Fonts 4, 5.3, composite faces). */
+		id = NULL;
+		best->passed = searches;
+		first = best;
+	}
+	if (id == NULL)
+		*glyph = 0;
+	family->known[slot].key = key;
+	family->known[slot].glyph = *glyph;
+	family->known[slot].id = id;
+	return id;
+}
+
+/** The web font for a character in a style, or NULL: one of ours is to be taken */
+static fb_faceid_t *web_face_for(const plot_font_style_t *fstyle, uint32_t ucs4,
+		bool want, FT_UInt *glyph)
+{
+	struct web_family *family;
+	fb_faceid_t *id;
+	bool same;
+	int i;
+
+	if (web_families == NULL || fstyle->families == NULL)
+		return NULL;
+	for (i = 0; fstyle->families[i] != NULL; i++) {
+		for (family = web_families; family != NULL;
+				family = family->next) {
+			if (family->owner == fstyle->fonts_of &&
+					lwc_string_caseless_isequal(fstyle->families[i],
+					family->name, &same) == lwc_error_ok &&
+					same)
+				break;
+		}
+		if (family == NULL)
+			continue;
+		id = web_choose(family, fstyle, ucs4, want, glyph);
+		if (id != NULL)
+			return id;
+	}
 	return NULL;
+}
+
+/** The number of an axis of weights, or -1 */
+static int web_weight_axis(const FT_MM_Var *var)
+{
+	FT_UInt i;
+
+	for (i = 0; i < var->num_axis; i++)
+		if (var->axis[i].tag == FT_MAKE_TAG('w', 'g', 'h', 't'))
+			return i;
+	return -1;
+}
+
+/** Set a font with variations to a weight, and to its defaults otherwise */
+static void web_set_weight(FT_Library library, FT_Face face, int weight)
+{
+	FT_MM_Var *var = NULL;
+	FT_Fixed *coords;
+	int axis;
+	FT_UInt i;
+
+	if (FT_Get_MM_Var(face, &var) != 0)
+		return;
+	axis = web_weight_axis(var);
+	coords = malloc(var->num_axis * sizeof(*coords));
+	if (axis >= 0 && coords != NULL) {
+		for (i = 0; i < var->num_axis; i++)
+			coords[i] = var->axis[i].def;
+		coords[axis] = (FT_Fixed) weight * 65536;
+		if (coords[axis] < var->axis[axis].minimum)
+			coords[axis] = var->axis[axis].minimum;
+		if (coords[axis] > var->axis[axis].maximum)
+			coords[axis] = var->axis[axis].maximum;
+		FT_Set_Var_Design_Coordinates(face, var->num_axis, coords);
+	}
+	free(coords);
+	FT_Done_MM_Var(library, var);
 }
 
 /**
@@ -159,6 +379,8 @@ ft_face_requester(FTC_FaceID face_id,
                                 }
                         }
                 }
+                if (fb_face->weight != 0)
+                        web_set_weight(library, *face, fb_face->weight);
         }
         if (fb_face->fontfile != NULL) {
                 NSLOG(netsurf, INFO, "Loaded face from %s",
@@ -374,6 +596,186 @@ bool fb_font_init(void)
         return true;
 }
 
+static void web_release_file(struct web_file *file)
+{
+	if (file != NULL && --file->users == 0) {
+		free(file->data);
+		free(file);
+	}
+}
+
+/**
+ * Forget a font
+ *
+ * \param cached  whether FreeType's cache is there, which may know it
+ */
+static void web_drop(struct web_font *font, bool cached)
+{
+	struct web_family *family = font->family, **f;
+	struct web_font **link = &family->fonts;
+
+	while (*link != font)
+		link = &(*link)->next;
+	*link = font->next;
+	web_forget_known(family);
+
+	while (font->instances != NULL) {
+		struct web_instance *i = font->instances;
+
+		font->instances = i->next;
+		if (cached)
+			FTC_Manager_RemoveFaceID(ft_cmanager,
+					(FTC_FaceID) &i->id);
+		free(i);
+	}
+	web_release_file(font->file);
+	free(font->ranges);
+	free(font);
+
+	if (family->fonts == NULL) {
+		for (f = &web_families; *f != family; f = &(*f)->next)
+			;
+		*f = family->next;
+		lwc_string_unref(family->name);
+		free(family);
+	}
+}
+
+/* documented in netsurf/layout.h */
+static void fb_font_drop(struct web_font *font)
+{
+	web_drop(font, true);
+}
+
+/* documented in netsurf/layout.h */
+static struct web_font *fb_font_declare(const struct web_font_face *face)
+{
+	struct web_family *family;
+	struct web_font *font;
+	lwc_string *name;
+	bool same = false;
+
+	if (lwc_intern_string(face->name, strlen(face->name), &name) !=
+			lwc_error_ok)
+		return NULL;
+	font = calloc(1, sizeof(*font));
+	if (font != NULL && face->n_ranges > 0) {
+		font->ranges = malloc(face->n_ranges * sizeof(*font->ranges));
+		if (font->ranges == NULL) {
+			free(font);
+			font = NULL;
+		} else {
+			memcpy(font->ranges, face->ranges, face->n_ranges *
+					sizeof(*font->ranges));
+		}
+	}
+	for (family = web_families; font != NULL && family != NULL;
+			family = family->next) {
+		if (family->owner == face->owner &&
+				lwc_string_caseless_isequal(name, family->name, &same) ==
+				lwc_error_ok && same)
+			break;
+	}
+	if (font != NULL && family == NULL) {
+		family = calloc(1, sizeof(*family));
+		if (family == NULL) {
+			free(font->ranges);
+			free(font);
+			font = NULL;
+		} else {
+			family->name = lwc_string_ref(name);
+			family->owner = face->owner;
+			family->next = web_families;
+			web_families = family;
+		}
+	}
+	lwc_string_unref(name);
+	if (font == NULL)
+		return NULL;
+
+	font->face = *face;
+	font->face.name = NULL;
+	font->face.ranges = NULL;
+	font->family = family;
+	font->next = family->fonts;
+	family->fonts = font;
+	web_forget_known(family);
+	return font;
+}
+
+static void web_loaded(struct web_font *font, struct web_file *file)
+{
+	file->users++;
+	font->file = file;
+	font->state = WEB_LOADED;
+	web_forget_known(font->family);
+}
+
+/* documented in netsurf/layout.h */
+static nserror fb_font_give(struct web_font *font, const uint8_t *data,
+		size_t len)
+{
+	struct web_file *file;
+	const uint8_t *from = data;
+	FT_MM_Var *var = NULL;
+	FT_Face face;
+	FT_Error error;
+	int i;
+
+	error = FT_New_Memory_Face(library, data, (FT_Long) len, 0, &face);
+	if (error != 0) {
+		NSLOG(netsurf, INFO, "a web font cannot be read (code %d)",
+				error);
+		return NSERROR_INVALID;
+	}
+	/* FreeType has unpacked a WOFF or WOFF2, and would each time that its
+	 * cache opens it again */
+	if (len > 4 && memcmp(data, "wOF", 3) == 0 &&
+			face->stream->base != NULL) {
+		from = face->stream->base;
+		len = face->stream->size;
+	}
+	file = calloc(1, sizeof(*file));
+	if (file != NULL)
+		file->data = malloc(len);
+	if (file == NULL || file->data == NULL) {
+		free(file);
+		FT_Done_Face(face);
+		return NSERROR_NOMEM;
+	}
+	memcpy(file->data, from, len);
+	file->len = len;
+	if (FT_Select_Charmap(face, FT_ENCODING_UNICODE) == 0) {
+		for (i = 0; i < face->num_charmaps; i++)
+			if (face->charmap == face->charmaps[i])
+				file->cidx = i;
+	}
+	if (FT_HAS_MULTIPLE_MASTERS(face) && FT_Get_MM_Var(face, &var) == 0) {
+		file->variable = web_weight_axis(var) >= 0;
+		FT_Done_MM_Var(library, var);
+	}
+	FT_Done_Face(face);
+
+	web_loaded(font, file);
+	return NSERROR_OK;
+}
+
+/* documented in netsurf/layout.h */
+static void fb_font_fail(struct web_font *font)
+{
+	font->state = WEB_FAILED;
+	web_forget_known(font->family);
+}
+
+/* documented in netsurf/layout.h */
+static nserror fb_font_share(struct web_font *font, struct web_font *with)
+{
+	if (with->file == NULL)
+		return NSERROR_INVALID;
+	web_loaded(font, with->file);
+	return NSERROR_OK;
+}
+
 /* exported interface documented in framebuffer/font.h */
 bool fb_font_finalise(void)
 {
@@ -398,14 +800,9 @@ bool fb_font_finalise(void)
 		fb_faces[i] = NULL;
 	}
 
-	for (i = 0; i < (int)fb_web_font_count; i++) {
-		free(fb_web_fonts[i].face);
-		free(fb_web_fonts[i].data);
-		free(fb_web_fonts[i].name);
-	}
-	free(fb_web_fonts);
-	fb_web_fonts = NULL;
-	fb_web_font_count = 0;
+	/* The pages are gone, and what is left of theirs goes with them */
+	while (web_families != NULL)
+		web_drop(web_families->fonts, false);
 
         return true;
 }
@@ -413,89 +810,14 @@ bool fb_font_finalise(void)
 /**
  * fill freetype scalar
  */
-/* exported interface documented in framebuffer/font_freetype.h */
-nserror
-fb_font_add_web_font(const char *name, const uint8_t *data, size_t data_len)
-{
-	struct fb_web_font *fonts;
-	struct fb_web_font *font;
-	fb_faceid_t *newf;
-	FT_Face aface;
-	FT_Error error;
-	char *lname;
-	size_t i;
-
-	if (name == NULL || data == NULL || data_len == 0) {
-		return NSERROR_BAD_PARAMETER;
-	}
-
-	fonts = realloc(fb_web_fonts,
-			(fb_web_font_count + 1) * sizeof(*fonts));
-	if (fonts == NULL) {
-		return NSERROR_NOMEM;
-	}
-	fb_web_fonts = fonts;
-	font = &fb_web_fonts[fb_web_font_count];
-
-	memset(font, 0, sizeof(*font));
-	newf = calloc(1, sizeof(*newf));
-	font->data = malloc(data_len);
-	lname = strdup(name);
-	if (newf == NULL || font->data == NULL || lname == NULL) {
-		free(newf);
-		free(font->data);
-		free(lname);
-		return NSERROR_NOMEM;
-	}
-	memcpy(font->data, data, data_len);
-	font->data_len = data_len;
-	for (i = 0; lname[i] != '\0'; i++) {
-		if (lname[i] >= 'A' && lname[i] <= 'Z') {
-			lname[i] = lname[i] - 'A' + 'a';
-		}
-	}
-	font->name = lname;
-
-	newf->data = font->data;
-	newf->data_len = data_len;
-
-	/* load it now, so a file that is not a font is refused */
-	error = FTC_Manager_LookupFace(ft_cmanager, (FTC_FaceID)newf, &aface);
-	if (error != 0) {
-		NSLOG(netsurf, INFO, "Could not load web font %s (code %d)",
-		      name, error);
-		free(newf);
-		free(font->data);
-		free(lname);
-		return NSERROR_INVALID;
-	}
-
-	font->face = newf;
-	fb_web_font_count++;
-
-	return NSERROR_OK;
-}
-
-/**
- * fill freetype scalar
- */
-static void fb_fill_scalar(const plot_font_style_t *fstyle, FTC_Scaler srec)
+static void fb_fill_scalar(const plot_font_style_t *fstyle, FTC_Scaler srec,
+		fb_faceid_t *web)
 {
         int selected_face = FB_FACE_DEFAULT;
 
-	/* A web font the style names in font-family comes before the
-	 * configured faces, in the order the style lists the families. */
-	if (fstyle->families != NULL) {
-		int i;
-
-		for (i = 0; fstyle->families[i] != NULL; i++) {
-			fb_faceid_t *web = fb_web_face(fstyle->families[i]);
-
-			if (web != NULL) {
-				srec->face_id = (FTC_FaceID)web;
-				goto scaled;
-			}
-		}
+	if (web != NULL) {
+		srec->face_id = (FTC_FaceID)web;
+		goto scaled;
 	}
 
 	switch (fstyle->family) {
@@ -560,12 +882,14 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
         FT_Error error;
         fb_faceid_t *fb_face; 
 
-        fb_fill_scalar(fstyle, &srec);
+        fb_face = web_face_for(fstyle, ucs4, true, &glyph_index);
+        fb_fill_scalar(fstyle, &srec, fb_face);
 
-        fb_face = (fb_faceid_t *)srec.face_id;
-
-        glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache, srec.face_id,
-			fb_face->cidx, ucs4);
+        if (fb_face == NULL) {
+                fb_face = (fb_faceid_t *)srec.face_id;
+                glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache, srec.face_id,
+                                fb_face->cidx, ucs4);
+        }
 
         error = FTC_ImageCache_LookupScaler(ft_image_cache, 
                                             &srec, 
@@ -713,8 +1037,10 @@ fb_font_metrics(const plot_font_style_t *fstyle, int *ascent, int *descent)
 {
 	FTC_ScalerRec srec;
 	FT_Size size;
+	FT_UInt glyph;
 
-	fb_fill_scalar(fstyle, &srec);
+	/* its first font is the one that has a space (CSS Fonts 4, 5.3) */
+	fb_fill_scalar(fstyle, &srec, web_face_for(fstyle, ' ', false, &glyph));
 	if (FTC_Manager_LookupSize(ft_cmanager, &srec, &size) != 0)
 		return NSERROR_NOT_FOUND;
 	*ascent = (size->metrics.ascender + 32) >> 6;
@@ -726,7 +1052,11 @@ static struct gui_layout_table layout_table = {
 	.width = fb_font_width,
 	.position = fb_font_position,
 	.split = fb_font_split,
-	.add_font = fb_font_add_web_font,
+	.declare_font = fb_font_declare,
+	.give_font = fb_font_give,
+	.share_font = fb_font_share,
+	.fail_font = fb_font_fail,
+	.drop_font = fb_font_drop,
 	.metrics = fb_font_metrics,
 };
 

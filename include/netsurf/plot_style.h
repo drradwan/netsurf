@@ -121,6 +121,9 @@ typedef struct plot_font_style {
 	 * May be NULL.  Array is NULL terminated.
 	 */
 	lwc_string * const * families;
+	/** Whose web fonts these may name, see web_font_face; only read if
+	 * there are families */
+	const void *fonts_of;
 	plot_font_generic_family_t family; /**< Generic family to plot with */
 	plot_style_fixed size; /**< Font size, in pt */
 	int weight; /**< Font weight: value in range [100,900] as per CSS */

@@ -249,9 +249,11 @@ typedef struct html_content {
 	unsigned int stylesheet_count;
 	/** Stylesheets. Each may be NULL. */
 	struct html_stylesheet *stylesheets;
-	/** Web fonts being fetched for the document (CSS @font-face) */
-	unsigned int font_fetch_count;
-	struct html_font_fetch **font_fetches;
+	/** The faces it declares (CSS @font-face), their files, and how many
+	 * faces wait for one, see html/web_font.c */
+	struct html_web_face *web_faces;
+	struct html_web_file *web_files;
+	unsigned int web_faces_awaited;
 	/**< Style selection context */
 	css_select_ctx *select_ctx;
 	/** Those of the shadow roots, see html/rebuild.c */

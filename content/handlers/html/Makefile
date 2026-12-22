@@ -33,4 +33,5 @@ S_HTML := activation.c	\
 	redraw_border.c		\
 	script.c		\
 	table.c			\
-	textselection.c
+	textselection.c		\
+	web_font.c

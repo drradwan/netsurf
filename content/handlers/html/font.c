@@ -148,6 +148,8 @@ void font_plot_style_from_css(
 	fstyle->family = plot_font_generic_family(
 			css_computed_font_family(css, &families));
 	fstyle->families = families;
+	/* a document's own: html_web_fonts_declare() has the same */
+	fstyle->fonts_of = unit_len_ctx;
 
 	css_computed_font_size(css, &length, &unit);
 	fstyle->size = FIXTOINT(FMUL(css_unit_font_size_len2pt(css,
