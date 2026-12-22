@@ -1685,6 +1685,8 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 			/* the pages of a tab share its runtime, so that
 			 * frames reach each other's windows */
 			struct jsheap *heap = browser_window_get_root(bw)->jsheap;
+			nsurl *url;
+
 			assert(bw->loading_content == c);
 
 			if (heap != NULL && js_newthread(heap,
@@ -1696,6 +1698,13 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 				 * to destroy it when it is finished with it.
 				 */
 				*(event->data.jsthread) = thread;
+				if (bw->frag_id != NULL && nsurl_refragment(
+						hlcache_handle_get_url(c),
+						bw->frag_id, &url) ==
+						NSERROR_OK) {
+					js_page_starts_at(thread, url);
+					nsurl_unref(url);
+				}
 			}
 		}
 		break;
@@ -3372,6 +3381,9 @@ nserror browser_window_refresh_url_bar(struct browser_window *bw)
 		/* Throbbing and we have loading parameters, use those */
 		url = bw->loading_parameters.url;
 		ret = browser_window_refresh_url_bar_internal(bw, url);
+	} else if (bw->internal_nav == false && (url = js_page_address(
+			html_page_thread(bw->current_content))) != NULL) {
+		ret = browser_window_refresh_url_bar_internal(bw, url);
 	} else if (bw->frag_id == NULL) {
 		if (bw->internal_nav) {
 			url = bw->loading_parameters.url;
@@ -3513,43 +3525,48 @@ browser_window_navigate(struct browser_window *bw,
 	}
 
 	lwc_string_unref(bw->frag_id);
-	bw->frag_id = NULL;
+	bw->frag_id = nsurl_has_component(url, NSURL_FRAGMENT) ?
+			nsurl_get_component(url, NSURL_FRAGMENT) : NULL;
 
-	if (nsurl_has_component(url, NSURL_FRAGMENT)) {
-		bool same_url = false;
+	/* A fragment of the page that is there, or of the one that loads and
+	 * whose script goes there, is nothing to fetch */
+	if (bw->frag_id != NULL && fetch_is_post == false &&
+			(flags & BW_NAVIGATE_RELOAD) == 0) {
+		hlcache_handle *page = bw->loading_content;
+		struct jsthread *thread = html_page_thread(page);
 
-		bw->frag_id = nsurl_get_component(url, NSURL_FRAGMENT);
+		if (thread == NULL || nsurl_compare(url, js_page_address(
+				thread), NSURL_COMPLETE) == false) {
+			nsurl *at;
 
-		/* Compare new URL with existing one (ignoring fragments) */
-		if ((bw->current_content != NULL) &&
-		    (hlcache_handle_get_url(bw->current_content) != NULL)) {
-			same_url = nsurl_compare(
-				url,
-				hlcache_handle_get_url(bw->current_content),
-				NSURL_COMPLETE);
+			page = bw->current_content;
+			thread = html_page_thread(page);
+			at = js_page_address(thread);
+			if (at == NULL && page != NULL)
+				at = hlcache_handle_get_url(page);
+			if (at == NULL || nsurl_compare(url, at,
+					NSURL_COMPLETE) == false)
+				page = NULL;
 		}
+		if (page != NULL) {
+			size_t len = lwc_string_length(bw->frag_id);
 
-		/* if we're simply moving to another ID on the same page,
-		 * don't bother to fetch, just update the window.
-		 */
-		if ((same_url) &&
-		    (fetch_is_post == false) &&
-		    (nsurl_has_component(url, NSURL_QUERY) == false)) {
+			if (js_page_address(thread) != NULL)
+				js_page_goes_to(thread, url, (flags &
+						BW_NAVIGATE_HISTORY) == 0);
+			else if ((flags & BW_NAVIGATE_HISTORY) != 0)
+				browser_window_history_add(bw, page,
+						bw->frag_id);
 			nsurl_unref(url);
-
-			if (referrer != NULL) {
+			if (referrer != NULL)
 				nsurl_unref(referrer);
-			}
 
-			if ((flags & BW_NAVIGATE_HISTORY) != 0) {
-				browser_window_history_add(bw,
-							   bw->current_content,
-							   bw->frag_id);
-			}
-
-			browser_window_update(bw, false);
-
-			if (bw->current_content != NULL) {
+			/* What loads is scrolled once it is there */
+			if (page == bw->current_content) {
+				browser_window_update(bw, len == 0 ||
+						(len == 3 && strncasecmp(
+						lwc_string_data(bw->frag_id),
+						"top", 3) == 0));
 				browser_window_refresh_url_bar(bw);
 			}
 			return NSERROR_OK;
@@ -4031,6 +4048,13 @@ browser_window_get_url(struct browser_window *bw, bool fragment,nsurl** url_out)
 
 	assert(bw != NULL);
 
+	url = bw->loading_content == NULL ? js_page_address(html_page_thread(
+			bw->current_content)) : NULL;
+	if (fragment && url != NULL) {
+		*url_out = nsurl_ref(url);
+		return NSERROR_OK;
+	}
+
 	if (!fragment || bw->frag_id == NULL || bw->loading_content != NULL) {
 		/* If there's a loading content, then the bw->frag_id will have
 		 * been trampled, possibly with a new frag_id, but we will
@@ -4311,6 +4335,7 @@ nserror browser_window_reload(struct browser_window *bw, bool all)
 	hlcache_handle *c;
 	unsigned int i;
 	struct nsurl *reload_url;
+	nserror error;
 
 	if ((bw->current_content) == NULL ||
 	    (bw->loading_content) != NULL) {
@@ -4344,15 +4369,13 @@ nserror browser_window_reload(struct browser_window *bw, bool all)
 
 	content_invalidate_reuse_data(bw->current_content);
 
-	reload_url = hlcache_handle_get_url(bw->current_content);
-
-	return browser_window_navigate(bw,
-				       reload_url,
-				       NULL,
-				       BW_NAVIGATE_NONE,
-				       NULL,
-				       NULL,
-				       NULL);
+	error = browser_window_get_url(bw, true, &reload_url);
+	if (error != NSERROR_OK)
+		return error;
+	error = browser_window_navigate(bw, reload_url, NULL,
+			BW_NAVIGATE_RELOAD, NULL, NULL, NULL);
+	nsurl_unref(reload_url);
+	return error;
 }
 
 

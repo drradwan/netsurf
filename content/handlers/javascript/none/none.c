@@ -92,6 +92,24 @@ bool js_is_running(void)
 	return false;
 }
 
+struct nsurl *js_page_address(jsthread *thread)
+{
+	return NULL; /* the address it was loaded from */
+}
+
+void js_page_starts_at(jsthread *thread, struct nsurl *url)
+{
+}
+
+void js_page_goes_to(jsthread *thread, struct nsurl *url, bool replace)
+{
+}
+
+bool js_page_travels(jsthread *thread, int by, bool go)
+{
+	return false;
+}
+
 void js_layout_changed(jsthread *thread)
 {
 	(void)thread; /* nothing here observes the layout */

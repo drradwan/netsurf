@@ -988,7 +988,10 @@ static nserror nsurl__create_from_section(const char * const url_s,
 		break;
 
 	case URL_FRAGMENT:
-		if (length != 0) {
+		/* An empty one is one too: "#" leads to the top of the page
+		 * that is there, "" loads it again */
+		if (length != 0 || (pegs->fragment < pegs->end &&
+				url_s[pegs->fragment] == '#')) {
 			if (lwc_intern_string(norm_start, length,
 					&url->fragment) != lwc_error_ok) {
 				return NSERROR_NOMEM;

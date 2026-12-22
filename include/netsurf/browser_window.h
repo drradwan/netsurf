@@ -144,7 +144,10 @@ enum browser_window_nav_flags {
 	BW_NAVIGATE_NO_TERMINAL_HISTORY_UPDATE = (1 << 3),
 
 	/** Internal navigation (set only by core features using such) */
-	BW_NAVIGATE_INTERNAL            = (1 << 4)
+	BW_NAVIGATE_INTERNAL            = (1 << 4),
+
+	/** Load the page again, although it is there */
+	BW_NAVIGATE_RELOAD              = (1 << 5)
 };
 
 /**

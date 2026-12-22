@@ -35,6 +35,8 @@
 #include "netsurf/window.h"
 #include "netsurf/browser_window.h"
 #include "content/hlcache.h"
+#include "html/html.h"
+#include "javascript/js.h"
 #include "content/urldb.h"
 #include "netsurf/bitmap.h"
 #include "utils/corestrings.h"
@@ -424,6 +426,7 @@ nserror browser_window_history_update(struct browser_window *bw,
 		struct hlcache_handle *content)
 {
 	struct history *history;
+	nsurl *address, *url;
 	char *title;
 	int sx, sy;
 
@@ -437,6 +440,18 @@ nserror browser_window_history_update(struct browser_window *bw,
 
 	assert(history->current->page.url);
 	assert(history->current->page.title);
+
+	/* Come back to where script took the page */
+	address = js_page_address(html_page_thread(content));
+	if (address != NULL && nsurl_defragment(address, &url) == NSERROR_OK) {
+		nsurl_unref(history->current->page.url);
+		history->current->page.url = url;
+		if (history->current->page.frag_id != NULL)
+			lwc_string_unref(history->current->page.frag_id);
+		history->current->page.frag_id = nsurl_has_component(address,
+				NSURL_FRAGMENT) ? nsurl_get_component(address,
+				NSURL_FRAGMENT) : NULL;
+	}
 
 	title = strdup(content_get_title(content));
 	if (title == NULL) {
@@ -531,6 +546,11 @@ nserror browser_window_history_back(struct browser_window *bw, bool new_window)
 		}
 	}
 
+	/* The page has entries of its own */
+	if (bw != NULL && new_window == false && js_page_travels(
+			html_page_thread(bw->current_content), -1, true))
+		return NSERROR_OK;
+
 	if (!bw || !bw->history || !bw->history->current ||
 	    !bw->history->current->back) {
 		return NSERROR_BAD_PARAMETER;
@@ -545,6 +565,10 @@ nserror browser_window_history_back(struct browser_window *bw, bool new_window)
 nserror browser_window_history_forward(struct browser_window *bw,
 				       bool new_window)
 {
+	if (bw != NULL && new_window == false && js_page_travels(
+			html_page_thread(bw->current_content), 1, true))
+		return NSERROR_OK;
+
 	if (!bw || !bw->history || !bw->history->current ||
 	    !bw->history->current->forward_pref) {
 		return NSERROR_BAD_PARAMETER;
@@ -558,7 +582,8 @@ nserror browser_window_history_forward(struct browser_window *bw,
 bool browser_window_history_back_available(struct browser_window *bw)
 {
 	return (bw && bw->history && bw->history->current &&
-			bw->history->current->back);
+			bw->history->current->back) || (bw && js_page_travels(
+			html_page_thread(bw->current_content), -1, false));
 }
 
 
@@ -566,7 +591,9 @@ bool browser_window_history_back_available(struct browser_window *bw)
 bool browser_window_history_forward_available(struct browser_window *bw)
 {
 	return (bw && bw->history && bw->history->current &&
-			bw->history->current->forward_pref);
+			bw->history->current->forward_pref) || (bw &&
+			js_page_travels(html_page_thread(bw->current_content),
+			1, false));
 }
 
 /* exported interface documented in desktop/browser_history.h */

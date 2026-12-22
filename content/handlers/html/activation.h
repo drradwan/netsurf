@@ -44,6 +44,13 @@ bool html_control_is_disabled(dom_node *node);
  */
 bool html_click(dom_node *node, dom_event *evt, bool follow_link);
 
+/**
+ * Where a click at a node leads to, now
+ *
+ * \return the address, with a reference, or NULL if it is in no link
+ */
+struct nsurl *html_link_at(dom_node *node);
+
 /** Make a click event and dispatch it as html_click() */
 bool html_synthetic_click(dom_node *node);
 

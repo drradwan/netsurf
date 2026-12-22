@@ -230,6 +230,9 @@ struct nsurl *html_iframe_page_url(struct dom_node *node);
 struct nsurl *html_iframe_page_base(struct dom_node *node);
 struct jsthread *html_iframe_page_thread(struct dom_node *node);
 
+/** The script of a page, or NULL */
+struct jsthread *html_page_thread(struct hlcache_handle *h);
+
 /**
  * An iframe element's window loaded: load at the element, and its page's
  * own load may come now (it waits for its frames)

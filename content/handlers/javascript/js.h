@@ -31,6 +31,7 @@ struct dom_node;
 struct dom_element;
 struct dom_string;
 struct browser_window;
+struct nsurl;
 
 /**
  * JavaScript interpreter heap
@@ -236,6 +237,33 @@ bool js_element_is_defined(jsthread *thread, struct dom_node *element);
  * This runs no script; that happens once control is back in the main loop.
  */
 void js_layout_changed(jsthread *thread);
+
+/**
+ * The address a page is at, which script and links to its fragments change
+ *
+ * \return the address (borrowed), or NULL if the page has no script
+ */
+struct nsurl *js_page_address(jsthread *thread);
+
+/** Tell a page, before it runs script, with which fragment it was asked for */
+void js_page_starts_at(jsthread *thread, struct nsurl *url);
+
+/**
+ * A page goes to a fragment of itself
+ *
+ * It keeps an entry of its history for that. Its script is told once control
+ * is back in the main loop.
+ *
+ * \param replace  Not as an entry of its own
+ */
+void js_page_goes_to(jsthread *thread, struct nsurl *url, bool replace);
+
+/**
+ * Whether a page has an entry of its own so many steps on in its history
+ *
+ * \param go  Go there if so
+ */
+bool js_page_travels(jsthread *thread, int by, bool go);
 
 /**
  * How much memory the scripts of a heap use, in bytes. It walks the heap.

@@ -2515,6 +2515,17 @@ bool html_get_id_offset(hlcache_handle *h, lwc_string *frag_id, int *x, int *y)
 }
 
 /* exported interface documented in html/html.h */
+struct jsthread *html_page_thread(hlcache_handle *h)
+{
+	html_content *c;
+
+	if (h == NULL || content_get_type(h) != CONTENT_HTML)
+		return NULL;
+	c = (html_content *) hlcache_handle_get_content(h);
+	return c != NULL ? c->jsthread : NULL;
+}
+
+/* exported interface documented in html/html.h */
 bool html_has_fixed(hlcache_handle *h)
 {
 	html_content *c;

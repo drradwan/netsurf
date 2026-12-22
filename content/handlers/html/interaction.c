@@ -1340,6 +1340,7 @@ mouse_action_drag_none(html_content *html,
 	 * not on heap to avoid allocation or stack because it is large
 	 */
 	static struct mouse_action_state mas;
+	nsurl *link_url = NULL;
 
 	res = get_mouse_action_node(html, x, y, &mas);
 	if (res != NSERROR_OK) {
@@ -1405,12 +1406,26 @@ mouse_action_drag_none(html_content *html,
 	/* Tell the page. A handler that prevents the click of a link keeps it
 	 * from being followed. */
 	{
+		dom_node *node = dom_node_ref(mas.node);
+		nsurl *url;
 		bool go_on;
 
+		/* The boxes may go meanwhile */
+		if (mas.link.url != NULL)
+			link_url = nsurl_ref(mas.link.url);
 		html_pointer_events(html, mas.node, mouse, x, y, &go_on);
 		if (go_on == false && (mas.result.action == ACTION_NAVIGATE ||
 				mas.result.action == ACTION_JS))
 			mas.result.action = ACTION_NONE;
+		/* A handler may have changed the link, and the address it is
+		 * relative to may have changed since the box was made */
+		if (mas.result.action == ACTION_NAVIGATE &&
+				mas.link.is_imagemap == false &&
+				(url = html_link_at(node)) != NULL) {
+			nsurl_unref(link_url);
+			link_url = url;
+		}
+		dom_node_unref(node);
 	}
 
 	/* deferred actions that can cause this browser_window to be destroyed
@@ -1431,7 +1446,7 @@ mouse_action_drag_none(html_content *html,
 				browser_window_find_target(bw,
 							   mas.link.target,
 							   mouse),
-				mas.link.url,
+				link_url,
 				content_get_url(c),
 				BW_NAVIGATE_HISTORY,
 				NULL,
@@ -1440,7 +1455,7 @@ mouse_action_drag_none(html_content *html,
 		break;
 
 	case ACTION_JS:
-		path = nsurl_get_component(mas.link.url, NSURL_PATH);
+		path = nsurl_get_component(link_url, NSURL_PATH);
 		if (path != NULL) {
 			html_exec(c,
 				  lwc_string_data(path),
@@ -1462,6 +1477,9 @@ mouse_action_drag_none(html_content *html,
 		res = NSERROR_OK;
 		break;
 	}
+
+	if (link_url != NULL)
+		nsurl_unref(link_url);
 
 	return res;
 }

@@ -1015,6 +1015,24 @@ static dom_node *labelled_by(dom_node *label)
 	return NULL;
 }
 
+/* exported interface documented in html/activation.h */
+nsurl *html_link_at(dom_node *node)
+{
+	html_content *html = html_content_of_node(node);
+	dom_node *link = activated_by(node);
+	dom_string *href = link != NULL ? attribute(link, "href") : NULL;
+	nsurl *url = NULL;
+
+	if (html != NULL && href != NULL && nsurl_join(html->base_url,
+			dom_string_data(href), &url) != NSERROR_OK)
+		url = NULL;
+	if (href != NULL)
+		dom_string_unref(href);
+	if (link != NULL)
+		dom_node_unref(link);
+	return url;
+}
+
 static void follow(dom_node *link)
 {
 	html_content *html = html_content_of_node(link);
