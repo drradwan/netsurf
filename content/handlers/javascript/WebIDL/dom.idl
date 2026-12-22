@@ -354,6 +354,9 @@ interface Text : CharacterData {
   readonly attribute DOMString wholeText;
 };
 [Exposed=Window]
+interface CDATASection : Text {
+};
+
 interface ProcessingInstruction : CharacterData {
   readonly attribute DOMString target;
 };
