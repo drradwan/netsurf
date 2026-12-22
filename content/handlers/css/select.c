@@ -1091,9 +1091,9 @@ static bool attribute_value_is_caseless(lwc_string *name)
 /**
  * Get a name in a selector as the document has it
  *
- * Making it anew each time means to look it up among all strings, which took a
- * tenth of the time of selecting. The table is of any size: it only has to
- * hold most of the attributes and elements that a page's selectors name.
+ * Making it anew each time means to look it up among all strings, which took
+ * most of the time of selecting on a page with hundreds of names (YouTube)
+ * while names that share a slot replaced each other here.
  *
  * \param name  The name
  * \param out   Updated to it, for the caller to unref
@@ -1104,32 +1104,68 @@ static bool attribute_value_is_caseless(lwc_string *name)
 static dom_exception dom_name(lwc_string *name, dom_string **out,
 		bool *caseless)
 {
-	static struct {
+	static struct known_name {
 		lwc_string *name;
 		dom_string *string;
 		bool caseless;
-	} names[256];
-	unsigned int i = lwc_string_hash_value(name) % 256;
-	dom_string *string;
+	} *names;
+	static unsigned int size, count;	/* size is a power of two */
+	struct known_name *known;
+	unsigned int i;
 	dom_exception err;
 
-	if (names[i].name != name) {
+	/* Safety limit: beyond it the names of all pages there were are
+	 * forgotten. It only has to be more than one page has. */
+	if (count == 8192) {
+		for (i = 0; i < size; i++) {
+			if (names[i].name != NULL) {
+				lwc_string_unref(names[i].name);
+				dom_string_unref(names[i].string);
+			}
+		}
+		free(names);
+		names = NULL;
+		size = count = 0;
+	}
+	if (count * 2 >= size) {
+		unsigned int more = size == 0 ? 256 : size * 2;
+		struct known_name *bigger = calloc(more, sizeof(*bigger));
+
+		if (bigger == NULL)
+			return DOM_NO_MEM_ERR;
+		for (i = 0; i < size; i++) {
+			unsigned int k;
+
+			if (names[i].name == NULL)
+				continue;
+			k = lwc_string_hash_value(names[i].name);
+			while (bigger[k & (more - 1)].name != NULL)
+				k++;
+			bigger[k & (more - 1)] = names[i];
+		}
+		free(names);
+		names = bigger;
+		size = more;
+	}
+
+	i = lwc_string_hash_value(name);
+	while (names[i & (size - 1)].name != NULL &&
+			names[i & (size - 1)].name != name)
+		i++;
+	known = &names[i & (size - 1)];
+	if (known->name == NULL) {
 		err = dom_string_create_interned(
 				(const uint8_t *) lwc_string_data(name),
-				lwc_string_length(name), &string);
+				lwc_string_length(name), &known->string);
 		if (err != DOM_NO_ERR)
 			return err;
-		if (names[i].name != NULL) {
-			lwc_string_unref(names[i].name);
-			dom_string_unref(names[i].string);
-		}
-		names[i].name = lwc_string_ref(name);
-		names[i].string = string;
-		names[i].caseless = attribute_value_is_caseless(name);
+		known->name = lwc_string_ref(name);
+		known->caseless = attribute_value_is_caseless(name);
+		count++;
 	}
-	*out = dom_string_ref(names[i].string);
+	*out = dom_string_ref(known->string);
 	if (caseless != NULL)
-		*caseless = names[i].caseless;
+		*caseless = known->caseless;
 	return DOM_NO_ERR;
 }
 
