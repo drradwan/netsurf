@@ -1,0 +1,12 @@
+// SVG 2 (https://www.w3.org/TR/SVG2/), the interfaces scripts test for
+// first: the element tree above the shapes
+
+interface SVGElement : Element {
+  readonly attribute SVGSVGElement? ownerSVGElement;
+};
+
+interface SVGGraphicsElement : SVGElement {
+};
+
+interface SVGSVGElement : SVGGraphicsElement {
+};
