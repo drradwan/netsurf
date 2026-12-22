@@ -153,6 +153,12 @@ union content_msg_data {
 	} iframe;
 
 	/**
+	 * CONTENT_MSG_GETWINDOW - The window the page is shown in, or loads
+	 * in (its script runs then); left alone by any other
+	 */
+	struct browser_window **window;
+
+	/**
 	 * CONTENT_MSG_GETDIMS - Get the viewport dimensions
 	 */
 	struct {

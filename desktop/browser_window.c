@@ -1712,6 +1712,11 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 		}
 		break;
 
+	case CONTENT_MSG_GETWINDOW:
+		if (c == bw->current_content || c == bw->loading_content)
+			*(event->data.window) = bw;
+		break;
+
 	case CONTENT_MSG_GETDIMS:
 		{
 			int width;

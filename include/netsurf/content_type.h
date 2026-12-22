@@ -148,6 +148,9 @@ typedef enum {
 	/** An iframe element's window, made or asked for */
 	CONTENT_MSG_IFRAME,
 
+	/** The window of a page, also while it still loads */
+	CONTENT_MSG_GETWINDOW,
+
 	/** Get viewport dimensions. */
 	CONTENT_MSG_GETDIMS,
 

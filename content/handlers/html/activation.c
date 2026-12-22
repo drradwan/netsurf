@@ -22,6 +22,7 @@
 #include "netsurf/keypress.h"
 #include "netsurf/mouse.h"
 #include "netsurf/window.h"
+#include "content/content.h"
 #include "content/content_protected.h"
 #include "netsurf/types.h"
 #include "desktop/frame_types.h"
@@ -781,6 +782,22 @@ bool html_key_activates(html_content *html, uint32_t key)
 	return does;
 }
 
+/**
+ * The window of a page: the one it is shown in, or while it still loads (and
+ * its script runs) the one it loads in, which html_open has not given it yet
+ */
+static struct browser_window *window_of(html_content *html)
+{
+	struct browser_window *bw = NULL;
+	union content_msg_data msg;
+
+	if (html->bw != NULL)
+		return html->bw;
+	msg.window = &bw;
+	content_broadcast(&html->base, CONTENT_MSG_GETWINDOW, &msg);
+	return bw;
+}
+
 /* ── Forms ────────────────────────────────────────────────────────────── */
 
 /* exported interface documented in html/activation.h */
@@ -789,7 +806,7 @@ void html_submit(dom_node *node, dom_node *submitter, bool ask)
 	html_content *html = html_content_of_node(node);
 	struct form *forms, *form, *prev;
 	struct form_control button;
-	struct browser_window *target;
+	struct browser_window *bw, *target;
 	dom_string *override;
 	nsurl *action = NULL;
 	nserror res;
@@ -798,7 +815,7 @@ void html_submit(dom_node *node, dom_node *submitter, bool ask)
 			true, true) == false)
 		return;
 
-	if (html == NULL || html->bw == NULL)
+	if (html == NULL || (bw = window_of(html)) == NULL)
 		return;
 
 	/* Read the form as it is now: script may have made or changed it.
@@ -830,7 +847,7 @@ void html_submit(dom_node *node, dom_node *submitter, bool ask)
 
 			memset(&button, 0, sizeof(button));
 			button.node = submitter;
-			target = browser_window_find_target(html->bw,
+			target = browser_window_find_target(bw,
 					form->target, 0);
 			if (form->action != NULL && target != NULL)
 				res = form_submit(content_get_url(&html->base),
@@ -976,7 +993,7 @@ static void follow(dom_node *link)
 	nsurl *url;
 	bool js;
 
-	if (html != NULL && html->bw != NULL && href != NULL &&
+	if (html != NULL && (bw = window_of(html)) != NULL && href != NULL &&
 			nsurl_join(html->base_url, dom_string_data(href),
 					&url) == NSERROR_OK) {
 		scheme = nsurl_get_component(url, NSURL_SCHEME);
@@ -993,7 +1010,7 @@ static void follow(dom_node *link)
 				lwc_string_unref(path);
 			}
 		} else {
-			bw = browser_window_find_target(html->bw,
+			bw = browser_window_find_target(bw,
 					target != NULL ?
 					dom_string_data(target) :
 					html->base_target, 0);
