@@ -108,6 +108,16 @@ void html_note_counted_after(dom_node *n);
 /** Note that a rule looked whether an element is empty */
 void html_note_asked_empty(dom_node *n);
 
+/**
+ * What an element's :has() was when it was asked last, if that holds
+ *
+ * \return whether it is known
+ */
+bool html_kept_answer(dom_node *n, const css_selector_list *list, bool *match);
+
+/** Keep it, to outdate the styles that depend on it once it is another */
+void html_note_answer(dom_node *n, css_selector_list *list, bool match);
+
 /** Do not call back for changes any more */
 void html_cancel_rebuild(struct html_content *c);
 

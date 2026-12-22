@@ -148,17 +148,44 @@ bool layout_item_box(struct box *b, int available_width, int height,
 	return success;
 }
 
+/** Whether something in a block is by the height of that */
+static bool has_part_of_height(const struct box *b)
+{
+	const struct box *c;
+
+	for (c = b->children; c != NULL; c = c->next) {
+		css_fixed v = 0;
+		css_unit unit = CSS_UNIT_PX;
+
+		if (c->style != NULL && ((css_computed_height(c->style, &v,
+				&unit) == CSS_HEIGHT_SET &&
+				unit == CSS_UNIT_PCT) ||
+				(css_computed_min_height(c->style, &v,
+				&unit) == CSS_MIN_HEIGHT_SET &&
+				unit == CSS_UNIT_PCT && v != 0)))
+			return true;
+	}
+	return false;
+}
+
 /* Documented in layout_internal.h */
 bool layout_stretch_item(struct box *b, int height, html_content *content)
 {
-	/* Nothing in a block that is no control depends on a height its style
-	 * does not give, so
+	/* Little in a block that is no control depends on a height its style
+	 * does not give (Flexbox 9.8), so
 	 * it need not be laid out again: containers in containers would be
 	 * laid out twice as often with each level */
-	b->height = height;
-	if ((b->type != BOX_BLOCK || b->gadget != NULL) &&
-			layout_item_box(b, b->width, height, content) == false)
-		return false;
+	if (b->type != BOX_BLOCK || b->gadget != NULL ||
+			has_part_of_height(b)) {
+		bool done;
+
+		b->height = height;
+		b->flags |= HEIGHT_GIVEN;
+		done = layout_item_box(b, b->width, height, content);
+		b->flags &= ~HEIGHT_GIVEN;
+		if (done == false)
+			return false;
+	}
 	b->height = height;
 	return true;
 }

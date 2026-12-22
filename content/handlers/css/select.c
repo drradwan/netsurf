@@ -84,6 +84,12 @@ static css_error node_is_hover(void *pw, void *node, bool *match);
 static css_error node_is_active(void *pw, void *node, bool *match);
 static css_error node_is_focus(void *pw, void *node, bool *match);
 static css_error node_is_defined(void *pw, void *node, bool *match);
+static css_error first_child_node(void *pw, void *node, void **child);
+static css_error next_sibling_node(void *pw, void *node, void **sibling);
+static css_error style_kept_answer(void *pw, void *node,
+		const css_selector_list *list, bool *kept, bool *match);
+static css_error style_has_answer(void *pw, void *node,
+		css_selector_list *list, bool match);
 static css_error node_is_enabled(void *pw, void *node, bool *match);
 static css_error node_is_disabled(void *pw, void *node, bool *match);
 static css_error node_is_checked(void *pw, void *node, bool *match);
@@ -141,6 +147,10 @@ static css_select_handler selection_handler = {
 	get_libcss_node_data,
 	NULL,
 	node_is_defined,
+	first_child_node,
+	next_sibling_node,
+	style_kept_answer,
+	style_has_answer,
 };
 
 /**
@@ -443,6 +453,8 @@ css_error nscss_query_match(nscss_query *query, dom_node *node,
 	query_handler.node_count_siblings = node_count_siblings;
 	query_handler.node_is_empty = node_is_empty;
 	query_handler.node_is_scope = query_node_is_scope;
+	query_handler.node_kept_answer = NULL;
+	query_handler.node_has_answer = NULL;
 	query->ctx.scope = scope;
 	query->ctx.focus = html_focus_in_document_of(node);
 
@@ -565,11 +577,25 @@ css_select_results *nscss_compose_again(nscss_select_ctx *ctx, dom_node *n,
 bool nscss_styles_node(nscss_select_ctx *ctx, dom_node *n,
 		const css_media *media, const css_unit_ctx *unit_len_ctx)
 {
+	css_select_handler handler = selection_handler;
 	bool styles = true;
 
+	/* The sheet is one of rules that changed, and goes */
+	handler.node_kept_answer = NULL;
+	handler.node_has_answer = NULL;
 	css_select_styles_node(ctx->ctx, n, unit_len_ctx, media,
-			&selection_handler, ctx, &styles);
+			&handler, ctx, &styles);
 	return styles;
+}
+
+/* exported interface documented in content/handlers/css/select.h */
+bool nscss_node_has(nscss_select_ctx *ctx, dom_node *n,
+		const css_selector_list *list)
+{
+	bool has = false;
+
+	css_select_has(ctx->ctx, n, list, &selection_handler, ctx, &has);
+	return has;
 }
 
 /* exported interface documented in content/handlers/css/select.h */
@@ -1577,6 +1603,57 @@ css_error node_count_siblings(void *pw, void *n, bool same_name,
 	}
 
 	*count = cnt;
+	return CSS_OK;
+}
+
+/** The first element from a node on, whose reference is given up: the tree
+ * holds it */
+static void *element_from(dom_node *n)
+{
+	dom_node_type type;
+
+	while (n != NULL && (dom_node_get_node_type(n, &type) != DOM_NO_ERR ||
+			type != DOM_ELEMENT_NODE)) {
+		dom_node *next = NULL;
+
+		dom_node_get_next_sibling(n, &next);
+		dom_node_unref(n);
+		n = next;
+	}
+	if (n != NULL)
+		dom_node_unref(n);
+	return n;
+}
+
+static css_error first_child_node(void *pw, void *node, void **child)
+{
+	dom_node *n = NULL;
+
+	dom_node_get_first_child(node, &n);
+	*child = element_from(n);
+	return CSS_OK;
+}
+
+static css_error next_sibling_node(void *pw, void *node, void **sibling)
+{
+	dom_node *n = NULL;
+
+	dom_node_get_next_sibling(node, &n);
+	*sibling = element_from(n);
+	return CSS_OK;
+}
+
+static css_error style_kept_answer(void *pw, void *node,
+		const css_selector_list *list, bool *kept, bool *match)
+{
+	*kept = html_kept_answer(node, list, match);
+	return CSS_OK;
+}
+
+static css_error style_has_answer(void *pw, void *node,
+		css_selector_list *list, bool match)
+{
+	html_note_answer(node, list, match);
 	return CSS_OK;
 }
 

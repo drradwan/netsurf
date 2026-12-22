@@ -68,6 +68,10 @@ css_select_results *nscss_compose_again(nscss_select_ctx *ctx, dom_node *n,
 bool nscss_styles_node(nscss_select_ctx *ctx, dom_node *n,
 		const css_media *media, const css_unit_ctx *unit_len_ctx);
 
+/** Whether an element :has() one of some selectors now */
+bool nscss_node_has(nscss_select_ctx *ctx, dom_node *n,
+		const css_selector_list *list);
+
 /** Drop what libcss keeps on an element, which no longer holds */
 void nscss_forget_node(dom_node *n);
 

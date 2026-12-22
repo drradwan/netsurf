@@ -219,6 +219,13 @@ static inline bool lh__box_is_absolute(const struct box *b)
 	       css_computed_position(b->style) == CSS_POSITION_FIXED;
 }
 
+/** Whether a box is among those of a line, but placed elsewhere */
+static inline bool lh__box_is_off_line(const struct box *b)
+{
+	return (b->type == BOX_INLINE_BLOCK || b->type == BOX_INLINE_FLEX) &&
+			b->style != NULL && lh__box_is_absolute(b);
+}
+
 static inline bool lh__flex_main_is_horizontal(const struct box *flex)
 {
 	const css_computed_style *style = flex->style;
@@ -488,6 +495,41 @@ static inline void layout_handle_box_sizing(
 	}
 }
 
+/** What a height in percent of a box is of, or AUTO (CSS 2.1 10.5) */
+static inline int lh__percent_height_base(const struct box *box,
+		int viewport_height)
+{
+	const struct box *around = NULL;
+	css_fixed f = 0;
+	css_unit u = CSS_UNIT_PX;
+	bool absolute = box->style != NULL && lh__box_is_absolute(box);
+
+	if (absolute && box->parent != NULL) {
+		around = box->float_container;
+	} else if (box->style != NULL && box->float_container &&
+			(css_computed_float(box->style) == CSS_FLOAT_LEFT ||
+			css_computed_float(box->style) == CSS_FLOAT_RIGHT)) {
+		assert(box->parent && box->parent->parent &&
+				box->parent->parent->parent);
+		around = box->parent->parent->parent;
+	} else if (box->parent != NULL) {
+		around = box->parent->type == BOX_INLINE_CONTAINER ?
+				box->parent->parent : box->parent;
+	}
+
+	if (around != NULL && around->height != AUTO &&
+			(absolute || (around->flags & HEIGHT_GIVEN) != 0 ||
+			(around->style != NULL &&
+			css_computed_height(around->style, &f, &u) ==
+					CSS_HEIGHT_SET)))
+		return around->height;
+	/* the root element, or its child */
+	if ((box->parent == NULL || box->parent->parent == NULL) &&
+			viewport_height >= 0)
+		return viewport_height;
+	return AUTO;
+}
+
 /**
  * Calculate width, height, and thickness of margins, paddings, and borders.
  *
@@ -523,7 +565,6 @@ static inline void layout_find_dimensions(
 		int padding[4],
 		struct box_border border[4])
 {
-	struct box *containing_block = NULL;
 	unsigned int i;
 
 	if (width) {
@@ -545,70 +586,12 @@ static inline void layout_find_dimensions(
 
 		if (htype == CSS_HEIGHT_SET) {
 			if (unit == CSS_UNIT_PCT) {
-				enum css_height_e cbhtype = CSS_HEIGHT_AUTO;
+				int base = lh__percent_height_base(box,
+						viewport_height);
 
-				if (lh__box_is_absolute(box) &&
-						box->parent) {
-					/* Box is absolutely positioned */
-					assert(box->float_container);
-					containing_block = box->float_container;
-				} else if (box->float_container &&
-					!lh__box_is_absolute(box) &&
-					(css_computed_float(box->style) ==
-						CSS_FLOAT_LEFT ||
-					 css_computed_float(box->style) ==
-						CSS_FLOAT_RIGHT)) {
-					/* Box is a float */
-					assert(box->parent &&
-						box->parent->parent &&
-						box->parent->parent->parent);
-
-					containing_block =
-						box->parent->parent->parent;
-				} else if (box->parent && box->parent->type !=
-						BOX_INLINE_CONTAINER) {
-					/* Box is a block level element */
-					containing_block = box->parent;
-				} else if (box->parent && box->parent->type ==
-						BOX_INLINE_CONTAINER) {
-					/* Box is an inline block */
-					assert(box->parent->parent);
-					containing_block = box->parent->parent;
-				}
-
-				/* the viewport, a fixed box's, has none */
-				if (containing_block &&
-						containing_block->style) {
-					css_fixed f = 0;
-					css_unit u = CSS_UNIT_PX;
-
-					cbhtype = css_computed_height(
-							containing_block->style,
-							&f, &u);
-				}
-
-				if (containing_block &&
-					containing_block->height != AUTO &&
-					(lh__box_is_absolute(box) ||
-						cbhtype == CSS_HEIGHT_SET)) {
-					/* Box is absolutely positioned or its
-					 * containing block has a valid
-					 * specified height.
-					 * (CSS 2.1 Section 10.5) */
-					*height = FPCT_OF_INT_TOINT(value,
-						containing_block->height);
-				} else if ((!box->parent ||
-						!box->parent->parent) &&
-						viewport_height >= 0) {
-					/* If root element or it's child
-					 * (HTML or BODY) */
-					*height = FPCT_OF_INT_TOINT(value,
-							viewport_height);
-				} else {
-					/* precentage height not permissible
-					 * treat height as auto */
-					*height = AUTO;
-				}
+				/* where that is not known, it is auto */
+				*height = base == AUTO ? AUTO :
+						FPCT_OF_INT_TOINT(value, base);
 			} else {
 				*height = FIXTOINT(css_unit_len2device_px(
 						style, unit_len_ctx,
@@ -709,8 +692,11 @@ static inline void layout_find_dimensions(
 
 		if (type == CSS_MAX_HEIGHT_SET) {
 			if (unit == CSS_UNIT_PCT) {
-				/* TODO: handle percentage */
-				*max_height = -1;
+				int base = lh__percent_height_base(box,
+						viewport_height);
+
+				*max_height = base == AUTO ? -1 :
+						FPCT_OF_INT_TOINT(value, base);
 			} else {
 				*max_height = FIXTOINT(css_unit_len2device_px(
 						style, unit_len_ctx,
@@ -731,8 +717,11 @@ static inline void layout_find_dimensions(
 
 		if (type == CSS_MIN_HEIGHT_SET) {
 			if (unit == CSS_UNIT_PCT) {
-				/* TODO: handle percentage */
-				*min_height = 0;
+				int base = lh__percent_height_base(box,
+						viewport_height);
+
+				*min_height = base == AUTO ? 0 :
+						FPCT_OF_INT_TOINT(value, base);
 			} else {
 				*min_height = FIXTOINT(css_unit_len2device_px(
 						style, unit_len_ctx,

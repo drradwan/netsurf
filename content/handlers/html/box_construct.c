@@ -715,9 +715,10 @@ construct_element(struct box_construct_ctx *ctx,
 		 * into inline block so that the boxes are constructed in an
 		 * inline container as if they were not absolutely positioned.
 		 * Layout expects and handles this. In a flex container they
-		 * are blocks, which are no items if positioned. */
-		box->type = box__containing_block_is_flex(&props) ? BOX_BLOCK :
-				box_map[CSS_DISPLAY_INLINE_BLOCK];
+		 * become blocks below, which are no items if positioned. */
+		box->type = css_display == CSS_DISPLAY_INLINE_FLEX ||
+				css_display == CSS_DISPLAY_INLINE_GRID ?
+				BOX_INLINE_FLEX : BOX_INLINE_BLOCK;
 	} else if (props.node_is_root) {
 		/* Special case for root element: force it to BLOCK, or the
 		 * rest of the layout will break. */

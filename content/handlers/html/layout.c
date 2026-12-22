@@ -645,8 +645,8 @@ layout_minmax_line(struct box *first,
 
 		if (b->type == BOX_INLINE_BLOCK || b->type == BOX_INLINE_FLEX) {
 			layout_minmax_block(b, font_func, content);
-			if (b->style != NULL && lh__box_is_absolute(b))
-				continue;	/* not on the line */
+			if (lh__box_is_off_line(b))
+				continue;
 			if (min < b->min_width)
 				min = b->min_width;
 			max += b->max_width;
@@ -1386,8 +1386,7 @@ static bool layout_has_no_line(const css_unit_ctx *unit_len_ctx,
 		if (lh__box_is_float_box(c) || (c->type == BOX_TEXT &&
 				c->length == 0))
 			continue;
-		if (c->type == BOX_INLINE_BLOCK && c->style != NULL &&
-				lh__box_is_absolute(c))
+		if (lh__box_is_off_line(c))
 			continue;
 		if ((c->type != BOX_INLINE && c->type != BOX_INLINE_END) ||
 				c->text != NULL || c->gadget != NULL ||
@@ -3286,11 +3285,7 @@ static int layout_line_align(struct box *first, struct box *end, int y,
 
 			if (lh__box_is_float_box(d) || d->style == NULL)
 				continue;
-			if (d->type == BOX_INLINE_BLOCK &&
-					(css_computed_position(d->style) ==
-						CSS_POSITION_ABSOLUTE ||
-					 css_computed_position(d->style) ==
-						CSS_POSITION_FIXED))
+			if (lh__box_is_off_line(d))
 				continue;
 
 			font_plot_style_from_css(unit_len_ctx, ps, &fstyle);
@@ -3507,11 +3502,7 @@ layout_line(struct box *first,
 
 		if (lh__box_is_float_box(b))
 			continue;
-		if (b->type == BOX_INLINE_BLOCK &&
-				(css_computed_position(b->style) ==
-						CSS_POSITION_ABSOLUTE ||
-				 css_computed_position(b->style) ==
-						CSS_POSITION_FIXED))
+		if (lh__box_is_off_line(b))
 			continue;
 
 		assert(b->style != NULL);
@@ -3742,11 +3733,7 @@ layout_line(struct box *first,
 
 		NSLOG(layout, DEBUG,  "pass 2: b %p, x %i", b, x);
 
-		if (b->type == BOX_INLINE_BLOCK &&
-				(css_computed_position(b->style) ==
-						CSS_POSITION_ABSOLUTE ||
-				 css_computed_position(b->style) ==
-						CSS_POSITION_FIXED)) {
+		if (lh__box_is_off_line(b)) {
 			b->x = x + space_after;
 
 		} else if (lh__box_is_inline_flow(b)) {
@@ -4094,11 +4081,7 @@ layout_line(struct box *first,
 	for (d = first; d != b; d = d->next) {
 		d->flags &= ~NEW_LINE;
 
-		if (d->type == BOX_INLINE_BLOCK &&
-				(css_computed_position(d->style) ==
-						CSS_POSITION_ABSOLUTE ||
-				 css_computed_position(d->style) ==
-						CSS_POSITION_FIXED)) {
+		if (lh__box_is_off_line(d)) {
 			/* positioned inline-blocks:
 			 * set static position (x,y) only, rest of positioning
 			 * is handled later */
@@ -4118,8 +4101,9 @@ layout_line(struct box *first,
 				/* text */
 				used_height = d->height;
 			}
-		} else if ((d->type == BOX_INLINE) ||
-				d->type == BOX_INLINE_BLOCK) {
+		} else if (d->type == BOX_INLINE ||
+				d->type == BOX_INLINE_BLOCK ||
+				d->type == BOX_INLINE_FLEX) {
 			/* replaced inlines and inline-blocks */
 			d->x += x0;
 			d->y = *y + d->border[TOP].width + d->margin[TOP];

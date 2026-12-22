@@ -236,6 +236,9 @@ typedef struct html_content {
 	/** Text of the rules that came and went since styles were selected */
 	char *changed_rules;
 	size_t changed_rules_len;
+	/** Elements whose :has() may be another now, see html/rebuild.c */
+	dom_node **to_ask;
+	unsigned int to_ask_count, to_ask_size;
 	/** Number of entries in stylesheet_content. */
 	unsigned int stylesheet_count;
 	/** Stylesheets. Each may be NULL. */

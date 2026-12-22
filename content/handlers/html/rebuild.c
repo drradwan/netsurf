@@ -59,6 +59,12 @@ enum change {
 					 * the style of those below differs */
 };
 
+/** What an element's :has() was */
+struct has_answer {
+	css_selector_list *list;	/**< With a reference */
+	bool match;
+};
+
 /** What an element keeps from one build of the boxes to the next */
 struct node_style {
 	css_select_results *styles;	/**< NULL until styled */
@@ -69,8 +75,19 @@ struct node_style {
 	bool outdated_below;		/**< And so for all below it */
 	bool counted_after;		/**< A rule counted what follows it */
 	bool asked_empty;		/**< A rule looked if it is empty */
+	bool to_ask;			/**< Listed in to_ask */
 	unsigned char changes;		/**< Of enum change, while listed */
+	unsigned int answer_count;
+	struct has_answer *answers;	/**< Not kept if to be asked again */
 };
+
+static void forget_answers(struct node_style *ns)
+{
+	while (ns->answer_count > 0)
+		css_selector_list_unref(ns->answers[--ns->answer_count].list);
+	free(ns->answers);
+	ns->answers = NULL;
+}
 
 static void node_style_handler(dom_node_operation operation, dom_string *key,
 		void *data, struct dom_node *src, struct dom_node *dst)
@@ -84,6 +101,7 @@ static void node_style_handler(dom_node_operation operation, dom_string *key,
 	if (ns->parent != NULL)
 		css_select_results_destroy(ns->parent);
 	css_custom_properties_unref(ns->inherited);
+	forget_answers(ns);
 	free(ns);
 }
 
@@ -360,6 +378,8 @@ css_select_results *html_style_of(html_content *c, dom_node *n,
 			same_styles(ns->parent, parent))
 		return css_select_results_ref(ns->styles);
 
+	if (ns->generation != c->style_generation && ns->to_ask == false)
+		forget_answers(ns);	/* all below is styled again too */
 	styles = make_style(c, n, parent, current == false);
 	if (styles == NULL)
 		return NULL;
@@ -452,6 +472,44 @@ void html_note_asked_empty(dom_node *n)
 		ns->asked_empty = true;
 }
 
+/* exported interface documented in html/rebuild.h */
+bool html_kept_answer(dom_node *n, const css_selector_list *list, bool *match)
+{
+	struct node_style *ns = node_style(n, false);
+	unsigned int i;
+
+	if (ns == NULL || ns->to_ask)
+		return false;
+	for (i = 0; i < ns->answer_count; i++) {
+		if (ns->answers[i].list == list) {
+			*match = ns->answers[i].match;
+			return true;
+		}
+	}
+	return false;
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_note_answer(dom_node *n, css_selector_list *list, bool match)
+{
+	struct node_style *ns = node_style(n, true);
+	struct has_answer *more;
+	unsigned int i;
+
+	if (ns == NULL)
+		return;
+	for (i = 0; i < ns->answer_count; i++) {
+		if (ns->answers[i].list == list)
+			return;	/* it is to be asked: then this is seen */
+	}
+	more = realloc(ns->answers, (ns->answer_count + 1) * sizeof(*more));
+	if (more == NULL)
+		return;
+	ns->answers = more;
+	more[ns->answer_count].list = css_selector_list_ref(list);
+	more[ns->answer_count++].match = match;
+}
+
 /* ── Changes ──────────────────────────────────────────────────────────── */
 
 /** Whether changes matter now: there are boxes, and we are not making them */
@@ -495,6 +553,86 @@ static void note_change(html_content *c, dom_node *element, enum change change)
 	html_dom_changed(c);
 }
 
+/** The :has() of an element may be another now, if it was asked for */
+static void ask_again(html_content *c, dom_node *n)
+{
+	struct node_style *ns = is_element(n) ? node_style(n, false) : NULL;
+
+	if (ns == NULL || ns->answer_count == 0 || ns->to_ask)
+		return;
+	if (c->to_ask_count == c->to_ask_size) {
+		unsigned int size = c->to_ask_size * 2 + 16;
+		dom_node **more = realloc(c->to_ask, size * sizeof(*more));
+
+		if (more == NULL) {
+			c->style_generation++;
+			c->remake_boxes = true;
+			html_dom_changed(c);
+			return;
+		}
+		c->to_ask = more;
+		c->to_ask_size = size;
+	}
+	c->to_ask[c->to_ask_count++] = dom_node_ref(n);
+	ns->to_ask = true;
+	html_dom_changed(c);
+}
+
+/** Whether rules look into an element, or also beside it, from above */
+static bool looked_at_by_has(html_content *c, dom_node *n, bool *beside)
+{
+	bool any = false;
+
+	*beside = false;
+	css_select_ctx_relative(select_ctx_of(c, n, NULL), &any, beside);
+	return any;
+}
+
+/** A node changed: ask those above it, and those before these, again */
+static void ask_above(html_content *c, dom_node *n)
+{
+	bool beside;
+
+	if (looked_at_by_has(c, n, &beside) == false)
+		return;
+	n = dom_node_ref(n);
+	while (n != NULL) {
+		dom_node *before = NULL;
+
+		ask_again(c, n);
+		if (beside)
+			dom_node_get_previous_sibling(n, &before);
+		while (before != NULL) {
+			dom_node *previous = NULL;
+
+			ask_again(c, before);
+			dom_node_get_previous_sibling(before, &previous);
+			dom_node_unref(before);
+			before = previous;
+		}
+		n = step_up(n);
+	}
+}
+
+/** A child came or went */
+static void ask_above_child(html_content *c, dom_node *parent)
+{
+	dom_node *child = NULL;
+	bool beside;
+
+	if (looked_at_by_has(c, parent, &beside) == false)
+		return;
+	if (beside)
+		dom_node_get_first_child(parent, &child);
+	while (child != NULL) {
+		ask_again(c, child);
+		child = step_next(child);
+	}
+	ask_above(c, parent);
+}
+
+/** Where a name on an element that got or lost it matters to its own style and
+ * those below and after it; what looks at it by :has() is noted */
 static uint32_t scope_of(html_content *c, dom_node *n,
 		css_select_name_type type, const char *name, size_t len)
 {
@@ -505,9 +643,11 @@ static uint32_t scope_of(html_content *c, dom_node *n,
 			css_select_ctx_name_scope(select_ctx_of(c, n, NULL),
 					type, str, &scope) != CSS_OK)
 		scope = CSS_SCOPE_SELF | CSS_SCOPE_DESCENDANTS |
-				CSS_SCOPE_SIBLINGS;
+				CSS_SCOPE_SIBLINGS | CSS_SCOPE_RELATIVE;
 	lwc_string_unref(str);
-	return scope;
+	if ((scope & CSS_SCOPE_RELATIVE) != 0)
+		ask_above(c, n);
+	return scope & ~CSS_SCOPE_RELATIVE;
 }
 
 /** Note that the boxes in a node are to be made again; those in a shadow root
@@ -674,6 +814,7 @@ void html_attribute_changed(html_content *c, dom_node *element,
 	const char *attribute;
 	enum change change = CHANGED_BOX;
 	uint32_t scope;
+	bool beside;
 
 	c->styles_shared = false;
 	if (is_followed(c) == false)
@@ -689,9 +830,11 @@ void html_attribute_changed(html_content *c, dom_node *element,
 			dom_html_is_slot(element)) {
 		note_slots(c, element);
 	}
-	if (node_style(element, false) == NULL)
+	if (node_style(element, false) == NULL &&
+			looked_at_by_has(c, element, &beside) == false)
 		return;
 	if (name == NULL) {
+		ask_above(c, element);
 		outdate_scope(c, element, CSS_SCOPE_DESCENDANTS |
 				CSS_SCOPE_SIBLINGS, CHANGED_BOX);
 		return;
@@ -753,6 +896,7 @@ void html_state_changed(html_content *c, dom_node *element, const char *pseudo)
 static void contents_changed(html_content *c, dom_node *parent)
 {
 	struct node_style *ns;
+	bool beside;
 
 	if (dom_html_is_slot(parent))
 		note_slots(c, parent);	/* it may have been empty */
@@ -760,6 +904,8 @@ static void contents_changed(html_content *c, dom_node *parent)
 		note_contents(c, parent);
 		return;
 	}
+	if (looked_at_by_has(c, parent, &beside))
+		scope_of(c, parent, CSS_NAME_PSEUDO_CLASS, "empty", 5);
 	ns = node_style(parent, false);
 	if (ns == NULL)
 		return;
@@ -797,6 +943,7 @@ void html_child_changed(html_content *c, dom_node *parent, dom_node *child,
 		return;
 	}
 	if (is_element(child)) {
+		ask_above_child(c, parent);
 		if (inserted)
 			outdate(child, true);
 		if (dom_node_containing_shadow_root(parent) != NULL) {
@@ -1020,6 +1167,43 @@ static void look_at_changed_rules(html_content *c)
 	renew_select_ctx(c);
 }
 
+/** Ask the elements whose :has() may be another now */
+static void ask_has_again(html_content *c)
+{
+	STAGE(STYLE);
+	nscss_select_ctx ctx;
+
+	if (c->to_ask_count == 0 || is_followed(c) == false)
+		return;
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.base_url = c->base_url;
+	ctx.universal = c->universal;
+	ctx.quirks = (c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
+	ctx.focus = c->focus_node;
+
+	while (c->to_ask_count > 0) {
+		dom_node *n = c->to_ask[--c->to_ask_count];
+		struct node_style *ns = node_style(n, false);
+		bool differs = false;
+		unsigned int i;
+
+		ns->to_ask = false;
+		ctx.ctx = select_ctx_of(c, n, NULL);
+		for (i = 0; i < ns->answer_count; i++) {
+			struct has_answer *answer = &ns->answers[i];
+			bool match = nscss_node_has(&ctx, n, answer->list);
+
+			differs |= match != answer->match;
+			answer->match = match;
+		}
+		if (differs)
+			outdate_scope(c, n, scope_of(c, n,
+					CSS_NAME_PSEUDO_CLASS, "has", 3),
+					CHANGED_STYLE);
+		dom_node_unref(n);
+	}
+}
+
 /* exported interface documented in html/rebuild.h */
 css_select_results *html_current_style(html_content *c, dom_node *element)
 {
@@ -1035,6 +1219,7 @@ css_select_results *html_current_style(html_content *c, dom_node *element)
 		html_get_dimensions(c);
 	}
 	look_at_changed_rules(c);
+	ask_has_again(c);
 
 	parent = dom_node_flat_parent(element);
 	if (parent == NULL)
@@ -1406,6 +1591,15 @@ void html_rebuild_free(html_content *c)
 	c->changed = NULL;
 	free(c->changed_rules);
 	c->changed_rules = NULL;
+	while (c->to_ask_count > 0) {
+		dom_node *n = c->to_ask[--c->to_ask_count];
+
+		node_style(n, false)->to_ask = false;
+		dom_node_unref(n);
+	}
+	free(c->to_ask);
+	c->to_ask = NULL;
+	c->to_ask_size = 0;
 	free_replaced(c);
 	free(c->replaced_textareas);
 	c->replaced_textareas = NULL;
@@ -1630,6 +1824,7 @@ nserror html_js_reflow(html_content *c)
 	guit->misc->schedule(-1, html_rebuild, c);
 
 	look_at_changed_rules(c);
+	ask_has_again(c);
 	if (c->select_ctx == NULL) {
 		if (renew_select_ctx(c) == false)
 			return NSERROR_CSS_BASE;
