@@ -118,6 +118,28 @@ nserror js_closethread(jsthread *thread);
  */
 void js_window_gone(struct browser_window *bw);
 
+/** A module script's graph has all come (ok), or some of it failed */
+typedef void (*js_module_settled)(void *pw, unsigned int index, bool ok);
+
+/**
+ * Fetch the graph of a module script (HTML 8.1.4.8): of url, or of text,
+ * an inline one's
+ *
+ * settled(pw, index, ok) comes later, from a task of its own; id is then
+ * what js_module_run() takes.
+ *
+ * \return false if it cannot start
+ */
+bool js_module_fetch(jsthread *thread, const char *url, const uint8_t *text,
+		size_t len, js_module_settled settled, void *pw,
+		unsigned int index, unsigned int *id);
+
+/** Link and evaluate a module script whose graph has come */
+bool js_module_run(jsthread *thread, unsigned int id);
+
+/** An import map for the module scripts and import() that come after it */
+void js_module_import_map(jsthread *thread, const uint8_t *text, size_t len);
+
 /**
  * Destroy a javascript thread
  *

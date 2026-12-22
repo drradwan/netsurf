@@ -90,6 +90,24 @@ static void html_script_done(html_content *c, dom_node *node, dom_string *type)
 }
 
 
+/** Run a module script whose graph has come (HTML 8.1.4.6) */
+static void html_script_run_module(html_content *c, unsigned int i)
+{
+	struct html_script *s = &c->scripts[i];
+	dom_node *outer = c->current_script;
+	bool external = s->external;
+
+	s->already_started = true;
+	c->writes_ignored++;
+	/* document.currentScript is null while a module runs */
+	c->current_script = NULL;
+	js_module_run(c->jsthread, s->module_id);
+	c->current_script = outer;
+	c->writes_ignored--;
+	if (external)
+		html_script_done(c, c->scripts[i].node, corestring_dom_load);
+}
+
 /**
  * Run a script that was fetched, if it is one that can run
  *
@@ -99,11 +117,15 @@ static void html_script_run_fetched(html_content *c, unsigned int i)
 {
 	struct html_script *s = &c->scripts[i];
 	hlcache_handle *handle = s->data.handle;
-	script_handler_t *script_handler =
-			select_script_handler(content_get_type(handle));
+	script_handler_t *script_handler;
 	const uint8_t *data;
 	size_t size;
 
+	if (s->module != HTML_MODULE_NONE) {
+		html_script_run_module(c, i);
+		return;
+	}
+	script_handler = select_script_handler(content_get_type(handle));
 	s->already_started = true;
 	if (script_handler == NULL)
 		return; /* unsupported type */
@@ -119,9 +141,22 @@ static void html_script_run_fetched(html_content *c, unsigned int i)
 /** Whether a script waits to run, or to be fetched first */
 static bool html_script_is_left(const struct html_script *s)
 {
-	return s->already_started == false && s->data.handle != NULL &&
-			content_get_status(s->data.handle) !=
-					CONTENT_STATUS_ERROR;
+	if (s->already_started)
+		return false;
+	if (s->module != HTML_MODULE_NONE)
+		return s->module != HTML_MODULE_FAILED;
+	return s->data.handle != NULL && content_get_status(s->data.handle) !=
+			CONTENT_STATUS_ERROR;
+}
+
+/** Whether a script has all it needs to run: its text, or a module script
+ * its whole graph */
+static bool html_script_is_fetched(const struct html_script *s)
+{
+	if (s->module != HTML_MODULE_NONE)
+		return s->module == HTML_MODULE_READY;
+	return s->data.handle != NULL && content_get_status(s->data.handle) ==
+			CONTENT_STATUS_DONE;
 }
 
 /* exported internal interface documented in html/private.h */
@@ -137,8 +172,7 @@ nserror html_script_exec(html_content *c)
 	for (i = 0; i != c->scripts_count; i++) {
 		if (c->scripts[i].type == HTML_SCRIPT_ASYNC &&
 				html_script_is_left(&c->scripts[i]) &&
-				content_get_status(c->scripts[i].data.handle) ==
-						CONTENT_STATUS_DONE) {
+				html_script_is_fetched(&c->scripts[i])) {
 			html_script_run_fetched(c, i);
 			have_run_something = true;
 		}
@@ -182,7 +216,7 @@ static void html_script_run_deferred(void *pw)
 		html_deferred_done(c);
 		return;
 	}
-	if (content_get_status(s->data.handle) != CONTENT_STATUS_DONE)
+	if (html_script_is_fetched(s) == false)
 		return;	/* to come back when it is */
 
 	/* Before it runs: what it changes is then laid out after those that
@@ -210,15 +244,24 @@ unsigned int html_script_count_late(const html_content *c)
 
 		if ((s->type == HTML_SCRIPT_ASYNC ||
 				s->type == HTML_SCRIPT_DEFER) &&
-				s->already_started == false &&
-				s->data.handle != NULL &&
-				content_get_status(s->data.handle) !=
-						CONTENT_STATUS_DONE &&
-				content_get_status(s->data.handle) !=
-						CONTENT_STATUS_ERROR)
+				html_script_is_left(s) &&
+				html_script_is_fetched(s) == false)
 			count++;
 	}
 	return count;
+}
+
+/* exported internal interface documented in html/private.h */
+void html_script_abort_modules(html_content *c)
+{
+	unsigned int i;
+
+	for (i = 0; i < c->scripts_count; i++) {
+		if (c->scripts[i].module == HTML_MODULE_LOADING) {
+			c->scripts[i].module = HTML_MODULE_FAILED;
+			c->base.active--;
+		}
+	}
 }
 
 /* create new html script entry */
@@ -248,12 +291,70 @@ html_process_new_script(html_content *c,
 	nscript->ready_exec = false;
 	nscript->async = false;
 	nscript->defer = false;
+	nscript->module = HTML_MODULE_NONE;
+	nscript->module_id = 0;
+	nscript->external = false;
 
 	nscript->type = type;
 
 	nscript->mimetype = dom_string_ref(mimetype); /* reference mimetype */
 
 	return nscript;
+}
+
+/** An async script came or failed: what may happen now */
+static void html_script_async_settled(html_content *parent)
+{
+	/* if there are no active fetches remaining begin post parse
+	 * conversion
+	 */
+	if (parent->converting == false &&
+			html_can_begin_conversion(parent)) {
+		html_begin_conversion(parent);
+	}
+
+	/* if we have already started converting though, then we can handle the
+	 * scripts as they come in.
+	 */
+	else if (parent->conversion_begun) {
+		html_script_exec(parent);
+		html_proceed_to_done(parent);
+	}
+	html_fire_load(parent);
+}
+
+/** A deferred script came or failed: what may happen now */
+static void html_script_defer_settled(html_content *parent)
+{
+	if (parent->converting == false &&
+			html_can_begin_conversion(parent)) {
+		html_begin_conversion(parent);
+	} else if (parent->deferred_started) {
+		guit->misc->schedule(0, html_script_run_deferred, parent);
+	}
+}
+
+/** A module script's graph came, or some of it failed (js_module_fetch) */
+static void html_script_module_settled(void *pw, unsigned int index, bool ok)
+{
+	html_content *c = pw;
+	struct html_script *s;
+
+	if (index >= c->scripts_count ||
+			c->scripts[index].module != HTML_MODULE_LOADING)
+		return;
+	s = &c->scripts[index];
+	s->module = ok ? HTML_MODULE_READY : HTML_MODULE_FAILED;
+	c->base.active--;
+	NSLOG(netsurf, INFO, "module script %u %s, %d fetches active", index,
+			ok ? "came" : "failed", c->base.active);
+	if (!ok)
+		html_script_done(c, s->node, corestring_dom_error);
+	/* its error handler may have added scripts, which moves them */
+	if (c->scripts[index].type == HTML_SCRIPT_ASYNC)
+		html_script_async_settled(c);
+	else
+		html_script_defer_settled(c);
 }
 
 /**
@@ -312,23 +413,7 @@ convert_script_async_cb(hlcache_handle *script,
 		break;
 	}
 
-	/* if there are no active fetches remaining begin post parse
-	 * conversion
-	 */
-	if (parent->converting == false &&
-			html_can_begin_conversion(parent)) {
-		html_begin_conversion(parent);
-	}
-
-	/* if we have already started converting though, then we can handle the
-	 * scripts as they come in.
-	 */
-	else if (parent->conversion_begun) {
-		html_script_exec(parent);
-		html_proceed_to_done(parent);
-	}
-	html_fire_load(parent);
-
+	html_script_async_settled(parent);
 	return NSERROR_OK;
 }
 
@@ -383,13 +468,7 @@ convert_script_defer_cb(hlcache_handle *script,
 		break;
 	}
 
-	if (parent->converting == false &&
-			html_can_begin_conversion(parent)) {
-		html_begin_conversion(parent);
-	} else if (parent->deferred_started) {
-		guit->misc->schedule(0, html_script_run_deferred, parent);
-	}
-
+	html_script_defer_settled(parent);
 	return NSERROR_OK;
 }
 
@@ -688,6 +767,105 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype)
 }
 
 
+/** What a script element is by its type attribute (HTML 4.12.1.1) */
+static bool html_script_type_is(dom_string *type, const char *what)
+{
+	const char *t = dom_string_data(type);
+	size_t len = dom_string_byte_length(type);
+
+	while (len > 0 && strchr(" \t\n\f\r", *t) != NULL) {
+		t++;
+		len--;
+	}
+	while (len > 0 && strchr(" \t\n\f\r", t[len - 1]) != NULL)
+		len--;
+	return len == strlen(what) && strncasecmp(t, what, len) == 0;
+}
+
+/** Whether an element has an attribute */
+static bool html_script_has_attribute(dom_node *node, const char *name)
+{
+	dom_string *attr;
+	bool has = false;
+
+	if (dom_string_create_interned((const uint8_t *) name, strlen(name),
+			&attr) != DOM_NO_ERR)
+		return false;
+	dom_element_has_attribute(node, attr, &has);
+	dom_string_unref(attr);
+	return has;
+}
+
+/**
+ * A module script (HTML 8.1.4.1): fetched with its graph, then run after the
+ * parse as a deferred script is, or as soon as it came if async or added by
+ * script
+ */
+static dom_hubbub_error
+exec_module_script(html_content *c, dom_node *node, dom_string *mimetype,
+		dom_string *src)
+{
+	dom_html_script_element_flags flags = 0;
+	struct html_script *s;
+	dom_string *text = NULL;
+	nsurl *joined = NULL;
+	unsigned int index, id = 0;
+	bool async = false, started;
+
+	if (src != NULL) {
+		if (nsurl_join(c->base_url, dom_string_data(src), &joined) !=
+				NSERROR_OK)
+			return DOM_HUBBUB_OK;
+	} else if (dom_node_get_text_content(node, &text) != DOM_NO_ERR ||
+			text == NULL) {
+		return DOM_HUBBUB_OK;
+	}
+
+	dom_element_has_attribute(node, corestring_dom_async, &async);
+	dom_html_script_element_get_flags((dom_html_script_element *) node,
+			&flags);
+	if (c->parse_completed ||
+			(flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_PARSER_INSERTED) == 0)
+		async = true;
+
+	s = html_process_new_script(c, mimetype, async ? HTML_SCRIPT_ASYNC :
+			HTML_SCRIPT_DEFER);
+	if (s == NULL) {
+		if (joined != NULL)
+			nsurl_unref(joined);
+		if (text != NULL)
+			dom_string_unref(text);
+		content_broadcast_error(&c->base, NSERROR_NOMEM, NULL);
+		return DOM_HUBBUB_NOMEM;
+	}
+	s->node = dom_node_ref(node);
+	s->external = src != NULL;
+	s->module = HTML_MODULE_LOADING;
+	s->data.handle = NULL;
+	index = s - c->scripts;
+	NSLOG(netsurf, INFO, "module script %u '%s'", index,
+	      joined != NULL ? nsurl_access(joined) : "inline");
+
+	started = js_module_fetch(c->jsthread,
+			joined != NULL ? nsurl_access(joined) : NULL,
+			text != NULL ? (const uint8_t *) dom_string_data(text) :
+			NULL, text != NULL ? dom_string_byte_length(text) : 0,
+			html_script_module_settled, c, index, &id);
+	/* compiling an inline one may have run an error handler */
+	s = &c->scripts[index];
+	if (started) {
+		s->module_id = id;
+		c->base.active++;
+	} else {
+		s->module = HTML_MODULE_FAILED;
+	}
+	if (joined != NULL)
+		nsurl_unref(joined);
+	if (text != NULL)
+		dom_string_unref(text);
+	return DOM_HUBBUB_OK;
+}
+
 /**
  * process script node parser callback
  *
@@ -730,12 +908,30 @@ html_process_script(void *ctx, dom_node *node)
 	}
 
 	exc = dom_element_get_attribute(node, corestring_dom_src, &src);
-	if (exc != DOM_NO_ERR || src == NULL) {
+	if (exc != DOM_NO_ERR)
+		src = NULL;
+	if (html_script_type_is(mimetype, "module")) {
+		err = exec_module_script(c, node, mimetype, src);
+	} else if (html_script_type_is(mimetype, "importmap")) {
+		dom_string *text = NULL;
+
+		/* an inline one only (HTML 4.12.1: an import map has no src) */
+		if (src == NULL && dom_node_get_text_content(node, &text) ==
+				DOM_NO_ERR && text != NULL) {
+			js_module_import_map(c->jsthread,
+					(const uint8_t *) dom_string_data(text),
+					dom_string_byte_length(text));
+			dom_string_unref(text);
+		}
+	} else if (html_script_has_attribute(node, "nomodule")) {
+		/* a classic script for browsers without modules */
+	} else if (src == NULL) {
 		err = exec_inline_script(c, node, mimetype);
 	} else {
 		err = exec_src_script(c, node, mimetype, src);
-		dom_string_unref(src);
 	}
+	if (src != NULL)
+		dom_string_unref(src);
 
 	dom_string_unref(mimetype);
 

@@ -436,6 +436,10 @@ void html_fire_load(html_content *htmlc);
 /** How many scripts are being fetched that need not run before the page shows */
 unsigned int html_script_count_late(const html_content *htmlc);
 
+/** The page was stopped while it loads: its module scripts' graphs, whose
+ * fetches went with its script, are given up */
+void html_script_abort_modules(html_content *htmlc);
+
 /** Read the size of the window; true if it differs from the last time */
 bool html_get_dimensions(html_content *htmlc);
 

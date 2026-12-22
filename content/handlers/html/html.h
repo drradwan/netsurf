@@ -90,6 +90,14 @@ struct html_script {
 	bool ready_exec;
 	bool async;
 	bool defer;
+	/** A module script's graph (HTML 8.1.4.8); none for a classic one,
+	 * which has a fetch handle instead */
+	enum html_script_module { HTML_MODULE_NONE, HTML_MODULE_LOADING,
+				  HTML_MODULE_READY,
+				  HTML_MODULE_FAILED } module;
+	unsigned int module_id;	/**< js_module_fetch()'s */
+	bool external;		/**< A module script of a src: load is fired
+				 * at it once it ran */
 };
 
 

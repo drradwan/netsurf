@@ -101,3 +101,19 @@ bool js_observes_changes(jsthread *thread)
 {
 	return false;
 }
+
+bool js_module_fetch(jsthread *thread, const char *url, const uint8_t *text,
+		size_t len, js_module_settled settled, void *pw,
+		unsigned int index, unsigned int *id)
+{
+	return false;
+}
+
+bool js_module_run(jsthread *thread, unsigned int id)
+{
+	return false;
+}
+
+void js_module_import_map(jsthread *thread, const uint8_t *text, size_t len)
+{
+}

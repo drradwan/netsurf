@@ -1228,6 +1228,11 @@ static void html_stop(struct content *c)
 		if (htmlc->jsthread != NULL) {
 			/* Close the JS thread to cancel out any callbacks */
 			js_closethread(htmlc->jsthread);
+			/* which module scripts' graphs then never give */
+			html_script_abort_modules(htmlc);
+			if (htmlc->converting == false &&
+					html_can_begin_conversion(htmlc))
+				html_begin_conversion(htmlc);
 		}
 		break;
 
