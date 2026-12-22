@@ -36,6 +36,7 @@
 #include "html/box_construct.h"
 #include "html/box_inspect.h"
 #include "html/geometry.h"
+#include "html/transform.h"
 
 /* ── The window ───────────────────────────────────────────────────────── */
 
@@ -383,7 +384,8 @@ void html_page_end(const struct box *box, int x, int y, int *x1, int *y1)
 
 	if ((x + box->descendant_x1 <= *x1 && y + box->descendant_y1 <= *y1) ||
 			(box->style != NULL && css_computed_position(box->style)
-					== CSS_POSITION_FIXED))
+					== CSS_POSITION_FIXED &&
+			(box->flags & FIXED_WITHIN) == 0))
 		return;
 	if (box->object != NULL) {
 		*x1 = max(*x1, x + box->descendant_x1);
@@ -433,6 +435,12 @@ static bool is_positioned(const struct box *box)
 			CSS_POSITION_STATIC;
 }
 
+/** Whether a box contains what is absolute in it */
+static bool contains_absolute(const struct box *box)
+{
+	return is_positioned(box) || box_is_transformed(box);
+}
+
 /* exported interface documented in html/geometry.h */
 dom_node *html_offset_parent(html_content *c, dom_node *element)
 {
@@ -442,8 +450,9 @@ dom_node *html_offset_parent(html_content *c, dom_node *element)
 
 	if (box == NULL || is_root(c, element) ||
 			is_tag(element, DOM_HTML_ELEMENT_TYPE_BODY) ||
-			css_computed_position(box->style) ==
-					CSS_POSITION_FIXED)
+			(css_computed_position(box->style) ==
+					CSS_POSITION_FIXED &&
+			(box->flags & FIXED_WITHIN) == 0))
 		return NULL;
 
 	in_table = is_positioned(box) == false;
@@ -452,7 +461,7 @@ dom_node *html_offset_parent(html_content *c, dom_node *element)
 		struct box *above = box_for_node(n);
 		dom_node *next;
 
-		if ((above != NULL && is_positioned(above)) ||
+		if ((above != NULL && contains_absolute(above)) ||
 				is_tag(n, DOM_HTML_ELEMENT_TYPE_BODY) ||
 				(in_table && (is_tag(n,
 					DOM_HTML_ELEMENT_TYPE_TD) ||
@@ -489,7 +498,7 @@ void html_element_metrics(html_content *c, dom_node *element,
 	html_window_scrolled(c, &sx, &sy);
 	parent = html_offset_parent(c, element);
 	above = parent != NULL ? box_for_node(parent) : NULL;
-	if (above != NULL && (is_positioned(above) ||
+	if (above != NULL && (contains_absolute(above) ||
 			is_tag(parent, DOM_HTML_ELEMENT_TYPE_BODY) == false)) {
 		box_coords(above, &x, &y);
 		x -= box_scrolled_x(above);
@@ -497,7 +506,15 @@ void html_element_metrics(html_content *c, dom_node *element,
 	} else {
 		above = NULL;
 	}
-	/* Scrolling between the two moves the element, not its offset */
+	/* Its transform and the scrolling between the two move the element, not
+	 * its offset */
+	if (box_is_transformed(box)) {
+		int tx, ty;
+
+		box_transform_shift(&c->unit_len_ctx, box, &tx, &ty);
+		x += tx;
+		y += ty;
+	}
 	for (b = container(box); b != NULL && b != above; b = container(b)) {
 		x -= box_scrolled_x(b);
 		y -= box_scrolled_y(b);

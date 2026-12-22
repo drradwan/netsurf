@@ -41,6 +41,7 @@
 #include "html/layout.h"
 #include "html/object.h"
 #include "html/geometry.h"
+#include "html/transform.h"
 
 #include "html/redraw_modules/redraw-box.h"
 
@@ -103,8 +104,9 @@ static bool redraw_split(const struct box *box)
 static bool redraw_positioned(const struct box *box)
 {
 	return box->style != NULL &&
-			css_computed_position(box->style) !=
-					CSS_POSITION_STATIC &&
+			(css_computed_position(box->style) !=
+					CSS_POSITION_STATIC ||
+			 box_is_transformed(box)) &&
 			(box->type == BOX_BLOCK ||
 			 box->type == BOX_INLINE_BLOCK ||
 			 box->type == BOX_TABLE ||
@@ -115,14 +117,17 @@ static bool redraw_positioned(const struct box *box)
 static bool redraw_fixed(const struct box *box)
 {
 	return redraw_positioned(box) && css_computed_position(box->style) ==
-			CSS_POSITION_FIXED;
+			CSS_POSITION_FIXED && (box->flags & FIXED_WITHIN) == 0;
 }
 
 static int32_t redraw_z(const struct box *box)
 {
 	int32_t z = 0;
 
-	if (css_computed_z_index(box->style, &z) != CSS_Z_INDEX_SET)
+	/* A transform alone makes a layer, but z-index is not for it */
+	if (css_computed_position(box->style) == CSS_POSITION_STATIC ||
+			css_computed_z_index(box->style, &z) !=
+					CSS_Z_INDEX_SET)
 		return 0;
 	return z;
 }
@@ -546,6 +551,10 @@ static bool redraw_box(const html_content *html, struct box *box,
 		}
 		else box->flags |= PRINTED; /*it won't be printed anymore*/
 	}
+
+	if (box_is_transformed(box) && box_transform_is_flat(
+			&html->unit_len_ctx, box))
+		return true;
 
 	/* CSS opacity: the box and everything in it is painted as a whole
 	 * with the computed opacity. Opacity 0 paints nothing, not even

@@ -30,6 +30,7 @@ S_HTML := activation.c	\
 	redraw_modules/redraw-forms.c	\
 	redraw_modules/redraw-text.c	\
 	redraw_modules/redraw-box.c	\
+	transform.c		\
 	redraw_border.c		\
 	script.c		\
 	table.c			\

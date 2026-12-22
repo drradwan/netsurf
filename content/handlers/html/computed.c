@@ -28,6 +28,7 @@
 #include "html/box_construct.h"
 #include "html/computed.h"
 #include "html/geometry.h"
+#include "html/transform.h"
 #include "html/rebuild.h"
 
 static char *pixels(int n)
@@ -141,6 +142,17 @@ static char *used_value(html_content *c, dom_node *element,
 					box->border[BOTTOM].width;
 		}
 		return pixels(property == CSS_PROP_WIDTH ? width : height);
+	case CSS_PROP_TRANSFORM:
+	case CSS_PROP_TRANSFORM_ORIGIN:
+		if (value != NULL && strcmp(value, "none") == 0)
+			return NULL;
+		if (html_update_layout(c) == false)
+			return NULL;
+		box = box_for_node(element);
+		return property == CSS_PROP_TRANSFORM ? box_transform_text(
+				&c->unit_len_ctx, style, box) :
+				box_transform_origin_text(&c->unit_len_ctx,
+				style, box);
 	case CSS_PROP_TOP:
 	case CSS_PROP_RIGHT:
 	case CSS_PROP_BOTTOM:

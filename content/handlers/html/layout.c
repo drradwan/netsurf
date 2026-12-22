@@ -71,6 +71,7 @@
 #include "html/layout.h"
 #include "html/rebuild.h"
 #include "html/layout_internal.h"
+#include "html/transform.h"
 #include "html/object.h"
 #include "html/table.h"
 
@@ -5902,10 +5903,30 @@ layout_absolute(struct box *box,
 }
 
 
+static bool layout_position_absolute(struct box *box,
+		struct box *containing_block, int cx, int cy,
+		struct box *viewport, int vx, int vy, html_content *content);
+
+/** Go on in a box that contains what is absolute in it, and, if it is
+ * transformed, also what is fixed (CSS Transforms 1, 3) */
+static bool position_in(struct box *box, struct box *viewport, int vx, int vy,
+		html_content *content)
+{
+	if (box_is_transformed(box))
+		return layout_position_absolute(box, box, 0, 0, box, 0, 0,
+				content);
+	return layout_position_absolute(box, box, 0, 0, viewport,
+			vx + box->x, vy + box->y, content);
+}
+
 /**
  * Recursively layout and position absolutely positioned boxes.
  *
  * \param  box               tree of boxes to layout
+ * \param  viewport          what contains fixed boxes: the window, which has
+ *                           no style, or a transformed box
+ * \param  vx                position of box relative to viewport
+ * \param  vy                position of box relative to viewport
  * \param  containing_block  current containing block
  * \param  cx                position of box relative to containing_block
  * \param  cy                position of box relative to containing_block
@@ -5935,7 +5956,12 @@ layout_position_absolute(struct box *box,
 			 * where "box" is in it */
 			if (css_computed_position(c->style) ==
 					CSS_POSITION_FIXED) {
-				content->layout_has_fixed = true;
+				if (viewport->style != NULL) {
+					c->flags |= FIXED_WITHIN;
+				} else {
+					c->flags &= ~FIXED_WITHIN;
+					content->layout_has_fixed = true;
+				}
 				if (!layout_absolute(c, viewport,
 						vx, vy, content))
 					return false;
@@ -5954,13 +5980,12 @@ layout_position_absolute(struct box *box,
 					cx, cy, content)) {
 				return false;
 			}
-			if (!layout_position_absolute(c, c, 0, 0, viewport,
-					vx + c->x, vy + c->y, content))
+			if (!position_in(c, viewport, vx, vy, content))
 				return false;
-		} else if (c->style && css_computed_position(c->style) ==
-				CSS_POSITION_RELATIVE) {
-			if (!layout_position_absolute(c, c, 0, 0, viewport,
-					vx + c->x, vy + c->y, content))
+		} else if (c->style && (css_computed_position(c->style) ==
+				CSS_POSITION_RELATIVE ||
+				box_is_transformed(c))) {
+			if (!position_in(c, viewport, vx, vy, content))
 				return false;
 		} else {
 			int px, py;
@@ -6072,7 +6097,7 @@ static void layout_compute_relative_offset(
 
 
 /**
- * Adjust positions of relatively positioned boxes.
+ * Adjust positions of relatively positioned and of transformed boxes.
  *
  * \param  unit_len_ctx  Length conversion context
  * \param  root  box to adjust the position of
@@ -6104,7 +6129,8 @@ layout_position_relative(
 	struct box *fc;  /* for float children of the block formatting context,
 			  * "fp" */
 	int x, y;	 /* for the offsets resulting from any relative
-			  * positioning on the current block */
+			  * positioning on the current block, or transform */
+	bool transformed;
 	int fnx, fny;    /* for affsets which apply to flat children of "box" */
 
 	/**\todo ensure containing box is large enough after moving boxes */
@@ -6124,6 +6150,14 @@ layout_position_relative(
 					unit_len_ctx, box, &x, &y);
 		else
 			x = y = 0;
+		transformed = box_is_transformed(box);
+		if (transformed) {
+			int tx, ty;
+
+			box_transform_shift(unit_len_ctx, box, &tx, &ty);
+			x += tx;
+			y += ty;
+		}
 
 		/* Adjust float coordinates.
 		 * (note float x and y are relative to their block formatting
@@ -6161,9 +6195,10 @@ layout_position_relative(
 				box->type != BOX_INLINE &&
 				box->type != BOX_TEXT &&
 				box->type != BOX_INLINE_END) {
-			/* its containing block is the viewport */
-			box->x -= rx;
-			box->y -= ry;
+			/* its containing block is the viewport, or a
+			 * transformed box: rx and ry begin there */
+			box->x += x - rx;
+			box->y += y - ry;
 			layout_position_relative(unit_len_ctx, box, fn,
 					fnx, fny, 0, 0);
 			continue;
@@ -6171,12 +6206,11 @@ layout_position_relative(
 
 		/* recurse first */
 		layout_position_relative(unit_len_ctx, box, fn, fnx, fny,
-				rx + x, ry + y);
+				transformed ? 0 : rx + x,
+				transformed ? 0 : ry + y);
 
 		/* Ignore things we're not interested in. */
-		if (!box->style || (box->style &&
-				css_computed_position(box->style) !=
-				CSS_POSITION_RELATIVE))
+		if (x == 0 && y == 0)
 			continue;
 
 		box->x += x;

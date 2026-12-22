@@ -38,6 +38,7 @@
 #include "html/private.h"
 #include "html/box.h"
 #include "html/box_inspect.h"
+#include "html/transform.h"
 
 /**
  * Direction to move in a box-tree walk
@@ -80,6 +81,9 @@ box_contains_point(const css_unit_ctx *unit_len_ctx,
 {
 	css_computed_clip_rect css_rect;
 
+	if (box_is_transformed(box) && box_transform_is_flat(unit_len_ctx,
+			box))
+		return false;
 	if (box->style != NULL &&
 	    css_computed_position(box->style) == CSS_POSITION_ABSOLUTE &&
 	    css_computed_clip(box->style, &css_rect) == CSS_CLIP_RECT) {
@@ -585,12 +589,12 @@ box_nearest_text_box(struct box *box,
 
 
 /**
- * Whether a box is a position: fixed one: a block-level one, as layout
+ * Whether a box is fixed at the window: a block-level one, as layout
  * places them; anonymous and text boxes may share the style of one.
  */
 static bool box_is_fixed(const struct box *box)
 {
-	return box->style != NULL &&
+	return box->style != NULL && (box->flags & FIXED_WITHIN) == 0 &&
 			css_computed_position(box->style) ==
 					CSS_POSITION_FIXED &&
 			(box->type == BOX_BLOCK ||
