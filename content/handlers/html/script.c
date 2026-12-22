@@ -138,6 +138,14 @@ static void html_script_run_fetched(html_content *c, unsigned int i)
 	html_script_done(c, c->scripts[i].node, corestring_dom_load);
 }
 
+/** Whether a script that has no async attribute runs in its turn: script added
+ * it, after it said async = false */
+static bool html_script_is_ordered(dom_html_script_element_flags flags)
+{
+	return (flags & (DOM_HTML_SCRIPT_ELEMENT_FLAG_PARSER_INSERTED |
+			DOM_HTML_SCRIPT_ELEMENT_FLAG_NON_BLOCKING)) == 0;
+}
+
 /** Whether a script waits to run, or to be fetched first */
 static bool html_script_is_left(const struct html_script *s)
 {
@@ -164,17 +172,29 @@ nserror html_script_exec(html_content *c)
 {
 	unsigned int i;
 	bool have_run_something = false;
+	bool held = false;	/* an ordered one is still being fetched */
 
 	if (c->jsthread == NULL) {
 		return NSERROR_BAD_PARAMETER;
 	}
 
 	for (i = 0; i != c->scripts_count; i++) {
-		if (c->scripts[i].type == HTML_SCRIPT_ASYNC &&
-				html_script_is_left(&c->scripts[i]) &&
-				html_script_is_fetched(&c->scripts[i])) {
+		struct html_script *s = &c->scripts[i];
+
+		if (s->type != HTML_SCRIPT_ASYNC || s->already_started ||
+				(s->ordered && held))
+			continue;
+		if (html_script_is_left(s) == false) {
+			if (s->ordered) {
+				s->already_started = true;
+				html_script_done(c, s->node,
+						corestring_dom_error);
+			}
+		} else if (html_script_is_fetched(s)) {
 			html_script_run_fetched(c, i);
 			have_run_something = true;
+		} else if (s->ordered) {
+			held = true;
 		}
 	}
 
@@ -287,7 +307,7 @@ html_process_new_script(html_content *c,
 	nscript->node = NULL;
 	nscript->already_started = false;
 	nscript->parser_inserted = false;
-	nscript->force_async = true;
+	nscript->ordered = false;
 	nscript->ready_exec = false;
 	nscript->async = false;
 	nscript->defer = false;
@@ -348,7 +368,7 @@ static void html_script_module_settled(void *pw, unsigned int index, bool ok)
 	html_fetch_ended(c);
 	NSLOG(netsurf, INFO, "module script %u %s, %d fetches active", index,
 			ok ? "came" : "failed", c->base.active);
-	if (!ok)
+	if (!ok && s->ordered == false)
 		html_script_done(c, s->node, corestring_dom_error);
 	/* its error handler may have added scripts, which moves them */
 	if (c->scripts[index].type == HTML_SCRIPT_ASYNC)
@@ -405,7 +425,8 @@ convert_script_async_cb(hlcache_handle *script,
 		s->data.handle = NULL;
 		html_fetch_ended(parent);
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
-		html_script_done(parent, s->node, corestring_dom_error);
+		if (s->ordered == false)
+			html_script_done(parent, s->node, corestring_dom_error);
 
 		break;
 
@@ -592,6 +613,7 @@ exec_src_script(html_content *c,
 	struct html_script *nscript;
 	bool async;
 	bool defer;
+	bool ordered = false;
 	enum html_script_type script_type;
 	dom_html_script_element_flags flags = 0;
 	hlcache_handle_callback script_cb;
@@ -636,7 +658,9 @@ exec_src_script(html_content *c,
 	if (c->parse_completed || (flags &
 			DOM_HTML_SCRIPT_ELEMENT_FLAG_PARSER_INSERTED) == 0) {
 		/* After parse completed, all scripts are essentially async,
-		 * and those that script inserted always are */
+		 * and those that script inserted always are, though in
+		 * order if it says so */
+		ordered = async == false && html_script_is_ordered(flags);
 		async = true;
 		defer = false;
 	}
@@ -672,6 +696,7 @@ exec_src_script(html_content *c,
 	}
 
 	nscript->node = dom_node_ref(node);
+	nscript->ordered = ordered;
 
 	/* set up child fetch encoding and quirks */
 	child.charset = c->encoding;
@@ -810,7 +835,7 @@ exec_module_script(html_content *c, dom_node *node, dom_string *mimetype,
 	dom_string *text = NULL;
 	nsurl *joined = NULL;
 	unsigned int index, id = 0;
-	bool async = false, started;
+	bool async = false, ordered = false, started;
 
 	if (src != NULL) {
 		if (nsurl_join(c->base_url, dom_string_data(src), &joined) !=
@@ -825,8 +850,10 @@ exec_module_script(html_content *c, dom_node *node, dom_string *mimetype,
 	dom_html_script_element_get_flags((dom_html_script_element *) node,
 			&flags);
 	if (c->parse_completed ||
-			(flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_PARSER_INSERTED) == 0)
+			(flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_PARSER_INSERTED) == 0) {
+		ordered = async == false && html_script_is_ordered(flags);
 		async = true;
+	}
 
 	s = html_process_new_script(c, mimetype, async ? HTML_SCRIPT_ASYNC :
 			HTML_SCRIPT_DEFER);
@@ -840,6 +867,7 @@ exec_module_script(html_content *c, dom_node *node, dom_string *mimetype,
 	}
 	s->node = dom_node_ref(node);
 	s->external = src != NULL;
+	s->ordered = ordered;
 	s->module = HTML_MODULE_LOADING;
 	s->data.handle = NULL;
 	index = s - c->scripts;

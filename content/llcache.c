@@ -108,6 +108,9 @@ typedef struct {
 
 	llcache_fetch_state state;	/**< Current state of object fetch */
 
+	uint64_t finished;		/**< Its place among those that finished,
+					 * without an error, or 0 */
+
 	uint32_t redirect_count;	/**< Count of redirects followed */
 
 	uint32_t retries_remaining;     /**< Number of times to retry on timeout */
@@ -223,6 +226,9 @@ struct llcache_s {
 
 	/** Whether or not our users are caught up */
 	bool all_caught_up;
+
+	/** How many fetches have finished */
+	uint64_t finished;
 
 
 	/* backing store elements */
@@ -1171,6 +1177,22 @@ llcache_object_rfc2616_remaining_lifetime(const llcache_cache_control *cd)
 	return 0; /* object has no remaining lifetime */
 }
 
+/** Whether an object came whole and one of its users has yet to hear of it; those
+ * of one that failed were told at once */
+static bool llcache_object_is_awaited(const llcache_object *object)
+{
+	const llcache_object_user *user;
+
+	if (object->fetch.finished == 0)
+		return false;
+	for (user = object->users; user != NULL; user = user->next) {
+		if (user->queued_for_delete == false &&
+				user->handle->state != LLCACHE_FETCH_COMPLETE)
+			return true;
+	}
+	return false;
+}
+
 /**
  * Determine if an object is still fresh
  *
@@ -1192,11 +1214,13 @@ static bool llcache_object_is_fresh(const llcache_object *object)
 	 * - it was not forbidden from being returned from the cache
 	 *   unvalidated.
 	 *
-	 * - it has remaining lifetime or still being fetched.
+	 * - it has remaining lifetime or still being fetched, as far as
+	 *   its users know.
 	 */
 	return ((cd->no_cache == LLCACHE_VALIDATE_FRESH) &&
 		((remaining_lifetime > 0) ||
-		 (object->fetch.state != LLCACHE_FETCH_COMPLETE)));
+		 (object->fetch.state != LLCACHE_FETCH_COMPLETE) ||
+		 llcache_object_is_awaited(object)));
 }
 
 /**
@@ -3161,6 +3185,7 @@ static void llcache_fetch_callback(const fetch_msg *msg, void *p)
 			object->http_code =
 				fetch_http_code(object->fetch.fetch);
 		object->fetch.state = LLCACHE_FETCH_COMPLETE;
+		object->fetch.finished = ++llcache->finished;
 		object->fetch.fetch = NULL;
 
 		/* Shrink source buffer to required size */
@@ -3719,6 +3744,27 @@ total_object_size(llcache_object *object)
 	return tot;
 }
 
+/** The first object to finish after another whose users do not know yet */
+static llcache_object *llcache_next_finished(uint64_t after)
+{
+	llcache_object *lists[2] = {
+		llcache->cached_objects, llcache->uncached_objects
+	};
+	llcache_object *object, *first = NULL;
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		for (object = lists[i]; object != NULL; object = object->next) {
+			if (object->fetch.finished > after &&
+					(first == NULL || object->fetch.finished <
+						first->fetch.finished) &&
+					llcache_object_is_awaited(object))
+				first = object;
+		}
+	}
+	return first;
+}
+
 /**
  * Catch up the cache users with state changes from fetchers.
  *
@@ -3727,12 +3773,20 @@ total_object_size(llcache_object *object)
 static void llcache_catch_up_all_users(void *ignored)
 {
 	llcache_object *object;
+	uint64_t told = 0;
 
 	/* Assume after this we'll be all caught up.  If any user of a handle
 	 * defers then we'll invalidate all_caught_up and reschedule via
 	 * llcache_users_not_caught_up()
 	 */
 	llcache->all_caught_up = true;
+
+	/* What finished is told first, in the order it did: several do at once
+	 * when a script ran long */
+	while ((object = llcache_next_finished(told)) != NULL) {
+		told = object->fetch.finished;
+		llcache_object_notify_users(object);
+	}
 
 	/* Catch new users up with state of objects */
 	for (object = llcache->cached_objects; object != NULL;

@@ -50,6 +50,7 @@
 #include "html/html.h"
 #include "html/private.h"
 #include "html/object.h"
+#include "html/image_events.h"
 #include "html/rebuild.h"
 #include "html/box.h"
 #include "html/box_manipulate.h"
@@ -1687,6 +1688,11 @@ box_image(dom_node *n,
 
 	if (url == NULL)
 		return true;
+
+	if (html_image_failed(content, n, url)) {
+		nsurl_unref(url);
+		return true;
+	}
 
 	/* start fetch */
 	box->flags |= IS_REPLACED;

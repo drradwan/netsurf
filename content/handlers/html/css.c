@@ -312,11 +312,22 @@ html_font_fetch_start(html_content *htmlc, lwc_string *family, nsurl *url)
 	return true;
 }
 
+/** Whether FreeType, as it is built here, reads what a source's format() says
+ * it is; WOFF2 needs Brotli. One that says nothing is tried. */
+static bool html_css_font_is_readable(const css_font_face_src *src)
+{
+	const css_font_face_format format = css_font_face_src_format(src);
+
+	return format == CSS_FONT_FACE_FORMAT_UNSPECIFIED || (format &
+			(CSS_FONT_FACE_FORMAT_WOFF |
+			 CSS_FONT_FACE_FORMAT_OPENTYPE)) != 0;
+}
+
 /**
  * Fetch the web fonts a stylesheet defines (CSS @font-face)
  *
- * The first url() source of each face is fetched, relative to the
- * stylesheet.  local() sources and the format() hints are not used.
+ * The first url() source of each face that can be read is fetched, relative
+ * to the stylesheet.  local() sources are not used.
  *
  * \param htmlc     The document
  * \param sheet_url URL of the stylesheet, for relative locations
@@ -361,6 +372,7 @@ html_css_fetch_font_faces(html_content *htmlc, nsurl *sheet_url,
 			if (css_font_face_get_src(face, s, &src) != CSS_OK ||
 					css_font_face_src_location_type(src) !=
 						CSS_FONT_FACE_LOCATION_TYPE_URI ||
+					html_css_font_is_readable(src) == false ||
 					css_font_face_src_get_location(src, &location) != CSS_OK) {
 				continue;
 			}

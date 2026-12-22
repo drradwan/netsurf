@@ -88,7 +88,8 @@ struct html_script {
 	struct dom_string *encoding;
 	bool already_started;
 	bool parser_inserted;
-	bool force_async;
+	bool ordered;	/**< Runs, or tells its error, after those before it that
+			 * are ordered too (HTML 4.12.1.1, 31) */
 	bool ready_exec;
 	bool async;
 	bool defer;

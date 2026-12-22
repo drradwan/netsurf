@@ -49,6 +49,7 @@
 #include "html/box.h"
 #include "html/box_inspect.h"
 #include "html/object.h"
+#include "html/image_events.h"
 #include "html/html_save.h"
 
 /* break reference loop */
@@ -1142,6 +1143,21 @@ html_fetch_object(html_content *c,
 	object->background = background;
 	object->url = nsurl_ref(url);
 	object->loading = true;
+
+	if (box != NULL && background == false &&
+			permitted_types == CONTENT_IMAGE)
+		object->content = html_image_take(c, url, object_callback,
+				object);
+	if (object->content != NULL) {
+		if (content_can_reformat(object->content))
+			content_reformat(object->content, false, 0, 0);
+		object->loading = false;
+		object->kept = true;	/* shown once the boxes are made */
+		object->next = c->object_list;
+		c->object_list = object;
+		c->num_objects++;
+		return true;
+	}
 
 	error = hlcache_handle_retrieve(url,
 					HLCACHE_RETRIEVE_SNIFF_TYPE |

@@ -9,6 +9,7 @@
  */
 
 #include <stdlib.h>
+#include <strings.h>
 
 #include "utils/corestrings.h"
 #include "utils/log.h"
@@ -21,6 +22,7 @@
 #include "desktop/gui_internal.h"
 
 #include "html/activation.h"
+#include "html/box_construct.h"
 #include "html/html.h"
 #include "html/image_events.h"
 #include "html/private.h"
@@ -31,7 +33,8 @@ struct html_image {
 	html_content *html;
 	dom_node *node;
 	nsurl *url;		/**< NULL if the element has none */
-	hlcache_handle *handle;	/**< While it loads */
+	/** While it loads, and then until a box takes it */
+	hlcache_handle *handle;
 	enum { IMAGE_LOADING, IMAGE_LOADED, IMAGE_BROKEN } state;
 	bool told;		/**< Whether load or error was fired */
 	int width;
@@ -44,7 +47,8 @@ static void release(struct html_image *image)
 {
 	guit->misc->schedule(-1, tell, image);
 	if (image->handle != NULL) {
-		hlcache_handle_abort(image->handle);
+		if (image->state == IMAGE_LOADING)
+			hlcache_handle_abort(image->handle);
 		hlcache_handle_release(image->handle);
 		image->handle = NULL;
 	}
@@ -54,13 +58,29 @@ static void release(struct html_image *image)
 	}
 }
 
+/** Whether an image may move, for which each user of it keeps a timer going */
+static bool is_gif(hlcache_handle *handle)
+{
+	lwc_string *type = content_get_mime_type(handle);
+	bool is = false;
+
+	if (type != NULL) {
+		is = strcasecmp(lwc_string_data(type), "image/gif") == 0;
+		lwc_string_unref(type);
+	}
+	return is;
+}
+
 /** Fire the event of an image that arrived or did not (scheduled) */
 static void tell(void *pw)
 {
 	struct html_image *image = pw;
 	dom_node *node = image->node;
 
-	if (image->handle != NULL) {
+	/* A box that is there has fetched it, together with this. The next one
+	 * takes it, as the cache may not keep it that long. */
+	if (image->handle != NULL && (image->state != IMAGE_LOADED ||
+			box_for_node(node) != NULL || is_gif(image->handle))) {
 		hlcache_handle_release(image->handle);
 		image->handle = NULL;
 	}
@@ -185,6 +205,41 @@ void html_image_update(html_content *html, dom_node *img)
 		image->handle = NULL;
 	}
 	guit->misc->schedule(0, tell, image);
+}
+
+/* exported interface documented in html/image_events.h */
+hlcache_handle *html_image_take(html_content *html, nsurl *url,
+		hlcache_handle_callback callback, void *pw)
+{
+	struct html_image *image;
+
+	for (image = html->images; image != NULL; image = image->next) {
+		hlcache_handle *handle = image->handle;
+		long status;
+
+		if (handle == NULL || image->state != IMAGE_LOADED ||
+				nsurl_compare(url, image->url,
+						NSURL_COMPLETE) == false)
+			continue;
+		/* a box does not show what came with an error */
+		status = content_get_http_code(handle);
+		if (status != 0 && (status < 200 || status > 299))
+			continue;
+		image->handle = NULL;
+		hlcache_handle_replace_callback(handle, callback, pw);
+		return handle;
+	}
+	return NULL;
+}
+
+/* exported interface documented in html/image_events.h */
+bool html_image_failed(html_content *html, dom_node *img, nsurl *url)
+{
+	struct html_image *image = image_of(html, img);
+
+	return image != NULL && image->state == IMAGE_BROKEN &&
+			image->url != NULL &&
+			nsurl_compare(url, image->url, NSURL_COMPLETE);
 }
 
 /* exported interface documented in html/image_events.h */
