@@ -530,6 +530,15 @@ void browser_window_history_destroy(struct browser_window *bw)
 
 
 /* exported interface documented in desktop/browser_history.h */
+bool browser_window_history_back_cancels(struct browser_window *bw)
+{
+	return bw != NULL && bw->internal_nav == false && bw->history_add &&
+			bw->loading_content != NULL &&
+			bw->current_content != NULL;
+}
+
+
+/* exported interface documented in desktop/browser_history.h */
 nserror browser_window_history_back(struct browser_window *bw, bool new_window)
 {
 	if (bw != NULL && bw->internal_nav) {
@@ -548,6 +557,11 @@ nserror browser_window_history_back(struct browser_window *bw, bool new_window)
 				NULL, /* Post */
 				NULL  /* parent fetch */);
 		}
+	}
+
+	if (new_window == false && browser_window_history_back_cancels(bw)) {
+		browser_window_stop(bw);
+		return NSERROR_OK;
 	}
 
 	/* The page has entries of its own */
@@ -585,7 +599,8 @@ nserror browser_window_history_forward(struct browser_window *bw,
 /* exported interface documented in desktop/browser_history.h */
 bool browser_window_history_back_available(struct browser_window *bw)
 {
-	return (bw && bw->history && bw->history->current &&
+	return browser_window_history_back_cancels(bw) ||
+			(bw && bw->history && bw->history->current &&
 			bw->history->current->back) || (bw && js_page_travels(
 			html_page_thread(bw->current_content), -1, false));
 }

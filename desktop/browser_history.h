@@ -60,6 +60,14 @@ nserror browser_window_history_forward(struct browser_window *bw, bool new_windo
 
 
 /**
+ * Whether going back only stops what loads
+ *
+ * A new page that has not come takes the place of the one that is shown once it
+ * does: that is where going back leads until then.
+ */
+bool browser_window_history_back_cancels(struct browser_window *bw);
+
+/**
  * Check whether it is pssible to go back in the history.
  *
  * \param bw A browser window to check the history navigation in.
