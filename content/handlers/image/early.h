@@ -34,8 +34,11 @@ struct image_early {
 	uint64_t not_before;	/**< The time of the next redraw, in ms */
 };
 
-/** More of an image came: have it drawn, unless it just was */
+/** More of an image came: have it drawn, a little later if it just was */
 void image_early_arrived(struct content *c, const struct image_early *early);
+
+/** It is not loading any more, or goes: nothing is drawn early from now on */
+void image_early_stop(struct content *c);
 
 /**
  * Draw an image that is still loading

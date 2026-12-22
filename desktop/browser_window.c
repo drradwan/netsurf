@@ -880,6 +880,7 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 
 	bw->current_content = bw->loading_content;
 	bw->loading_content = NULL;
+	bw->cut_short = false;
 
 	if (!bw->internal_nav) {
 		/* Transfer the fetch parameters */
@@ -992,6 +993,7 @@ browser_window_content_done(struct browser_window *bw)
 	struct rect rect;
 	int scrollx;
 	int scrolly;
+	int x = 0, y = 0;
 
 	if (bw->window == NULL) {
 		/* Updated browser window's scrollbars. */
@@ -1007,7 +1009,12 @@ browser_window_content_done(struct browser_window *bw)
 	browser_window_stop_throbber(bw);
 	browser_window_update_favicon(bw->current_content, bw, NULL);
 
-	if (browser_window_history_get_scroll(bw, &sx, &sy) == NSERROR_OK) {
+	/* Where it was when it was left, unless it was scrolled while it came:
+	 * it began at the top */
+	if (bw->window != NULL)
+		guit->window->get_scroll(bw->window, &x, &y);
+	if (x == 0 && y == 0 && browser_window_history_get_scroll(bw,
+			&sx, &sy) == NSERROR_OK) {
 		scrollx = (int)((float)content_get_width(bw->current_content) * sx);
 		scrolly = (int)((float)content_get_height(bw->current_content) * sy);
 		rect.x0 = rect.x1 = scrollx;
@@ -4335,6 +4342,7 @@ void browser_window_stop(struct browser_window *bw)
 		       CONTENT_STATUS_READY);
 		error = hlcache_handle_abort(bw->current_content);
 		assert(error == NSERROR_OK);
+		bw->cut_short = true;
 	}
 
 	guit->misc->schedule(-1, browser_window_refresh, bw);
@@ -4350,11 +4358,12 @@ void browser_window_stop(struct browser_window *bw)
 			browser_window_stop(bw->iframes[index]);
 	}
 
+	/* before the address, which is else that of what loads */
+	browser_window_stop_throbber(bw);
+
 	if (bw->current_content != NULL) {
 		browser_window_refresh_url_bar(bw);
 	}
-
-	browser_window_stop_throbber(bw);
 }
 
 

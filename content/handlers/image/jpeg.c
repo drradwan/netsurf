@@ -24,6 +24,7 @@
  * This implementation uses the IJG JPEG library.
  */
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <setjmp.h>
@@ -193,6 +194,10 @@ static bool nsjpeg__read_row(struct jpeg_decompress_struct *cinfo,
 /** Have a JPEG decoded to the pixels of bitmaps; false if there is no way to */
 static bool nsjpeg_set_output(struct jpeg_decompress_struct *cinfo)
 {
+	/* A progressive one takes memory for all of it before there is a bitmap:
+	 * none where the bitmap would be refused (framebuffer/bitmap.c) */
+	if (cinfo->image_width > INT_MAX / 32 / cinfo->image_height)
+		return false;
 	cinfo->dct_method = JDCT_ISLOW;
 	if (cinfo->jpeg_color_space == JCS_CMYK ||
 	    cinfo->jpeg_color_space == JCS_YCCK) {
@@ -508,6 +513,7 @@ static struct bitmap *nsjpeg_early_finish(nsjpeg_content *jpeg)
 
 static void nsjpeg_destroy(struct content *c)
 {
+	image_early_stop(c);
 	nsjpeg_early_destroy((nsjpeg_content *) c);
 	image_cache_destroy(c);
 }
@@ -653,6 +659,7 @@ static bool nsjpeg_convert(struct content *c)
 	size_t size;
 	char *title;
 
+	image_early_stop(c);
 	/* check image header is valid and get width/height */
 	data = content__get_source_data(c, &size);
 

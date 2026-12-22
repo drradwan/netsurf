@@ -25,6 +25,7 @@
 #include <sys/types.h>
 #include <stdbool.h>
 #include <assert.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <libnsfb.h>
@@ -229,6 +230,10 @@ nsfb_t *framebuffer_bitmap_scaled(nsfb_t *bitmap, int width, int height,
 static void *bitmap_create(int width, int height, enum gui_bitmap_flags flags)
 {
 	nsfb_t *bm;
+
+	/* libnsfb counts the bits in an int */
+	if (width <= 0 || height <= 0 || width > INT_MAX / 32 / height)
+		return NULL;
 
 	bm = nsfb_new(NSFB_SURFACE_RAM);
 	if (bm == NULL) {

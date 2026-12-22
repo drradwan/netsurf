@@ -325,6 +325,37 @@ static void html_object_arrived(html_content *c, struct content_html_object *o)
 }
 
 
+/** Have all of a box's background drawn again */
+static void redraw_background(html_content *c, struct box *box)
+{
+	union content_msg_data data;
+	int x, y;
+
+	if (c->base.status == CONTENT_STATUS_LOADING ||
+			c->had_initial_layout == false || !box_visible(box))
+		return;
+	if (box->parent == NULL || box->parent->parent == NULL) {
+		/* That of html or body can be the canvas's (CSS 2.1 14.2) */
+		data.redraw.x = data.redraw.y = 0;
+		data.redraw.width = max(c->base.width, c->base.available_width);
+		data.redraw.height = max(c->base.height,
+				c->base.available_height);
+	} else {
+		box_coords(box, &x, &y);
+		data.redraw.x = x - box->border[LEFT].width;
+		data.redraw.y = y - box->border[TOP].width;
+		data.redraw.width = box->border[LEFT].width +
+				box->padding[LEFT] + box->width +
+				box->padding[RIGHT] + box->border[RIGHT].width;
+		data.redraw.height = box->border[TOP].width +
+				box->padding[TOP] + box->height +
+				box->padding[BOTTOM] +
+				box->border[BOTTOM].width;
+	}
+	content_broadcast(&c->base, CONTENT_MSG_REDRAW, &data);
+}
+
+
 /** Whether the box of an object shows it already, though it was still loading */
 static bool is_shown_early(const struct content_html_object *o,
 		const hlcache_handle *object)
@@ -492,6 +523,8 @@ html_object_callback(hlcache_handle *object,
 		html_object_arrived(c, o);
 
 		html_object_failed(box, c, o->background);
+		if (o->early && o->background)
+			redraw_background(c, box);
 
 		break;
 
@@ -537,17 +570,17 @@ redraw:
 				css_fixed size;
 				css_unit unit;
 
-				/* At another size than its own: all of it */
-				if (css_computed_background_size(box->style,
-						&size, &unit, &size, &unit) !=
+				/* All of it, if it is shown more than once or at
+				 * another size, or for the first time */
+				if (event->type != CONTENT_MSG_REDRAW ||
+						css_computed_background_repeat(
+						box->style) !=
+						CSS_BACKGROUND_REPEAT_NO_REPEAT ||
+						css_computed_background_size(
+						box->style, &size, &unit,
+						&size, &unit) !=
 						CSS_BACKGROUND_SIZE_AUTO) {
-					data.redraw.x = x;
-					data.redraw.y = y;
-					data.redraw.width = width;
-					data.redraw.height = height;
-					content_broadcast(&c->base,
-							CONTENT_MSG_REDRAW,
-							&data);
+					redraw_background(c, box);
 					break;
 				}
 
@@ -602,36 +635,8 @@ redraw:
 							vpos, vunit));
 				}
 
-				/* Redraw area depends on background-repeat */
-				switch (css_computed_background_repeat(
-						box->style)) {
-				case CSS_BACKGROUND_REPEAT_REPEAT:
-					data.redraw.x = 0;
-					data.redraw.y = 0;
-					data.redraw.width = box->width;
-					data.redraw.height = box->height;
-					break;
-
-				case CSS_BACKGROUND_REPEAT_REPEAT_X:
-					data.redraw.x = 0;
-					data.redraw.y += t;
-					data.redraw.width = box->width;
-					break;
-
-				case CSS_BACKGROUND_REPEAT_REPEAT_Y:
-					data.redraw.x += l;
-					data.redraw.y = 0;
-					data.redraw.height = box->height;
-					break;
-
-				case CSS_BACKGROUND_REPEAT_NO_REPEAT:
-					data.redraw.x += l;
-					data.redraw.y += t;
-					break;
-
-				default:
-					break;
-				}
+				data.redraw.x += l;
+				data.redraw.y += t;
 
 				/* Add offset to box */
 				data.redraw.x += x;

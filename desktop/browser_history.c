@@ -43,6 +43,7 @@
 
 #include "desktop/gui_internal.h"
 #include "desktop/browser_private.h"
+#include "desktop/frames.h"
 #include "desktop/local_history_private.h"
 #include "desktop/browser_history.h"
 
@@ -561,7 +562,15 @@ nserror browser_window_history_back(struct browser_window *bw, bool new_window)
 
 	if (new_window == false && browser_window_history_back_cancels(bw)) {
 		browser_window_stop(bw);
-		return NSERROR_OK;
+		/* Its frames went when the new page was asked for */
+		if (bw->history != NULL && bw->history->current != NULL &&
+				(bw->cut_short || (content_get_type(
+				bw->current_content) == CONTENT_HTML &&
+				html_get_frameset(bw->current_content) !=
+				NULL)))
+			return browser_window_history_go(bw,
+					bw->history->current, false);
+		return browser_window_create_iframes(bw);
 	}
 
 	/* The page has entries of its own */

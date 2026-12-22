@@ -167,6 +167,8 @@ struct browser_window {
 	bool history_add;
 	/** Internal navigation, do not update URL etc */
 	bool internal_nav;
+	/** current_content was stopped before all of it came */
+	bool cut_short;
 
 	/** Fragment identifier for current_content. */
 	lwc_string *frag_id;

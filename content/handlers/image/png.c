@@ -61,6 +61,7 @@ typedef struct nspng_content {
 	size_t rowbytes; /**< Number of bytes per row */
 	bool declined; /**< It is not decoded as it comes, unless it is seen */
 	bool seen; /**< It was drawn before all of it came */
+	size_t delivered; /**< How much came to nspng_process_data() */
 	struct image_early early;
 } nspng_content;
 
@@ -456,6 +457,7 @@ static bool nspng_process_data(struct content *c, const char *data,
 
 	if (nspng_decode(c, data, size) == false)
 		return false;
+	png_c->delivered += size;
 	if (png_c->bitmap != NULL)
 		guit->bitmap->modified(png_c->bitmap);
 	image_early_arrived(c, &png_c->early);
@@ -479,8 +481,10 @@ static struct bitmap *nspng_so_far(struct content *c)
 			return NULL;
 		png_c->no_process_data = false;
 		data = content__get_source_data(c, &size);
+		/* There may be more, of which this has yet to be told */
 		if (data != NULL)
-			nspng_decode(c, (const char *) data, size);
+			nspng_decode(c, (const char *) data,
+					min(size, png_c->delivered));
 	}
 	return png_c->bitmap;
 }
@@ -550,6 +554,7 @@ static bool nspng_convert(struct content *c)
 	nspng_content *png_c = (nspng_content *) c;
 	char *title;
 
+	image_early_stop(c);
 	/* clean up png structures */
 	if (png_c->png != NULL)
 		png_destroy_read_struct(&png_c->png, &png_c->info, 0);
@@ -625,6 +630,7 @@ static void nspng_destroy(struct content *c)
 {
 	nspng_content *png_c = (nspng_content *)c;
 
+	image_early_stop(c);
 	/* One that never came whole has these still; the cache has the bitmap
 	 * of others */
 	if (png_c->png != NULL) {

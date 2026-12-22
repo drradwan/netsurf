@@ -725,24 +725,9 @@ static bool redraw_box(const html_content *html, struct box *box,
 				r.y1 ? y + padding_height + border_bottom -
 				cap_below_px : r.y1;
 		if (!box->parent) {
-			/* Root element, special case:
-			 * background covers margins too */
-			int m_left, m_top, m_right, m_bottom;
-			if (scale == 1.0) {
-				m_left = box->margin[LEFT];
-				m_top = box->margin[TOP];
-				m_right = box->margin[RIGHT];
-				m_bottom = box->margin[BOTTOM];
-			} else {
-				m_left = box->margin[LEFT] * scale;
-				m_top = box->margin[TOP] * scale;
-				m_right = box->margin[RIGHT] * scale;
-				m_bottom = box->margin[BOTTOM] * scale;
-			}
-			p.x0 = p.x0 - m_left < r.x0 ? r.x0 : p.x0 - m_left;
-			p.y0 = p.y0 - m_top < r.y0 ? r.y0 : p.y0 - m_top;
-			p.x1 = p.x1 + m_right < r.x1 ? p.x1 + m_right : r.x1;
-			p.y1 = p.y1 + m_bottom < r.y1 ? p.y1 + m_bottom : r.y1;
+			/* That of the root is the canvas's, also beside and
+			 * below its box (CSS 2.1 14.2) */
+			p = r;
 		}
 		/* valid clipping rectangles only */
 		if ((p.x0 < p.x1) && (p.y0 < p.y1)) {
