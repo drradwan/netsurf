@@ -121,6 +121,7 @@ struct content_html_object {
 	bool background;  /**< This object is a background image. */
 	bool active; /**< Counted in the parent's active fetches. */
 	bool loading; /**< Has yet to arrive. */
+	bool early; /**< An image that told of itself before that. */
 	struct nsurl *url; /**< What was asked for. */
 	bool retired; /**< Its box tree was replaced; see
 			   html_object_retire_objects(). */

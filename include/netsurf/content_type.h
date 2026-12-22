@@ -133,6 +133,10 @@ typedef enum {
 	/** needs redraw (eg. new animation frame) */
 	CONTENT_MSG_REDRAW,
 
+	/** an image that still loads has its size, and more of it can be drawn;
+	 * with the data of CONTENT_MSG_REDRAW */
+	CONTENT_MSG_EARLY,
+
 	/** wants refresh */
 	CONTENT_MSG_REFRESH,
 

@@ -39,6 +39,7 @@
 #include "desktop/gui_internal.h"
 #include "desktop/bitmap.h"
 
+#include "image/early.h"
 #include "image/image_cache.h"
 
 #define JPEG_INTERNAL_OPTIONS
@@ -57,33 +58,6 @@
 static char nsjpeg_error_buffer[JMSG_LENGTH_MAX];
 
 static unsigned char nsjpeg_eoi[] = { 0xff, JPEG_EOI };
-
-/**
- * Content create entry point.
- */
-static nserror nsjpeg_create(const content_handler *handler,
-		lwc_string *imime_type, const struct http_parameter *params,
-		llcache_handle *llcache, const char *fallback_charset,
-		bool quirks, struct content **c)
-{
-	struct content *jpeg;
-	nserror error;
-
-	jpeg = calloc(1, sizeof(struct content));
-	if (jpeg == NULL)
-		return NSERROR_NOMEM;
-
-	error = content__init(jpeg, handler, imime_type, params,
-			      llcache, fallback_charset, quirks);
-	if (error != NSERROR_OK) {
-		free(jpeg);
-		return error;
-	}
-
-	*c = jpeg;
-
-	return NSERROR_OK;
-}
 
 /**
  * JPEG data source manager: initialize source.
@@ -160,95 +134,412 @@ static void nsjpeg_error_exit(j_common_ptr cinfo)
 	longjmp(*setjmp_buffer, 1);
 }
 
-/**
- * Convert scan lines from CMYK to core client bitmap layout.
- */
-static inline void nsjpeg__decode_cmyk(
-		struct jpeg_decompress_struct *cinfo,
-		uint8_t * volatile pixels,
-		size_t rowstride)
+/** Convert a row from CMYK to core client bitmap layout. */
+static inline void nsjpeg__cmyk_row(JSAMPROW row, int width)
 {
-	int width = cinfo->output_width * 4;
+	for (int i = (width - 1) * 4; 0 <= i; i -= 4) {
+		/* Trivial inverse CMYK -> RGBA */
+		const int c = row[i + 0];
+		const int m = row[i + 1];
+		const int y = row[i + 2];
+		const int k = row[i + 3];
 
-	do {
-		JSAMPROW scanlines[1] = {
-			[0] = (JSAMPROW)
-				(pixels + rowstride * cinfo->output_scanline),
-		};
-		jpeg_read_scanlines(cinfo, scanlines, 1);
-
-		for (int i = width - 4; 0 <= i; i -= 4) {
-			/* Trivial inverse CMYK -> RGBA */
-			const int c = scanlines[0][i + 0];
-			const int m = scanlines[0][i + 1];
-			const int y = scanlines[0][i + 2];
-			const int k = scanlines[0][i + 3];
-
-			const int ck = c * k;
-			const int mk = m * k;
-			const int yk = y * k;
+		const int ck = c * k;
+		const int mk = m * k;
+		const int yk = y * k;
 
 #define DIV255(x) ((x) + 1 + ((x) >> 8)) >> 8
-			scanlines[0][i + bitmap_layout.r] = DIV255(ck);
-			scanlines[0][i + bitmap_layout.g] = DIV255(mk);
-			scanlines[0][i + bitmap_layout.b] = DIV255(yk);
-			scanlines[0][i + bitmap_layout.a] = 0xff;
+		row[i + bitmap_layout.r] = DIV255(ck);
+		row[i + bitmap_layout.g] = DIV255(mk);
+		row[i + bitmap_layout.b] = DIV255(yk);
+		row[i + bitmap_layout.a] = 0xff;
 #undef DIV255
+	}
+}
+
+/** Convert a row from the RGB of libjpeg to core client bitmap layout. */
+static inline void nsjpeg__rgb_row(JSAMPROW row, int width)
+{
+#if RGB_RED != 0 || RGB_GREEN != 1 || RGB_BLUE != 2 || RGB_PIXELSIZE != 4
+	/* Missmatch between configured libjpeg pixel format and
+	 * NetSurf pixel format.  Convert to RGBA */
+	for (int i = width - 1; 0 <= i; i--) {
+		int r = row[i * RGB_PIXELSIZE + RGB_RED];
+		int g = row[i * RGB_PIXELSIZE + RGB_GREEN];
+		int b = row[i * RGB_PIXELSIZE + RGB_BLUE];
+		row[i * 4 + bitmap_layout.r] = r;
+		row[i * 4 + bitmap_layout.g] = g;
+		row[i * 4 + bitmap_layout.b] = b;
+		row[i * 4 + bitmap_layout.a] = 0xff;
+	}
+#endif
+}
+
+/** Read the next row into a bitmap's pixels; false if it has not come */
+static bool nsjpeg__read_row(struct jpeg_decompress_struct *cinfo,
+		uint8_t *pixels, size_t rowstride)
+{
+	JSAMPROW row = pixels + rowstride * cinfo->output_scanline;
+
+	if (jpeg_read_scanlines(cinfo, &row, 1) != 1)
+		return false;
+	if (cinfo->out_color_space == JCS_CMYK)
+		nsjpeg__cmyk_row(row, cinfo->output_width);
+	else if (cinfo->out_color_space == JCS_RGB)
+		nsjpeg__rgb_row(row, cinfo->output_width);
+	return true;
+}
+
+/** Have a JPEG decoded to the pixels of bitmaps; false if there is no way to */
+static bool nsjpeg_set_output(struct jpeg_decompress_struct *cinfo)
+{
+	cinfo->dct_method = JDCT_ISLOW;
+	if (cinfo->jpeg_color_space == JCS_CMYK ||
+	    cinfo->jpeg_color_space == JCS_YCCK) {
+		cinfo->out_color_space = JCS_CMYK;
+		return true;
+	}
+#ifdef JCS_ALPHA_EXTENSIONS
+	switch (bitmap_fmt.layout) {
+	case BITMAP_LAYOUT_R8G8B8A8:
+		cinfo->out_color_space = JCS_EXT_RGBA;
+		break;
+	case BITMAP_LAYOUT_B8G8R8A8:
+		cinfo->out_color_space = JCS_EXT_BGRA;
+		break;
+	case BITMAP_LAYOUT_A8R8G8B8:
+		cinfo->out_color_space = JCS_EXT_ARGB;
+		break;
+	case BITMAP_LAYOUT_A8B8G8R8:
+		cinfo->out_color_space = JCS_EXT_ABGR;
+		break;
+	default:
+		NSLOG(netsurf, ERROR, "Unexpected bitmap format: %u",
+				bitmap_fmt.layout);
+		return false;
+	}
+#else
+	cinfo->out_color_space = JCS_RGB;
+#endif
+	return true;
+}
+
+/* ── One that is shown while it loads ──────────────────────────────────── */
+
+/**
+ * Decodes what has come of an image, and later goes on from there
+ *
+ * One in a single scan gets row after row. One in several, a progressive one,
+ * is there whole after the first, and better after each; they are read as they
+ * come, which takes memory for all of it, and drawn once they are complete.
+ */
+struct nsjpeg_early {
+	struct jpeg_decompress_struct cinfo;
+	struct jpeg_error_mgr jerr;
+	struct jpeg_source_mgr source;
+	jmp_buf jump;
+	size_t used;		/**< How much of the data is behind */
+	size_t skip;		/**< How much that is yet to come is to be */
+	bool whole;		/**< All the data is there */
+	enum {
+		EARLY_HEADER,	/**< Its size is not known yet */
+		EARLY_WAITING,	/**< Nobody has seen it */
+		EARLY_PIXELS,
+		EARLY_DONE,
+		EARLY_FAILED
+	} at;
+	int scan;		/**< The last one that was drawn, or 0 */
+	struct bitmap *bitmap;
+};
+
+typedef struct nsjpeg_content {
+	struct content base;
+	struct nsjpeg_early *early;	/**< While it loads */
+	struct image_early drawn;
+} nsjpeg_content;
+
+/** JPEG data source manager: there is no more, for now or for good */
+static boolean nsjpeg_early_fill(j_decompress_ptr cinfo)
+{
+	struct nsjpeg_early *e = cinfo->client_data;
+
+	return e->whole ? nsjpeg_fill_input_buffer(cinfo) : FALSE;
+}
+
+/** JPEG data source manager: skip data, also what has not come yet */
+static void nsjpeg_early_skip(j_decompress_ptr cinfo, long count)
+{
+	struct nsjpeg_early *e = cinfo->client_data;
+	const size_t there = cinfo->src->bytes_in_buffer;
+
+	if (count <= 0)
+		return;
+	if ((size_t) count > there)
+		e->skip += count - there;
+	nsjpeg_skip_input_data(cinfo, count);
+}
+
+static void nsjpeg_early_error(j_common_ptr cinfo)
+{
+	struct nsjpeg_early *e = cinfo->client_data;
+
+	cinfo->err->format_message(cinfo, nsjpeg_error_buffer);
+	NSLOG(netsurf, INFO, "%s", nsjpeg_error_buffer);
+	longjmp(e->jump, 1);
+}
+
+static struct nsjpeg_early *nsjpeg_early_create(void)
+{
+	struct nsjpeg_early *e = calloc(1, sizeof(*e));
+
+	if (e == NULL)
+		return NULL;
+	e->cinfo.err = jpeg_std_error(&e->jerr);
+	e->jerr.error_exit = nsjpeg_early_error;
+	e->jerr.output_message = nsjpeg_error_log;
+	e->cinfo.client_data = e;
+	if (setjmp(e->jump)) {
+		jpeg_destroy_decompress(&e->cinfo);
+		free(e);
+		return NULL;
+	}
+	jpeg_create_decompress(&e->cinfo);
+	e->source.init_source = nsjpeg_init_source;
+	e->source.fill_input_buffer = nsjpeg_early_fill;
+	e->source.skip_input_data = nsjpeg_early_skip;
+	e->source.resync_to_restart = jpeg_resync_to_restart;
+	e->source.term_source = nsjpeg_term_source;
+	e->cinfo.src = &e->source;
+	return e;
+}
+
+static void nsjpeg_early_destroy(nsjpeg_content *jpeg)
+{
+	struct nsjpeg_early *e = jpeg->early;
+
+	if (e == NULL)
+		return;
+	jpeg_destroy_decompress(&e->cinfo);
+	if (e->bitmap != NULL)
+		guit->bitmap->destroy(e->bitmap);
+	free(e);
+	jpeg->early = NULL;
+}
+
+/** Point the decoder at the data after what it has used, which may have moved */
+static void nsjpeg_early_feed(nsjpeg_content *jpeg)
+{
+	struct nsjpeg_early *e = jpeg->early;
+	const uint8_t *data;
+	size_t size, skip;
+
+	data = content__get_source_data(&jpeg->base, &size);
+	skip = min(e->skip, size - e->used);
+	e->used += skip;
+	e->skip -= skip;
+	e->source.next_input_byte = data + e->used;
+	e->source.bytes_in_buffer = size - e->used;
+}
+
+/** Remember how far it came. The end that is made up for one that is cut off is
+ * no part of the data. */
+static void nsjpeg_early_fed(nsjpeg_content *jpeg)
+{
+	struct nsjpeg_early *e = jpeg->early;
+	size_t size;
+
+	content__get_source_data(&jpeg->base, &size);
+	if (e->whole == false)
+		e->used = size - e->source.bytes_in_buffer;
+}
+
+/** Read the size of the image, once its header is there */
+static void nsjpeg_early_header(nsjpeg_content *jpeg)
+{
+	struct nsjpeg_early *e = jpeg->early;
+
+	if (setjmp(e->jump)) {
+		e->at = EARLY_FAILED;	/* nsjpeg_convert() tells of it */
+		return;
+	}
+	nsjpeg_early_feed(jpeg);
+	if (jpeg_read_header(&e->cinfo, TRUE) == JPEG_HEADER_OK) {
+		e->at = EARLY_WAITING;
+		jpeg->base.width = e->cinfo.image_width;
+		jpeg->base.height = e->cinfo.image_height;
+	}
+	nsjpeg_early_fed(jpeg);
+}
+
+/** Read the next row; false if it has not come */
+static bool nsjpeg_early_row(struct nsjpeg_early *e)
+{
+	return nsjpeg__read_row(&e->cinfo,
+			guit->bitmap->get_buffer(e->bitmap),
+			guit->bitmap->get_rowstride(e->bitmap));
+}
+
+/** Decode what has come since the last time */
+static void nsjpeg_early_decode(nsjpeg_content *jpeg)
+{
+	struct nsjpeg_early *e = jpeg->early;
+	struct jpeg_decompress_struct *cinfo = &e->cinfo;
+	bool begun;
+
+	if (e->at != EARLY_WAITING && e->at != EARLY_PIXELS)
+		return;
+	if (setjmp(e->jump)) {
+		e->at = EARLY_FAILED;
+		return;
+	}
+	nsjpeg_early_feed(jpeg);
+	if (e->at == EARLY_WAITING) {
+		if (nsjpeg_set_output(cinfo) == false) {
+			e->at = EARLY_FAILED;
+			return;
 		}
-	} while (cinfo->output_scanline != cinfo->output_height);
+		cinfo->buffered_image = jpeg_has_multiple_scans(cinfo);
+		begun = jpeg_start_decompress(cinfo);
+		if (begun == false) {
+			nsjpeg_early_fed(jpeg);
+			return;
+		}
+		/* clear where nothing is yet */
+		e->bitmap = guit->bitmap->create(cinfo->output_width,
+				cinfo->output_height, BITMAP_CLEAR);
+		if (e->bitmap == NULL ||
+				guit->bitmap->get_buffer(e->bitmap) == NULL) {
+			e->at = EARLY_FAILED;
+			return;
+		}
+		e->at = EARLY_PIXELS;
+	}
+
+	if (cinfo->buffered_image == FALSE) {
+		while (cinfo->output_scanline < cinfo->output_height &&
+				nsjpeg_early_row(e))
+			;
+		if (cinfo->output_scanline == cinfo->output_height)
+			e->at = EARLY_DONE;
+	} else {
+		int state, scan;
+
+		do {
+			state = jpeg_consume_input(cinfo);
+		} while (state != JPEG_SUSPENDED && state != JPEG_REACHED_EOI);
+		/* one that is still being read would be waited for */
+		scan = cinfo->input_scan_number -
+				(jpeg_input_complete(cinfo) ? 0 : 1);
+		if (scan > e->scan) {
+			jpeg_start_output(cinfo, scan);
+			while (cinfo->output_scanline < cinfo->output_height &&
+					nsjpeg_early_row(e))
+				;
+			jpeg_finish_output(cinfo);
+			e->scan = scan;
+		}
+		if (jpeg_input_complete(cinfo))
+			e->at = EARLY_DONE;
+	}
+	guit->bitmap->modified(e->bitmap);
+	nsjpeg_early_fed(jpeg);
+}
+
+/** More data came */
+static bool nsjpeg_process_data(struct content *c, const char *data,
+		unsigned int size)
+{
+	nsjpeg_content *jpeg = (nsjpeg_content *) c;
+
+	if (jpeg->early == NULL)
+		jpeg->early = nsjpeg_early_create();
+	if (jpeg->early == NULL)
+		return true;	/* it is shown once it is there */
+	if (jpeg->early->at == EARLY_HEADER)
+		nsjpeg_early_header(jpeg);
+	if (jpeg->early->at == EARLY_WAITING || jpeg->early->at == EARLY_PIXELS)
+		image_early_arrived(c, &jpeg->drawn);
+	return true;
+}
+
+/** What has come of an image that is still loading */
+static struct bitmap *nsjpeg_so_far(struct content *c)
+{
+	nsjpeg_content *jpeg = (nsjpeg_content *) c;
+
+	if (jpeg->early == NULL)
+		return NULL;
+	nsjpeg_early_decode(jpeg);
+	return jpeg->early->bitmap;
+}
+
+static bool nsjpeg_redraw(struct content *c, struct content_redraw_data *data,
+		const struct rect *clip, const struct redraw_context *ctx)
+{
+	if (c->status == CONTENT_STATUS_LOADING)
+		return image_early_redraw(c, &((nsjpeg_content *) c)->drawn,
+				nsjpeg_so_far, data, clip, ctx);
+	return image_cache_redraw(c, data, clip, ctx);
 }
 
 /**
- * Convert scan lines from CMYK to core client bitmap layout.
+ * Finish an image that was seen while it loaded
+ *
+ * \return its bitmap, for the caller, or NULL if it is to be decoded when it is
+ *         drawn, as those are that nobody saw
  */
-static inline void nsjpeg__decode_rgb(
-		struct jpeg_decompress_struct *cinfo,
-		uint8_t * volatile pixels,
-		size_t rowstride)
+static struct bitmap *nsjpeg_early_finish(nsjpeg_content *jpeg)
 {
-#if RGB_RED != 0 || RGB_GREEN != 1 || RGB_BLUE != 2 || RGB_PIXELSIZE != 4
-	int width = cinfo->output_width;
-#endif
+	struct bitmap *bitmap = NULL;
 
-	do {
-		JSAMPROW scanlines[1] = {
-			[0] = (JSAMPROW)
-				(pixels + rowstride * cinfo->output_scanline),
-		};
-		jpeg_read_scanlines(cinfo, scanlines, 1);
-
-#if RGB_RED != 0 || RGB_GREEN != 1 || RGB_BLUE != 2 || RGB_PIXELSIZE != 4
-		/* Missmatch between configured libjpeg pixel format and
-		 * NetSurf pixel format.  Convert to RGBA */
-		for (int i = width - 1; 0 <= i; i--) {
-			int r = scanlines[0][i * RGB_PIXELSIZE + RGB_RED];
-			int g = scanlines[0][i * RGB_PIXELSIZE + RGB_GREEN];
-			int b = scanlines[0][i * RGB_PIXELSIZE + RGB_BLUE];
-			scanlines[0][i * 4 + bitmap_layout.r] = r;
-			scanlines[0][i * 4 + bitmap_layout.g] = g;
-			scanlines[0][i * 4 + bitmap_layout.b] = b;
-			scanlines[0][i * 4 + bitmap_layout.a] = 0xff;
+	if (jpeg->early != NULL && (jpeg->early->at == EARLY_PIXELS ||
+			jpeg->early->at == EARLY_DONE)) {
+		jpeg->early->whole = true;
+		nsjpeg_early_decode(jpeg);
+		if (jpeg->early->at == EARLY_DONE) {
+			bitmap = jpeg->early->bitmap;
+			jpeg->early->bitmap = NULL;
+			guit->bitmap->set_opaque(bitmap, true);
 		}
-#endif
-	} while (cinfo->output_scanline != cinfo->output_height);
+	}
+	nsjpeg_early_destroy(jpeg);
+	return bitmap;
+}
+
+static void nsjpeg_destroy(struct content *c)
+{
+	nsjpeg_early_destroy((nsjpeg_content *) c);
+	image_cache_destroy(c);
 }
 
 /**
- * Convert scan lines from CMYK to core client bitmap layout.
+ * Content create entry point.
  */
-static inline void nsjpeg__decode_client_fmt(
-		struct jpeg_decompress_struct *cinfo,
-		uint8_t * volatile pixels,
-		size_t rowstride)
+static nserror nsjpeg_create(const content_handler *handler,
+		lwc_string *imime_type, const struct http_parameter *params,
+		llcache_handle *llcache, const char *fallback_charset,
+		bool quirks, struct content **c)
 {
-	do {
-		JSAMPROW scanlines[1] = {
-			[0] = (JSAMPROW)
-				(pixels + rowstride * cinfo->output_scanline),
-		};
-		jpeg_read_scanlines(cinfo, scanlines, 1);
-	} while (cinfo->output_scanline != cinfo->output_height);
+	struct content *jpeg;
+	nserror error;
+
+	jpeg = calloc(1, sizeof(nsjpeg_content));
+	if (jpeg == NULL)
+		return NSERROR_NOMEM;
+
+	error = content__init(jpeg, handler, imime_type, params,
+			      llcache, fallback_charset, quirks);
+	if (error != NSERROR_OK) {
+		free(jpeg);
+		return error;
+	}
+
+	*c = jpeg;
+
+	return NSERROR_OK;
 }
+
+/* ── One that is there ─────────────────────────────────────────────────── */
 
 /**
  * create a bitmap from jpeg content.
@@ -304,35 +595,10 @@ jpeg_cache_convert(struct content *c)
 	jpeg_read_header(&cinfo, TRUE);
 
 	/* set output processing parameters */
-	if (cinfo.jpeg_color_space == JCS_CMYK ||
-	    cinfo.jpeg_color_space == JCS_YCCK) {
-		cinfo.out_color_space = JCS_CMYK;
-	} else {
-#ifdef JCS_ALPHA_EXTENSIONS
-		switch (bitmap_fmt.layout) {
-		case BITMAP_LAYOUT_R8G8B8A8:
-			cinfo.out_color_space = JCS_EXT_RGBA;
-			break;
-		case BITMAP_LAYOUT_B8G8R8A8:
-			cinfo.out_color_space = JCS_EXT_BGRA;
-			break;
-		case BITMAP_LAYOUT_A8R8G8B8:
-			cinfo.out_color_space = JCS_EXT_ARGB;
-			break;
-		case BITMAP_LAYOUT_A8B8G8R8:
-			cinfo.out_color_space = JCS_EXT_ABGR;
-			break;
-		default:
-			NSLOG(netsurf, ERROR, "Unexpected bitmap format: %u",
-					bitmap_fmt.layout);
-			jpeg_destroy_decompress(&cinfo);
-			return NULL;
-		}
-#else
-		cinfo.out_color_space = JCS_RGB;
-#endif
+	if (nsjpeg_set_output(&cinfo) == false) {
+		jpeg_destroy_decompress(&cinfo);
+		return NULL;
 	}
-	cinfo.dct_method = JDCT_ISLOW;
 
 	/* commence the decompression, output parameters now valid */
 	jpeg_start_decompress(&cinfo);
@@ -358,19 +624,9 @@ jpeg_cache_convert(struct content *c)
 	/* Convert scanlines from jpeg into bitmap */
 	rowstride = guit->bitmap->get_rowstride(bitmap);
 
-	switch (cinfo.out_color_space) {
-	case JCS_CMYK:
-		nsjpeg__decode_cmyk(&cinfo, pixels, rowstride);
-		break;
-
-	case JCS_RGB:
-		nsjpeg__decode_rgb(&cinfo, pixels, rowstride);
-		break;
-
-	default:
-		nsjpeg__decode_client_fmt(&cinfo, pixels, rowstride);
-		break;
-	}
+	while (cinfo.output_scanline < cinfo.output_height &&
+			nsjpeg__read_row(&cinfo, pixels, rowstride))
+		;
 
 	guit->bitmap->modified(bitmap);
 
@@ -430,7 +686,8 @@ static bool nsjpeg_convert(struct content *c)
 
 	jpeg_destroy_decompress(&cinfo);
 
-	image_cache_add(c, NULL, jpeg_cache_convert);
+	image_cache_add(c, nsjpeg_early_finish((nsjpeg_content *) c),
+			jpeg_cache_convert);
 
 	/* set title text */
 	title = messages_get_buff("JPEGTitle",
@@ -458,7 +715,7 @@ static nserror nsjpeg_clone(const struct content *old, struct content **newc)
 	struct content *jpeg_c;
 	nserror error;
 
-	jpeg_c = calloc(1, sizeof(struct content));
+	jpeg_c = calloc(1, sizeof(nsjpeg_content));
 	if (jpeg_c == NULL)
 		return NSERROR_NOMEM;
 
@@ -484,9 +741,10 @@ static nserror nsjpeg_clone(const struct content *old, struct content **newc)
 
 static const content_handler nsjpeg_content_handler = {
 	.create = nsjpeg_create,
+	.process_data = nsjpeg_process_data,
 	.data_complete = nsjpeg_convert,
-	.destroy = image_cache_destroy,
-	.redraw = image_cache_redraw,
+	.destroy = nsjpeg_destroy,
+	.redraw = nsjpeg_redraw,
 	.clone = nsjpeg_clone,
 	.get_internal = image_cache_get_internal,
 	.type = image_cache_content_type,

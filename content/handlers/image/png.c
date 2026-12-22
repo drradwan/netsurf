@@ -34,6 +34,7 @@
 #include "desktop/gui_internal.h"
 #include "desktop/bitmap.h"
 
+#include "image/early.h"
 #include "image/image_cache.h"
 #include "image/png.h"
 
@@ -58,7 +59,14 @@ typedef struct nspng_content {
 	struct bitmap *bitmap;	/**< Created NetSurf bitmap */
 	size_t rowstride, bpp; /**< Bitmap rowstride and bpp */
 	size_t rowbytes; /**< Number of bytes per row */
+	bool declined; /**< It is not decoded as it comes, unless it is seen */
+	bool seen; /**< It was drawn before all of it came */
+	struct image_early early;
 } nspng_content;
+
+/* What a pixel of each pass stands for until the later ones come (PNG 8.2) */
+static const unsigned int interlace_width[7] = {8, 4, 4, 2, 2, 1, 1};
+static const unsigned int interlace_height[7] = {8, 8, 4, 4, 2, 2, 1};
 
 static unsigned int interlace_start[8] = {0, 16, 0, 8, 0, 4, 0};
 static unsigned int interlace_step[8] = {28, 28, 12, 12, 4, 4, 0};
@@ -192,10 +200,13 @@ static void info_callback(png_structp png_s, png_infop info)
 
 	png_c->base.width = width;
 	png_c->base.height = height;
-	png_c->base.size += width * height * 4;
+	if (png_c->seen == false)	/* or it was here before */
+		png_c->base.size += width * height * 4;
 
 	/* see if progressive-conversion should continue */
-	if (image_cache_speculate((struct content *)png_c) == false) {
+	if (png_c->seen == false &&
+			image_cache_speculate((struct content *)png_c) == false) {
+		png_c->declined = true;
 		longjmp(png_jmpbuf(png_s), CBERR_NOPRE);
 	}
 
@@ -217,6 +228,42 @@ static void info_callback(png_structp png_s, png_infop info)
 
 	NSLOG(netsurf, INFO, "size %li * %li, rowbytes %"PRIsizet,
 	      (unsigned long)width, (unsigned long)height, png_c->rowbytes);
+}
+
+/**
+ * Have the pixels of a pass stand for those near them, which come later
+ *
+ * Every one of these is written again, or it did not come.
+ *
+ * \param row    the row in the bitmap that has them, which is row_num
+ * \param start  where the first is in it, in bytes
+ */
+static void fill_blocks(nspng_content *png_c, unsigned char *row,
+		png_uint_32 row_num, unsigned int start, int pass)
+{
+	const unsigned int across = interlace_width[pass];
+	const png_uint_32 width = png_c->base.width;
+	png_uint_32 x, down = interlace_height[pass];
+	/* the pixels of a pass are a block apart, or two */
+	const unsigned int step = (interlace_step[pass] + 4) / 4;
+	uint32_t *pixels = (uint32_t *) (void *) row;
+	unsigned int i;
+
+	if (across > 1) {
+		for (x = start / 4; x < width; x += step)
+			for (i = 1; i < across && x + i < width; i++)
+				pixels[x + i] = pixels[x];
+	}
+	if (down > png_c->base.height - row_num)
+		down = png_c->base.height - row_num;
+	for (i = 1; i < down; i++) {
+		uint32_t *below = (uint32_t *) (void *)
+				(row + i * png_c->rowstride);
+
+		for (x = start / 4; x < width; x += step)
+			memcpy(below + x, pixels + x, min(across, width - x) *
+					sizeof(*pixels));
+	}
 }
 
 static void row_callback(png_structp png_s, png_bytep new_row,
@@ -265,6 +312,7 @@ static void row_callback(png_structp png_s, png_bytep new_row,
 			row[dst_off++] = new_row[src_off++];
 			row[dst_off++] = new_row[src_off++];
 		}
+		fill_blocks(png_c, row, row_num, start, pass);
 	} else {
 		/* Do a fast memcpy of the row data */
 		memcpy(row, new_row, rowbytes);
@@ -282,7 +330,6 @@ static nserror nspng_create_png_data(nspng_content *png_c)
 
 	png_c->png = png_create_read_struct(PNG_LIBPNG_VER_STRING, 0, 0, 0);
 	if (png_c->png == NULL) {
-		content_broadcast_error(&png_c->base, NSERROR_NOMEM, NULL);
 		return NSERROR_NOMEM;
 	}
 
@@ -291,8 +338,6 @@ static nserror nspng_create_png_data(nspng_content *png_c)
 	png_c->info = png_create_info_struct(png_c->png);
 	if (png_c->info == NULL) {
 		png_destroy_read_struct(&png_c->png, &png_c->info, 0);
-
-		content_broadcast_error(&png_c->base, NSERROR_NOMEM, NULL);
 		return NSERROR_NOMEM;
 	}
 
@@ -301,8 +346,6 @@ static nserror nspng_create_png_data(nspng_content *png_c)
 		NSLOG(netsurf, INFO, "Failed to set callbacks");
 		png_c->png = NULL;
 		png_c->info = NULL;
-
-		content_broadcast_error(&png_c->base, NSERROR_PNG_ERROR, NULL);
 		return NSERROR_NOMEM;
 	}
 
@@ -352,8 +395,8 @@ nspng_create(const content_handler *handler,
 }
 
 
-static bool nspng_process_data(struct content *c, const char *data,
-			       unsigned int size)
+static bool nspng_decode(struct content *c, const char *data,
+			 unsigned int size)
 {
 	nspng_content *png_c = (nspng_content *)c;
 	volatile bool ret = true;
@@ -406,157 +449,100 @@ static bool nspng_process_data(struct content *c, const char *data,
 	return ret;
 }
 
-struct png_cache_read_data_s {
-	const uint8_t *data;
-	size_t size;
-};
-
-/** PNG library read fucntion to read data from a memory array 
- */
-static void 
-png_cache_read_fn(png_structp png_ptr, png_bytep data, png_size_t length)
+static bool nspng_process_data(struct content *c, const char *data,
+			       unsigned int size)
 {
-	struct png_cache_read_data_s *png_cache_read_data;
-	png_cache_read_data = png_get_io_ptr(png_ptr);
+	nspng_content *png_c = (nspng_content *)c;
 
-	if (length > png_cache_read_data->size) {
-		length = png_cache_read_data->size;
-	}
-
-	if (length == 0) {
-		png_error(png_ptr, "Read Error");
-	}
-
-	memcpy(data, png_cache_read_data->data, length);
-
-	png_cache_read_data->data += length;
-	png_cache_read_data->size -= length;
+	if (nspng_decode(c, data, size) == false)
+		return false;
+	if (png_c->bitmap != NULL)
+		guit->bitmap->modified(png_c->bitmap);
+	image_early_arrived(c, &png_c->early);
+	return true;
 }
 
-/** calculate an array of row pointers into a bitmap data area
- */
-static png_bytep *calc_row_pointers(struct bitmap *bitmap)
+/** What has come of an image that is still loading */
+static struct bitmap *nspng_so_far(struct content *c)
 {
-	int height = guit->bitmap->get_height(bitmap);
-	unsigned char *buffer= guit->bitmap->get_buffer(bitmap);
-	size_t rowstride = guit->bitmap->get_rowstride(bitmap);
-	png_bytep *row_ptrs;
-	int hloop;
+	nspng_content *png_c = (nspng_content *)c;
+	const uint8_t *data;
+	size_t size;
 
-	/* The buffer allocation may occour when the buffer is aquired
-	 * and therefore may fail.
-	 */
-	if (buffer == NULL) {
-		return NULL;
+	if (png_c->bitmap == NULL && png_c->declined) {
+		/* Now that it is seen it is decoded as it comes after all,
+		 * from its beginning */
+		png_c->declined = false;
+		png_c->seen = true;
+		png_destroy_read_struct(&png_c->png, &png_c->info, 0);
+		if (nspng_create_png_data(png_c) != NSERROR_OK)
+			return NULL;
+		png_c->no_process_data = false;
+		data = content__get_source_data(c, &size);
+		if (data != NULL)
+			nspng_decode(c, (const char *) data, size);
 	}
+	return png_c->bitmap;
+}
 
-	row_ptrs = malloc(sizeof(png_bytep) * height);
+static bool nspng_redraw(struct content *c, struct content_redraw_data *data,
+			 const struct rect *clip,
+			 const struct redraw_context *ctx)
+{
+	nspng_content *png_c = (nspng_content *)c;
 
-	if (row_ptrs != NULL) {
-		for (hloop = 0; hloop < height; hloop++) {
-			row_ptrs[hloop] = buffer + (rowstride * hloop);
-		}
-	}
+	if (c->status == CONTENT_STATUS_LOADING)
+		return image_early_redraw(c, &png_c->early, nspng_so_far, data,
+				clip, ctx);
+	return image_cache_redraw(c, data, clip, ctx);
+}
 
-	return row_ptrs;
+/** Say what a bitmap is that is decoded as far as it will be */
+static void nspng_finish(struct bitmap *bitmap)
+{
+	bool opaque = bitmap_test_opaque(bitmap);
+
+	guit->bitmap->set_opaque(bitmap, opaque);
+	bitmap_format_to_client(bitmap, &(bitmap_fmt_t) {
+		.layout = bitmap_fmt.layout,
+		.pma = opaque ? bitmap_fmt.pma : false,
+	});
+	guit->bitmap->modified(bitmap);
 }
 
 /** PNG content to bitmap conversion.
  *
- * This routine generates a bitmap object from a PNG image content
+ * This routine generates a bitmap object from a PNG image content, by the same
+ * decoder as while it loads: one that is cut off looks as it did then
  */
 static struct bitmap *
 png_cache_convert(struct content *c)
 {
-	png_structp png_ptr;
-	png_infop info_ptr;
-	png_infop end_info_ptr;
-	volatile struct bitmap * volatile bitmap = NULL;
-	struct png_cache_read_data_s png_cache_read_data;
-	png_uint_32 width, height;
-	volatile png_bytep * volatile row_pointers = NULL;
+	nspng_content *once;
+	struct bitmap *bitmap;
+	const uint8_t *data;
+	size_t size;
 
-	png_cache_read_data.data = 
-		content__get_source_data(c, &png_cache_read_data.size);
-
-	if ((png_cache_read_data.data == NULL) || 
-	    (png_cache_read_data.size <= 8)) {
+	data = content__get_source_data(c, &size);
+	if (data == NULL || size <= 8)
+		return NULL;
+	once = calloc(1, sizeof(*once));
+	if (once == NULL)
+		return NULL;
+	once->seen = true;
+	if (nspng_create_png_data(once) != NSERROR_OK) {
+		free(once);
 		return NULL;
 	}
-
-	png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL,
-			nspng_error, nspng_warning);
-	if (png_ptr == NULL) {
-		return NULL;
-	}
-
-	info_ptr = png_create_info_struct(png_ptr);
-	if (info_ptr == NULL) {
-		png_destroy_read_struct(&png_ptr, NULL, NULL);
-		return NULL;
-	}
-
-	end_info_ptr = png_create_info_struct(png_ptr);
-	if (end_info_ptr == NULL) {
-		png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
-		return NULL;
-	}
-
-	/* setup error exit path */
-	if (setjmp(png_jmpbuf(png_ptr))) {
-		/* cleanup and bail */
-		goto png_cache_convert_error;
-	}
-
-	/* read from a buffer instead of stdio */
-	png_set_read_fn(png_ptr, &png_cache_read_data, png_cache_read_fn);
-
-	/* ensure the png info structure is populated */
-	png_read_info(png_ptr, info_ptr);
-
-	/* setup output transforms */
-	nspng_setup_transforms(png_ptr, info_ptr);
-
-	width = png_get_image_width(png_ptr, info_ptr);
-	height = png_get_image_height(png_ptr, info_ptr);
-
-	/* Claim the required memory for the converted PNG; a damaged one does
-	 * not write to all of it */
-	bitmap = guit->bitmap->create(width, height, BITMAP_CLEAR);
-	if (bitmap == NULL) {
-		/* cleanup and bail */
-		goto png_cache_convert_error;
-	}
-
-	row_pointers = calc_row_pointers((struct bitmap *) bitmap);
-
-	if (row_pointers != NULL) {
-		png_read_image(png_ptr, (png_bytep *) row_pointers);
-	} else {
-		guit->bitmap->destroy((struct bitmap *)bitmap);
-		bitmap = NULL;
-	}
-
-png_cache_convert_error:
-
-	/* cleanup png read */
-	png_destroy_read_struct(&png_ptr, &info_ptr, &end_info_ptr);
-
-	if (row_pointers != NULL) {
-		free((png_bytep *) row_pointers);
-	}
-
-	if (bitmap != NULL) {
-		bool opaque = bitmap_test_opaque((void *)bitmap);
-		guit->bitmap->set_opaque((void *)bitmap, opaque);
-		bitmap_format_to_client((void *)bitmap, &(bitmap_fmt_t) {
-			.layout = bitmap_fmt.layout,
-			.pma = opaque ? bitmap_fmt.pma : false,
-		});
-		guit->bitmap->modified((void *)bitmap);
-	}
-
-	return (struct bitmap *)bitmap;
+	if (setjmp(png_jmpbuf(once->png)) == CBERR_NONE)
+		png_process_data(once->png, once->info, (uint8_t *) data, size);
+	/* else it is damaged: what there is */
+	png_destroy_read_struct(&once->png, &once->info, 0);
+	bitmap = once->bitmap;
+	free(once);
+	if (bitmap != NULL)
+		nspng_finish(bitmap);
+	return bitmap;
 }
 
 static bool nspng_convert(struct content *c)
@@ -564,11 +550,9 @@ static bool nspng_convert(struct content *c)
 	nspng_content *png_c = (nspng_content *) c;
 	char *title;
 
-	assert(png_c->png != NULL);
-	assert(png_c->info != NULL);
-
 	/* clean up png structures */
-	png_destroy_read_struct(&png_c->png, &png_c->info, 0);
+	if (png_c->png != NULL)
+		png_destroy_read_struct(&png_c->png, &png_c->info, 0);
 
 	/* set title text */
 	title = messages_get_buff("PNGTitle",
@@ -579,29 +563,8 @@ static bool nspng_convert(struct content *c)
 		free(title);
 	}
 
-	if (png_c->bitmap != NULL) {
-		bool opaque = bitmap_test_opaque(png_c->bitmap);
-		/* PNG_TRNS_DEBUG: dump raw pixel bytes of small bitmaps */
-		if (png_c->base.width <= 4 && png_c->base.height <= 4) {
-			uint8_t *buf = guit->bitmap->get_buffer(png_c->bitmap);
-			if (buf != NULL) {
-				int npx = png_c->base.width * png_c->base.height;
-				NSLOG(netsurf, INFO, "PNG_TRNS_DEBUG: %dx%d opaque=%d bytes: "
-				    "%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x",
-				    (int)png_c->base.width, (int)png_c->base.height, (int)opaque,
-				    npx>0?buf[0]:0, npx>0?buf[1]:0, npx>0?buf[2]:0, npx>0?buf[3]:0,
-				    npx>1?buf[4]:0, npx>1?buf[5]:0, npx>1?buf[6]:0, npx>1?buf[7]:0,
-				    npx>2?buf[8]:0, npx>2?buf[9]:0, npx>2?buf[10]:0, npx>2?buf[11]:0,
-				    npx>3?buf[12]:0, npx>3?buf[13]:0, npx>3?buf[14]:0, npx>3?buf[15]:0);
-			}
-		}
-		guit->bitmap->set_opaque(png_c->bitmap, opaque);
-		bitmap_format_to_client(png_c->bitmap, &(bitmap_fmt_t) {
-			.layout = bitmap_fmt.layout,
-			.pma = opaque ? bitmap_fmt.pma : false,
-		});
-		guit->bitmap->modified(png_c->bitmap);
-	}
+	if (png_c->bitmap != NULL)
+		nspng_finish(png_c->bitmap);
 
 	image_cache_add(c, png_c->bitmap, png_cache_convert);
 
@@ -658,13 +621,28 @@ static nserror nspng_clone(const struct content *old_c, struct content **new_c)
 	return NSERROR_OK;
 }
 
+static void nspng_destroy(struct content *c)
+{
+	nspng_content *png_c = (nspng_content *)c;
+
+	/* One that never came whole has these still; the cache has the bitmap
+	 * of others */
+	if (png_c->png != NULL) {
+		png_destroy_read_struct(&png_c->png, &png_c->info, 0);
+		if (png_c->bitmap != NULL)
+			guit->bitmap->destroy(png_c->bitmap);
+		png_c->bitmap = NULL;
+	}
+	image_cache_destroy(c);
+}
+
 static const content_handler nspng_content_handler = {
 	.create = nspng_create,
 	.process_data = nspng_process_data,
 	.data_complete = nspng_convert,
 	.clone = nspng_clone,
-	.destroy = image_cache_destroy,
-	.redraw = image_cache_redraw,
+	.destroy = nspng_destroy,
+	.redraw = nspng_redraw,
 	.get_internal = image_cache_get_internal,
 	.type = image_cache_content_type,
 	.is_opaque = image_cache_is_opaque,

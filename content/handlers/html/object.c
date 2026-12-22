@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <nsutils/time.h>
 
+#include "utils/utils.h"
 #include "utils/corestrings.h"
 #include "utils/config.h"
 #include "utils/log.h"
@@ -85,6 +86,8 @@ struct content_html_object *html_get_objects(hlcache_handle *h, unsigned int *n)
 static void
 html_object_failed(struct box *box, html_content *content, bool background)
 {
+	if (background && box != NULL)
+		box->background = NULL;	/* it may have been shown early */
 	if (background || box == NULL)
 		return;
 
@@ -322,6 +325,15 @@ static void html_object_arrived(html_content *c, struct content_html_object *o)
 }
 
 
+/** Whether the box of an object shows it already, though it was still loading */
+static bool is_shown_early(const struct content_html_object *o,
+		const hlcache_handle *object)
+{
+	return o->early && object == (o->background ? o->box->background :
+			o->box->object);
+}
+
+
 /**
  * Where a part of an image that changed is on the page, along one side
  *
@@ -354,6 +366,8 @@ html_object_callback(hlcache_handle *object,
 {
 	struct content_html_object *o = pw;
 	html_content *c = (html_content *) o->parent;
+	union content_msg_data changed;	/* what of it is to be drawn again */
+	bool early = false;
 	int x, y;
 	struct box *box;
 
@@ -427,6 +441,14 @@ html_object_callback(hlcache_handle *object,
 		html_object_will_tell(o, true);
 		html_object_arrived(c, o);
 
+		if (is_shown_early(o, object)) {
+			/* It has its place: only what it shows is new */
+			early = true;
+			changed.redraw.x = changed.redraw.y = 0;
+			changed.redraw.width = content_get_width(object);
+			changed.redraw.height = content_get_height(object);
+			goto redraw;
+		}
 		html_object_done(box, object, o->background);
 		if (o->background == false && (box->flags & REPLACE_DIM) == 0)
 			c->layout_wanted = true;
@@ -473,9 +495,24 @@ html_object_callback(hlcache_handle *object,
 
 		break;
 
+	case CONTENT_MSG_EARLY:
+		if (is_shown_early(o, object) == false) {
+			/* The first that is known of it is its size */
+			o->early = true;
+			html_object_done(box, object, o->background);
+			if (o->background == false &&
+					(box->flags & REPLACE_DIM) == 0) {
+				c->layout_wanted = true;
+				if (c->base.status != CONTENT_STATUS_LOADING)
+					html_object_layout_soon(c);
+			}
+		}
+		fallthrough;
 	case CONTENT_MSG_REDRAW:
+		changed = event->data;
+redraw:
 		if (c->base.status != CONTENT_STATUS_LOADING) {
-			union content_msg_data data = event->data;
+			union content_msg_data data = changed;
 
 			if (c->had_initial_layout == false) {
 				break;
@@ -764,6 +801,7 @@ html_object_callback(hlcache_handle *object,
 		content_set_done(&c->base);
 	} else if (nsoption_bool(incremental_reflow) &&
 		   event->type == CONTENT_MSG_DONE &&
+		   early == false &&
 		   box != NULL &&
 		   !(box->flags & REPLACE_DIM) &&
 		   (c->base.status == CONTENT_STATUS_READY ||
@@ -922,6 +960,13 @@ nserror html_object_abort_objects(html_content *htmlc)
 			break;
 
 		default:
+			if (object->box != NULL &&
+					is_shown_early(object, object->content)) {
+				if (object->background)
+					object->box->background = NULL;
+				else
+					object->box->object = NULL;
+			}
 			hlcache_handle_abort(object->content);
 			hlcache_handle_release(object->content);
 			object->content = NULL;
@@ -1053,7 +1098,7 @@ void html_object_show_kept(html_content *html)
 			continue;
 		object->kept = false;
 		if (object->box != NULL && object->content != NULL &&
-				object->loading == false)
+				(object->loading == false || object->early))
 			html_object_done(object->box, object->content,
 					object->background);
 	}
