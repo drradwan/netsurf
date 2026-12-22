@@ -19,8 +19,8 @@
  * Not asking other sites for advertising and tracking.
  *
  * What a page wants from a host in a list fails at once, as if the host were
- * not there. What the user opens, and what a site has on its own hosts, is
- * never blocked.
+ * not there. What the user opens is never blocked, nor what a site has on its
+ * own hosts, unless the list has the path of it.
  */
 
 #ifndef NETSURF_CONTENT_FETCHERS_BLOCKED_H

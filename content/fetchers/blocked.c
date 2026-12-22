@@ -54,12 +54,13 @@ static char *sites_file;
 /* ── The list ──────────────────────────────────────────────────────────── */
 
 /** FNV-1a, http://www.isthe.com/chongo/tech/comp/fnv/ */
-static uint64_t hash(const char *name)
-{
-	uint64_t h = UINT64_C(0xcbf29ce484222325);
+#define HASH_START UINT64_C(0xcbf29ce484222325)
 
-	for (; *name != '\0'; name++)
-		h = (h ^ (uint8_t) *name) * UINT64_C(0x100000001b3);
+/** The hash of what came before, which is h, and this */
+static uint64_t hash(uint64_t h, const char *text, size_t len)
+{
+	for (; len > 0; text++, len--)
+		h = (h ^ (uint8_t) *text) * UINT64_C(0x100000001b3);
 	return h;
 }
 
@@ -73,9 +74,8 @@ static uint64_t host_at(size_t i)
 	return h;
 }
 
-static bool is_listed(const char *name)
+static bool is_listed(uint64_t h)
 {
-	const uint64_t h = hash(name);
 	size_t low = 0, high = host_count;
 
 	while (low < high) {
@@ -88,6 +88,26 @@ static bool is_listed(const char *name)
 			low = middle + 1;
 		else
 			high = middle;
+	}
+	return false;
+}
+
+/** Whether a path of a host is listed, or one that it is below
+ *
+ * \param h  the hash of the host */
+static bool is_path_listed(uint64_t h, const char *path, size_t len)
+{
+	size_t start = 0, end;
+	int depth;
+
+	/* make-blocklist.py takes no more: a long path is not looked up whole */
+	for (depth = 0; depth < 4 && start < len; depth++) {
+		for (end = start + 1; end < len && path[end] != '/'; end++)
+			;
+		h = hash(h, path + start, end - start);
+		if (is_listed(h))
+			return true;
+		start = end;
 	}
 	return false;
 }
@@ -135,23 +155,29 @@ bool blocked_is_blocked(const nsurl *url, const nsurl *page, bool verifiable)
 {
 	char host[256], page_host[256];
 	const char *name;
+	lwc_string *path;
+	bool host_listed = false, path_listed = false;
 
 	if (host_count == 0 || verifiable || page == NULL ||
 			get_host(url, host) == false ||
 			get_host(page, page_host) == false)
 		return false;
 
+	path = nsurl_get_component(url, NSURL_PATH);
 	/* Its name and those above, but not "com" */
-	for (name = host; name != NULL; name = strchr(name, '.')) {
-		if (*name == '.')
-			name++;
-		if (strchr(name, '.') == NULL)
-			return false;
-		if (is_listed(name))
-			break;
+	for (name = host; strchr(name, '.') != NULL;
+			name = strchr(name, '.') + 1) {
+		const uint64_t h = hash(HASH_START, name, strlen(name));
+
+		host_listed = host_listed || is_listed(h);
+		path_listed = path_listed || (path != NULL && is_path_listed(h,
+				lwc_string_data(path), lwc_string_length(path)));
 	}
-	return name != NULL &&
-			strcmp(get_site(host), get_site(page_host)) != 0 &&
+	if (path != NULL)
+		lwc_string_unref(path);
+	/* A path is listed for the site that has it, a host for the others */
+	return (path_listed || (host_listed &&
+			strcmp(get_site(host), get_site(page_host)) != 0)) &&
 			find_site(get_site(page_host)) == site_count;
 }
 

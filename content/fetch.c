@@ -526,7 +526,9 @@ start_fetch(nsurl *url,
 	fetch->options = options;
 
 	/* The URL we're fetching must have a scheme */
-	if (blocked_is_blocked(url, referer, verifiable)) {
+	/* What script asks for has options; it is verifiable for its cookies if it
+	 * is the page's own, but not what the user opened */
+	if (blocked_is_blocked(url, referer, verifiable && options == NULL)) {
 		NSLOG(fetch, INFO, "blocked %s", nsurl_access(url));
 		if (lwc_intern_string(BLOCKED_SCHEME, strlen(BLOCKED_SCHEME),
 				&scheme) != lwc_error_ok)
