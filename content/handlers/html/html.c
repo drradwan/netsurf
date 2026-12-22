@@ -315,7 +315,8 @@ void html_fire_load(html_content *htmlc)
 	 * event") */
 	if (htmlc->converting == false || htmlc->load_fired ||
 			htmlc->content_loaded == false || htmlc->aborted ||
-			htmlc->base.active != 0 || html_images_awaited(htmlc))
+			htmlc->base.active != 0 || html_images_awaited(htmlc) ||
+			html_css_links_awaited(htmlc))
 		return;
 	/* the page's frames are made with its boxes, and it waits for them
 	 * (HTML, the iframe element: its navigation delays the load event) */

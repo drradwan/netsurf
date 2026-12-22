@@ -972,3 +972,17 @@ box_pick_text_box(struct html_content *html,
 
 	return text_box;
 }
+
+/* exported interface documented in html/box_inspect.h */
+bool box_can_be_contained(const struct box *box)
+{
+	switch (box->type) {
+	case BOX_TABLE:
+	case BOX_TABLE_ROW_GROUP:
+	case BOX_TABLE_ROW:
+	case BOX_TABLE_CELL:
+		return false;
+	default:
+		return true;
+	}
+}

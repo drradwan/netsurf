@@ -361,6 +361,17 @@ static void tell_links(void *pw)
 	dom_node_unref(node);
 }
 
+/* exported function documented in html/css.h */
+bool html_css_links_awaited(html_content *c)
+{
+	const struct html_link_event *e;
+
+	for (e = c->link_events; e != NULL; e = e->next)
+		if (e->told == false)
+			return true;
+	return false;
+}
+
 static void free_link_event(struct html_link_event *e)
 {
 	dom_node_unref(e->node);

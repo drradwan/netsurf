@@ -43,6 +43,7 @@
 #include "html/activation.h"
 #include "html/box.h"
 #include "html/box_construct.h"
+#include "html/box_inspect.h"
 #include "html/css.h"
 #include "html/form_internal.h"
 #include "html/layout.h"
@@ -461,9 +462,20 @@ static void outdate(dom_node *n, bool below)
 
 static void outdate_children(dom_node *n)
 {
-	dom_node *child = NULL;
+	dom_node *child = NULL, *flat, *next;
 
 	dom_node_get_first_child(n, &child);
+	flat = dom_node_flat_first_child(n);
+	if (flat == child && flat != NULL)
+		dom_node_unref(flat);
+	else
+		/* what a host has in its shadow root, or a slot was given */
+		while (flat != NULL) {
+			outdate(flat, true);
+			next = dom_node_flat_next_sibling(flat);
+			dom_node_unref(flat);
+			flat = next;
+		}
 	while (child != NULL) {
 		outdate(child, true);
 		child = step_next(child);
@@ -2047,10 +2059,11 @@ bool html_containers_resized(html_content *c)
 		css_fixed width = 0, height = 0;
 		lwc_string *names;
 		uint8_t type = container_type(ns->styles, &names);
-		/* Those that have no principal box, or one in a line, have no
-		 * size (Containment 3, 3.1) */
+		/* Those that have no principal box, one in a line or of a
+		 * table have no size (Containment 3, 3.1) */
 		bool known = type != CSS_CONTAINER_TYPE_NORMAL &&
 				box != NULL && box->type != BOX_INLINE &&
+				box_can_be_contained(box) &&
 				box->width >= 0 && box->height >= 0;
 
 		if (known) {

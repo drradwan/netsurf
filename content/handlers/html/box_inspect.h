@@ -171,6 +171,10 @@ struct box *box_pick_text_box(struct html_content *html, int x, int y, int dir, 
 enum css_overflow_e box_overflow_x(const struct box *box);
 enum css_overflow_e box_overflow_y(const struct box *box);
 
+/** Whether size containment has an effect: not on tables and what is of them
+ * (Containment 2, 3.1) */
+bool box_can_be_contained(const struct box *box);
+
 /**
  * Check if layout box is a first child.
  *

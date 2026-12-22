@@ -128,4 +128,8 @@ void html_css_node_removed(struct html_content *htmlc, dom_node *node);
 void html_css_set_disabled(struct html_content *htmlc,
 		struct html_stylesheet *s, bool disabled);
 
+/** Whether a link element is yet to hear load or error, for which the page's load
+ * waits */
+bool html_css_links_awaited(struct html_content *c);
+
 #endif

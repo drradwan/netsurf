@@ -117,7 +117,8 @@ const css_border_color_func border_color_funcs[4] = {
 /** The size containment of a box (Containment 3, 3.1) */
 static uint8_t contained(const struct box *box)
 {
-	return box->style != NULL && box->object == NULL ?
+	return box->style != NULL && box->object == NULL &&
+			box_can_be_contained(box) ?
 			css_computed_container_type(box->style) :
 			CSS_CONTAINER_TYPE_NORMAL;
 }
