@@ -13,6 +13,7 @@
  * Declaration blocks, see declaration.h
  */
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -20,6 +21,7 @@
 #include <dom/dom.h>
 #include <libcss/libcss.h>
 
+#include "utils/utf8.h"
 #include "css/declaration.h"
 #include "css/select.h"
 
@@ -235,6 +237,48 @@ static size_t declaration_end(const char *text, size_t len, const char *ends)
 	return len;
 }
 
+/**
+ * Take the escapes out of a name, in its place (CSS Syntax 3, 4.3.7)
+ *
+ * What takes their place is never longer.
+ */
+static void unescape(char *name)
+{
+	const char *from = name;
+	char *to = name;
+
+	while (*from != '\0') {
+		uint32_t c = 0;
+		int n;
+
+		if (*from != '\\' || from[1] == '\0') {
+			*to++ = *from++;
+			continue;
+		}
+		from++;
+		for (n = 0; n < 6 && isxdigit((unsigned char) *from); n++) {
+			c = c * 16 + (*from <= '9' ? *from - '0' :
+					(*from | 0x20) - 'a' + 10);
+			from++;
+		}
+		if (n == 0) {
+			*to++ = *from++;
+			continue;
+		}
+		if (is_space(*from))
+			from++;
+		if (c == 0 || c > 0x10ffff || (c >= 0xd800 && c < 0xe000))
+			c = 0xfffd;
+		if (c >= 0xfffd && n < 3) {
+			/* "\0" has no room for U+FFFD */
+			*to++ = '?';
+			continue;
+		}
+		to += utf8_from_ucs4(c, to);
+	}
+	*to = '\0';
+}
+
 /* exported interface documented in css/declaration.h */
 bool nscss_block_set(struct nscss_block *block, const char *name,
 		const char *value, size_t len, bool important)
@@ -243,23 +287,30 @@ bool nscss_block_set(struct nscss_block *block, const char *name,
 	css_stylesheet *sheet;
 	uint32_t property;
 	size_t name_len = strlen(name);
-	char *text;
+	char *text, *escaped = NULL;
 
 	trim(&value, &len);
-	if (is_custom(name))
+	if (is_custom(name)) {
 		property = NSCSS_UNKNOWN;
-	else if (css_property_find(name, name_len, &property) != CSS_OK)
+		escaped = css_escape_ident(name, name_len);
+		if (escaped == NULL)
+			return false;
+		name = escaped;
+		name_len = strlen(name);
+	} else if (css_property_find(name, name_len, &property) != CSS_OK) {
 		return false;
+	}
 	/* The value must not be able to end the declaration */
-	if (declaration_end(value, len, "!;{}") != len)
+	text = declaration_end(value, len, "!;{}") != len ? NULL :
+			malloc(name_len + len + 2);
+	if (text == NULL) {
+		free(escaped);
 		return false;
-
-	text = malloc(name_len + len + 2);
-	if (text == NULL)
-		return false;
+	}
 	memcpy(text, name, name_len);
 	text[name_len] = ':';
 	memcpy(text + name_len + 1, value, len);
+	free(escaped);
 	sheet = nscss_create_inline_style((const uint8_t *) text,
 			name_len + 1 + len, "UTF-8", "about:blank", false);
 	free(text);
@@ -304,8 +355,11 @@ void nscss_block_read(struct nscss_block *block, const char *text, size_t len)
 		text += whole < len ? whole + 1 : whole;
 		len -= whole < len ? whole + 1 : whole;
 
-		value = memchr(one, ':', n);
-		if (value == NULL)
+		for (value = one; value < one + n && *value != ':'; value++) {
+			if (*value == '\\' && value + 1 < one + n)
+				value++;
+		}
+		if (value == one + n)
 			continue;
 		name_len = value - one;
 		n -= name_len + 1;
@@ -317,6 +371,10 @@ void nscss_block_read(struct nscss_block *block, const char *text, size_t len)
 			continue;
 		memcpy(name, one, name_len);
 		name[name_len] = '\0';
+		if (is_custom(name)) {
+			unescape(name);
+			name_len = strlen(name);
+		}
 		if (n == 0 && is_custom(name) == false)
 			continue;
 
@@ -372,11 +430,24 @@ bool nscss_block_remove(struct nscss_block *block, const char *name)
 	}
 	n = css_property_longhands(property, &longhands);
 	for (i = 0; i < n; i++) {
+		char *as;
+		uint32_t k;
+
 		d = find(block, longhands[i], NULL);
-		if (d != NULL) {
-			take_out(block, d);
-			any = true;
+		if (d == NULL)
+			continue;
+		as = d->as;
+		d->as = NULL;
+		take_out(block, d);
+		any = true;
+		/* What is left of a shorthand with var() cannot be written: it
+		 * goes with it, or all of it would be back */
+		for (k = block->n; as != NULL && k-- > 0;) {
+			d = &block->declarations[k];
+			if (d->as != NULL && strcmp(d->as, as) == 0)
+				take_out(block, d);
 		}
+		free(as);
 	}
 	return any;
 }
@@ -455,9 +526,13 @@ static void add(struct text *t, const char *more)
 static void add_declaration(struct text *t, const char *name,
 		const char *value, bool important)
 {
+	char *escaped = is_custom(name) ? css_escape_ident(name,
+			strlen(name)) : NULL;
+
 	if (t->len > 0)
 		add(t, " ");
-	add(t, name);
+	add(t, escaped != NULL ? escaped : name);
+	free(escaped);
 	add(t, ": ");
 	add(t, value);
 	if (important)
