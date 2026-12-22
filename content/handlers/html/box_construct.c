@@ -82,6 +82,10 @@ struct box_construct_props {
 	/** Current container for inlines, or NULL if none
 	 * \note If non-NULL, will be the last child of containing_block */
 	struct box *inline_container;
+	/** The link of an element that has no box; see free_properties() */
+	struct nsurl *own_href;
+	/** The parent if it has no box, else NULL (borrowed) */
+	dom_node *boxless;
 	/** Whether the current node is the root of the DOM tree */
 	bool node_is_root;
 };
@@ -148,13 +152,55 @@ static inline bool box_is_root(dom_node *n)
 }
 
 /**
+ * Take in what an element without a box (display: contents) gives to those in
+ * it: a link and a title, if none nearer to them did
+ */
+static void
+boxless_properties(dom_node *n, html_content *content,
+		struct box_construct_props *props)
+{
+	dom_html_element_type type;
+	dom_string *s;
+
+	if (props->title == NULL && dom_element_get_attribute(n,
+			corestring_dom_title, &s) == DOM_NO_ERR && s != NULL) {
+		char *t = squash_whitespace(dom_string_data(s));
+
+		dom_string_unref(s);
+		if (t != NULL)
+			props->title = talloc_strdup(content->bctx, t);
+		free(t);
+	}
+	if (props->href != NULL || dom_html_element_get_tag_type(n, &type) !=
+			DOM_NO_ERR || type != DOM_HTML_ELEMENT_TYPE_A ||
+			dom_element_get_attribute(n, corestring_dom_href, &s) !=
+			DOM_NO_ERR || s == NULL)
+		return;
+	if (box_extract_link(content, s, content->base_url,
+			&props->own_href)) {
+		props->href = props->own_href;
+		box_extract_target(n, content, &props->target);
+	}
+	dom_string_unref(s);
+}
+
+/** Once the boxes that use the properties are there */
+static void free_properties(struct box_construct_props *props)
+{
+	if (props->own_href != NULL)
+		nsurl_unref(props->own_href);
+	props->own_href = NULL;
+}
+
+/**
  * Extract transient construction properties
  *
  * \param n      Current DOM node to convert
  * \param props  Property object to populate
  */
 static void
-box_extract_properties(dom_node *n, struct box_construct_props *props)
+box_extract_properties(dom_node *n, html_content *content,
+		struct box_construct_props *props)
 {
 	memset(props, 0, sizeof(*props));
 
@@ -186,13 +232,20 @@ box_extract_properties(dom_node *n, struct box_construct_props *props)
 						CSS_PSEUDO_ELEMENT_NONE];
 			}
 			if (parent_box != NULL) {
-				props->href = parent_box->href;
-				props->target = parent_box->target;
-				props->title = parent_box->title;
+				if (props->href == NULL) {
+					props->href = parent_box->href;
+					props->target = parent_box->target;
+				}
+				if (props->title == NULL)
+					props->title = parent_box->title;
 
 				dom_node_unref(parent_node);
 				break;
 			} else {
+				if (current_node == n)
+					props->boxless = parent_node;
+				boxless_properties(parent_node, content,
+						props);
 				if (current_node != n)
 					dom_node_unref(current_node);
 				current_node = parent_node;
@@ -854,10 +907,11 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 	int *outer = ctx->content->bctx;
 	bool ok;
 
-	box_extract_properties(ctx->n, &props);
+	box_extract_properties(ctx->n, ctx->content, &props);
 	if (props.containing_block != NULL)
 		box_enter(ctx->content, props.containing_block);
 	ok = construct_element(ctx, props, convert_children);
+	free_properties(&props);
 	ctx->content->bctx = outer;
 	return ok;
 }
@@ -899,7 +953,8 @@ static void box_construct_element_after(dom_node *n, html_content *content)
 			return;
 		}
 
-		box_extract_properties(n, &props);
+		box_extract_properties(n, content, &props);
+		free_properties(&props);
 		outer = box_enter(content, props.containing_block);
 		if (props.inline_container == NULL) {
 			/* Create inline container if we don't have one */
@@ -1102,6 +1157,8 @@ static bool construct_text(struct box_construct_ctx *ctx,
 		}
 
 		box->type = BOX_TEXT;
+		if (props.boxless != NULL)
+			box->text_parent = dom_node_ref(props.boxless);
 
 		box->text = talloc_strdup(ctx->content->bctx, text);
 		free(text);
@@ -1222,6 +1279,8 @@ static bool construct_text(struct box_construct_ctx *ctx,
 			}
 
 			box->type = BOX_TEXT;
+			if (props.boxless != NULL)
+				box->text_parent = dom_node_ref(props.boxless);
 
 			box->text = talloc_strdup(ctx->content->bctx, current);
 			if (box->text == NULL) {
@@ -1274,9 +1333,10 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
 	int *outer;
 	bool ok;
 
-	box_extract_properties(ctx->n, &props);
+	box_extract_properties(ctx->n, ctx->content, &props);
 	outer = box_enter(ctx->content, props.containing_block);
 	ok = construct_text(ctx, props);
+	free_properties(&props);
 	ctx->content->bctx = outer;
 	return ok;
 }

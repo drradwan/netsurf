@@ -386,6 +386,12 @@ struct box {
 
 
 	/**
+	 * The element a text is in, if that has no box (display: contents),
+	 * else NULL.
+	 */
+	struct dom_node *text_parent;
+
+	/**
 	 * Link, or NULL.
 	 */
 	struct nsurl *href;

@@ -64,10 +64,12 @@
 #include "html/html_save.h"
 #include "html/private.h"
 #include "html/box.h"
+#include "html/box_construct.h"
 #include "html/box_inspect.h"
 #include "html/font.h"
 #include "html/form_internal.h"
 #include "html/layout.h"
+#include "html/rebuild.h"
 #include "html/layout_internal.h"
 #include "html/object.h"
 #include "html/table.h"
@@ -4840,6 +4842,55 @@ layout__get_ol_reversed(dom_node *ol_node)
 }
 
 
+/** Whether an element has no box, but what is in it has (display: contents) */
+static bool layout__is_boxless(dom_node *n)
+{
+	css_select_results *styles = box_for_node(n) == NULL ?
+			html_kept_style(n) : NULL;
+
+	return styles != NULL && css_computed_display_static(styles->styles[
+			CSS_PSEUDO_ELEMENT_NONE]) == CSS_DISPLAY_CONTENTS;
+}
+
+/**
+ * Step through what a list shows directly in it
+ *
+ * That is its children in the flat tree, with those of its children that have
+ * no box, as slots, in their place.
+ *
+ * \param owner  The list
+ * \param n      The node before, whose reference is taken over; NULL to begin
+ * \return the next node, with a reference, or NULL
+ */
+static dom_node *layout__next_in_list(dom_node *owner, dom_node *n)
+{
+	dom_node *next;
+
+	if (n == NULL || layout__is_boxless(n)) {
+		next = dom_node_flat_first_child(n != NULL ? n : owner);
+		if (next != NULL || n == NULL) {
+			if (n != NULL)
+				dom_node_unref(n);
+			return next;
+		}
+	}
+	while (n != NULL && n != owner) {
+		next = dom_node_flat_next_sibling(n);
+		if (next == NULL) {
+			next = dom_node_flat_parent(n);
+			dom_node_unref(n);
+			n = next;
+			continue;
+		}
+		dom_node_unref(n);
+		return next;
+	}
+	if (n != NULL)
+		dom_node_unref(n);
+	return NULL;
+}
+
+
 /**
  * Get the number of list items for a list owner.
  *
@@ -4852,7 +4903,6 @@ layout__get_list_item_count(
 		dom_node *list_owner, dom_long *count_out)
 {
 	dom_html_element_type tag_type;
-	dom_exception exc;
 	dom_node *child;
 	int count;
 
@@ -4869,15 +4919,9 @@ layout__get_list_item_count(
 		return false;
 	}
 
-	exc = dom_node_get_first_child(list_owner, &child);
-	if (exc != DOM_NO_ERR) {
-		return false;
-	}
-
 	count = 0;
+	child = layout__next_in_list(list_owner, NULL);
 	while (child != NULL) {
-		dom_node *temp_node;
-
 		if (layout__check_element_type(child,
 				DOM_HTML_ELEMENT_TYPE_LI)) {
 			struct box *child_box;
@@ -4894,13 +4938,7 @@ layout__get_list_item_count(
 			}
 		}
 
-		exc = dom_node_get_next_sibling(child, &temp_node);
-		dom_node_unref(child);
-		if (exc != DOM_NO_ERR) {
-			return false;
-		}
-
-		child = temp_node;
+		child = layout__next_in_list(list_owner, child);
 	}
 
 	*count_out = count;
@@ -4918,7 +4956,6 @@ layout__ordered_list_count(
 		struct box *box)
 {
 	dom_html_element_type tag_type;
-	dom_exception exc;
 	dom_node *child;
 	int step = 1;
 	dom_long next;
@@ -4950,14 +4987,8 @@ layout__ordered_list_count(
 		}
 	}
 
-	exc = dom_node_get_first_child(box->node, &child);
-	if (exc != DOM_NO_ERR) {
-		return;
-	}
-
+	child = layout__next_in_list(box->node, NULL);
 	while (child != NULL) {
-		dom_node *temp_node;
-
 		if (layout__check_element_type(child,
 				DOM_HTML_ELEMENT_TYPE_LI)) {
 			struct box *child_box;
@@ -4983,13 +5014,7 @@ layout__ordered_list_count(
 			}
 		}
 
-		exc = dom_node_get_next_sibling(child, &temp_node);
-		dom_node_unref(child);
-		if (exc != DOM_NO_ERR) {
-			return;
-		}
-
-		child = temp_node;
+		child = layout__next_in_list(box->node, child);
 	}
 }
 

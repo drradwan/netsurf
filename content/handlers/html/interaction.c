@@ -712,6 +712,8 @@ get_mouse_action_node(html_content *html,
 			goto next_box;
 		}
 
+		if (box->text_parent != NULL)
+			man->node = box->text_parent;
 		if (box->node != NULL) {
 			man->node = box->node;
 		}

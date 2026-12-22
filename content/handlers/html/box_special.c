@@ -669,6 +669,36 @@ no_memory:
  * \{
  */
 
+/* exported interface documented in html/box_construct.h */
+bool box_extract_target(dom_node *n, html_content *content,
+		const char **target)
+{
+	dom_string *s;
+
+	/* target frame [16.3] */
+	if (dom_element_get_attribute(n, corestring_dom_target, &s) !=
+			DOM_NO_ERR || s == NULL)
+		return true;
+	if (dom_string_caseless_lwc_isequal(s, corestring_lwc__blank)) {
+		*target = "_blank";
+	} else if (dom_string_caseless_lwc_isequal(s, corestring_lwc__top)) {
+		*target = "_top";
+	} else if (dom_string_caseless_lwc_isequal(s,
+			corestring_lwc__parent)) {
+		*target = "_parent";
+	} else if (dom_string_caseless_lwc_isequal(s, corestring_lwc__self)) {
+		/* the default may have been overridden by a
+		 * <base target=...>, so this is different to 0 */
+		*target = "_self";
+	} else {
+		/* 6.16 says that frame names must begin with [a-zA-Z]
+		 * This doesn't match reality, so just take anything */
+		*target = talloc_strdup(content->bctx, dom_string_data(s));
+	}
+	dom_string_unref(s);
+	return *target != NULL;
+}
+
 /**
  * special element handler for Anchor [12.2].
  */
@@ -713,37 +743,7 @@ box_a(dom_node *n,
 		}
 	}
 
-	/* target frame [16.3] */
-	err = dom_element_get_attribute(n, corestring_dom_target, &s);
-	if (err == DOM_NO_ERR && s != NULL) {
-		if (dom_string_caseless_lwc_isequal(s,
-				corestring_lwc__blank))
-			box->target = "_blank";
-		else if (dom_string_caseless_lwc_isequal(s,
-				corestring_lwc__top))
-			box->target = "_top";
-		else if (dom_string_caseless_lwc_isequal(s,
-				corestring_lwc__parent))
-			box->target = "_parent";
-		else if (dom_string_caseless_lwc_isequal(s,
-				corestring_lwc__self))
-			/* the default may have been overridden by a
-			 * <base target=...>, so this is different to 0 */
-			box->target = "_self";
-		else {
-			/* 6.16 says that frame names must begin with [a-zA-Z]
-			 * This doesn't match reality, so just take anything */
-			box->target = talloc_strdup(content->bctx,
-					dom_string_data(s));
-			if (!box->target) {
-				dom_string_unref(s);
-				return false;
-			}
-		}
-		dom_string_unref(s);
-	}
-
-	return true;
+	return box_extract_target(n, content, &box->target);
 }
 
 

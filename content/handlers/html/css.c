@@ -725,13 +725,25 @@ static void remove_sheet(html_content *c, unsigned int i)
 /* exported function documented in html/css.h */
 void html_css_node_removed(html_content *c, dom_node *node)
 {
-	unsigned int i = STYLESHEET_START;
+	dom_node *n;
 
-	while (i < c->stylesheet_count) {
-		if (dom_node_includes(node, c->stylesheets[i].node))
-			remove_sheet(c, i);
-		else
-			i++;
+	/* Most of what goes has no sheet in it, and pages can have thousands,
+	 * one in each shadow root */
+	for (n = node; n != NULL; n = dom_node_next_included(n, node)) {
+		struct html_stylesheet *s;
+		dom_html_element_type type;
+		dom_node_type kind;
+
+		if (dom_node_get_node_type(n, &kind) != DOM_NO_ERR ||
+				kind != DOM_ELEMENT_NODE ||
+				dom_html_element_get_tag_type(n, &type) !=
+				DOM_NO_ERR ||
+				(type != DOM_HTML_ELEMENT_TYPE_STYLE &&
+				type != DOM_HTML_ELEMENT_TYPE_LINK))
+			continue;
+		s = sheet_of_node(c, n);
+		if (s != NULL)
+			remove_sheet(c, s - c->stylesheets);
 	}
 }
 

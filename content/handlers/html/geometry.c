@@ -662,6 +662,8 @@ static dom_node *element_of(const struct box *box)
 {
 	const struct box *b;
 
+	if (box->text_parent != NULL)
+		return box->text_parent;
 	if (box->type == BOX_TEXT) {
 		/* An inline element stands before the text it is around */
 		int closed = 0;

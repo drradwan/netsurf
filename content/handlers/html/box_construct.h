@@ -109,4 +109,13 @@ struct box *box_for_node(struct dom_node *node);
  */
 bool box_extract_link(const struct html_content *content, const struct dom_string *dsrel, struct nsurl *base, struct nsurl **result);
 
+/**
+ * Read the target attribute of a link
+ *
+ * \param target  Updated if it has one, for as long as the boxes are there
+ * \return false on memory exhaustion
+ */
+bool box_extract_target(struct dom_node *n, struct html_content *content,
+		const char **target);
+
 #endif
