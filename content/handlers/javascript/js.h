@@ -182,7 +182,9 @@ enum js_mutation_kind {
 				 * one is taken out */
 	JS_MUTATION_ATTRIBUTE,
 	JS_MUTATION_TEXT,
-	JS_MUTATION_DONE	/**< All of one operation on target was told */
+	JS_MUTATION_DONE,	/**< All of one operation on target was told */
+	JS_MUTATION_ATTRIBUTE_HANDLED	/**< The page's own handling of an
+					 * ATTRIBUTE of target is done */
 };
 
 struct js_mutation {

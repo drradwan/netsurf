@@ -797,6 +797,12 @@ dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
 	if (name != NULL)
 		tell_script(htmlc, &m);
 	html_attribute_changed(htmlc, (dom_node *) node, name, prev, next);
+	if (name != NULL) {
+		/* script that reacts to the change runs only now: it may
+		 * change the node, or this attribute, again */
+		m.kind = JS_MUTATION_ATTRIBUTE_HANDLED;
+		tell_script(htmlc, &m);
+	}
 
 	if (ns != NULL)
 		dom_string_unref(ns);
