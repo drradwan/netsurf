@@ -91,6 +91,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
@@ -293,6 +294,12 @@ static struct search_node *search_trees[NUM_SEARCH_TREES] = {
 #define COOKIE_FILE_VERSION 102
 /** loaded cookie file version */
 static int loaded_cookie_file_version;
+
+/** Longest line of a cookie file, whose cookies have 4 kB (RFC 6265 6.1) */
+#define COOKIE_LINE (16 * 1024)
+
+/** Whether cookies came or went since they were saved */
+static bool cookies_changed;
 
 /** Minimum URL database file version */
 #define MIN_URL_FILE_VERSION 106
@@ -2265,6 +2272,8 @@ urldb_insert_cookie(struct cookie_internal_data *c,
 
 	assert(c);
 
+	cookies_changed = true;
+
 	if (c->domain[0] == '.') {
 		h = urldb_search_find(
 			urldb_get_search_tree(&(c->domain[1])),
@@ -2789,6 +2798,30 @@ urldb_delete_cookie_hosts(const char *domain,
 }
 
 
+/** Whether a cookie does not fit in a line of the cookie file, whose fields
+ * have tabs between them: as another's it would be read back */
+static bool cookie_breaks_line(const struct cookie_internal_data *c)
+{
+	const char *fields[] = { c->domain, c->path, c->name, c->value,
+			c->comment != NULL ? c->comment : "" };
+	size_t i, all = 0;
+
+	for (i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+		if (strpbrk(fields[i], "\t\r\n") != NULL)
+			return true;
+		all += strlen(fields[i]);
+	}
+	/* a third of what a line has: domain and path are in it twice, and
+	 * the numbers */
+	return all > COOKIE_LINE / 3;
+}
+
+/** A time as the cookie file has it, a number of 32 bits */
+static int cookie_file_time(time_t t)
+{
+	return t > INT_MAX ? INT_MAX : (int) t;
+}
+
 /**
  * Save a path subtree's cookies
  *
@@ -2805,27 +2838,36 @@ static void urldb_save_cookie_paths(FILE *fp, struct path_data *parent)
 	do {
 		if (p->cookies != NULL) {
 			struct cookie_internal_data *c;
+			const char *scheme;
 
 			for (c = p->cookies; c != NULL; c = c->next) {
 				if (c->expires == -1 || c->expires < now) {
 					/* Skip expired & session cookies */
 					continue;
 				}
+				if (cookie_breaks_line(c)) {
+					continue;
+				}
+				scheme = p->scheme != NULL ?
+					lwc_string_data(p->scheme) : "http";
 
 				fprintf(fp,
 					"%d\t%s\t%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t"
-					"%s\t%s\t%d\t%s\t%s\t%s\n",
+					"%s\t%s\t%d\t%s\t%s://%s%s\t%s\n",
 					c->version, c->domain,
 					c->domain_from_set, c->path,
 					c->path_from_set, c->secure,
 					c->http_only,
-					(int)c->expires, (int)c->last_used,
+					cookie_file_time(c->expires),
+					cookie_file_time(c->last_used),
 					c->no_destroy, c->name, c->value,
 					c->value_was_quoted,
-					p->scheme ? lwc_string_data(p->scheme) :
-					"unused",
-					p->url ? nsurl_access(p->url) :
-					"unused",
+					scheme,
+					/* where it is for, not the address
+					 * it came with: that may be long, and
+					 * its query is nobody's business */
+					scheme, c->domain[0] == '.' ?
+					c->domain + 1 : c->domain, c->path,
 					c->comment ? c->comment : "");
 			}
 		}
@@ -4044,6 +4086,13 @@ bool urldb_set_cookie(const char *header, nsurl *url, nsurl *referer)
 			goto error;
 		}
 
+		/* A Secure one only comes by https (RFC 6265bis 5.7) */
+		if (c->secure &&
+		    nsurl_get_scheme_type(url) != NSURL_SCHEME_HTTPS) {
+			urldb_free_cookie(c);
+			goto error;
+		}
+
 		/* 4.3.2:i Cookie path must be a prefix of URL path */
 		len = strlen(c->path);
 		if (len > lwc_string_length(path) ||
@@ -4185,9 +4234,8 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 	int matched_cookies_size = 20;
 	const char *path;
 	char *ret;
-	lwc_string *scheme;
 	time_t now;
-	bool match;
+	bool https;
 
 	assert(url != NULL);
 
@@ -4200,7 +4248,7 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 	if (!p)
 		return NULL;
 
-	scheme = p->scheme;
+	https = nsurl_get_scheme_type(url) == NSURL_SCHEME_HTTPS;
 
 	matched_cookies = malloc(matched_cookies_size *
 				 sizeof(struct cookie_internal_data *));
@@ -4249,11 +4297,7 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 					/* cookie has expired => ignore */
 					continue;
 
-				if (c->secure && lwc_string_isequal(
-					    q->scheme,
-					    corestring_lwc_https,
-					    &match) &&
-				    match == false)
+				if (c->secure && !https)
 					/* secure cookie for insecure host.
 					 * ignore */
 					continue;
@@ -4289,11 +4333,7 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 					/* cookie has expired => ignore */
 					continue;
 
-				if (c->secure && lwc_string_isequal(
-					    q->scheme,
-					    corestring_lwc_https,
-					    &match) &&
-				    match == false)
+				if (c->secure && !https)
 					/* Secure cookie for insecure server
 					 * => ignore */
 					continue;
@@ -4338,10 +4378,7 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 				/* paths don't match => ignore */
 				continue;
 
-			if (c->secure && lwc_string_isequal(p->scheme,
-							    corestring_lwc_https,
-							    &match) &&
-			    match == false)
+			if (c->secure && !https)
 				/* Secure cookie for insecure server
 				 * => ignore */
 				continue;
@@ -4377,10 +4414,7 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 				/* paths don't match => ignore */
 				continue;
 
-			if (c->secure && lwc_string_isequal(scheme,
-							    corestring_lwc_https,
-							    &match) &&
-			    match == false)
+			if (c->secure && !https)
 				/* secure cookie for insecure host. ignore */
 				continue;
 
@@ -4423,7 +4457,15 @@ char *urldb_get_cookie(nsurl *url, bool include_http_only)
 void urldb_delete_cookie(const char *domain, const char *path,
 			 const char *name)
 {
+	cookies_changed = true;
 	urldb_delete_cookie_hosts(domain, path, name, &db_root);
+}
+
+
+/* exported interface documented in netsurf/cookie_db.h */
+bool urldb_cookies_changed(void)
+{
+	return cookies_changed;
 }
 
 
@@ -4431,7 +4473,7 @@ void urldb_delete_cookie(const char *domain, const char *path,
 nserror urldb_load_cookies(const char *filename)
 {
 	FILE *fp;
-	char s[16*1024];
+	char s[COOKIE_LINE];
 
 	assert(filename);
 
@@ -4449,9 +4491,8 @@ nserror urldb_load_cookies(const char *filename)
 		*p++ = '\0';			\
 	}
 
+/* Not over several tabs: between two may be a value with nothing in it */
 #define SKIP_T {				\
-		for (; *p && *p == '\t'; p++)	\
-			; /* do nothing */	\
 		if (p >= end) {			\
 			NSLOG(netsurf, INFO, "Overran input");	\
 			continue;		\
@@ -4467,7 +4508,16 @@ nserror urldb_load_cookies(const char *filename)
 		time_t expires, last_used;
 		struct cookie_internal_data *c;
 
-		if(s[0] == 0 || s[0] == '#')
+		if (strchr(s, '\n') == NULL) {
+			/* It is too long, or cut off: nor is its rest a line */
+			int ch;
+
+			while ((ch = fgetc(fp)) != EOF && ch != '\n')
+				; /* do nothing */
+			continue;
+		}
+
+		if (s[0] == '\n' || s[0] == '#')
 			/* Skip blank lines or comments */
 			continue;
 
@@ -4524,8 +4574,6 @@ nserror urldb_load_cookies(const char *filename)
 
 		/* Comment may have no content, so don't
 		 * use macros as they'll break */
-		for (; *p && *p == '\t'; p++)
-			; /* do nothing */
 		comment = p;
 
 		assert(p <= end);
@@ -4560,11 +4608,11 @@ nserror urldb_load_cookies(const char *filename)
 			lwc_string *scheme_lwc = NULL;
 			nsurl *url_nsurl = NULL;
 
-			assert(scheme[0] != 'u');
-
-			if (nsurl_create(url, &url_nsurl) != NSERROR_OK) {
+			/* "unused": it was saved without an address */
+			if (scheme[0] == 'u' ||
+			    nsurl_create(url, &url_nsurl) != NSERROR_OK) {
 				urldb_free_cookie(c);
-				break;
+				continue;
 			}
 			scheme_lwc = nsurl_get_component(url_nsurl,
 							 NSURL_SCHEME);
@@ -4574,7 +4622,7 @@ nserror urldb_load_cookies(const char *filename)
 				/* Cookie freed for us */
 				nsurl_unref(url_nsurl);
 				lwc_string_unref(scheme_lwc);
-				break;
+				continue;
 			}
 			nsurl_unref(url_nsurl);
 			lwc_string_unref(scheme_lwc);
@@ -4582,7 +4630,7 @@ nserror urldb_load_cookies(const char *filename)
 		} else {
 			if (!urldb_insert_cookie(c, NULL, NULL)) {
 				/* Cookie freed for us */
-				break;
+				continue;
 			}
 		}
 	}
@@ -4591,6 +4639,7 @@ nserror urldb_load_cookies(const char *filename)
 #undef FIND_T
 
 	fclose(fp);
+	cookies_changed = false;
 
 	return NSERROR_OK;
 }
@@ -4625,7 +4674,14 @@ nserror urldb_save_cookies(const char *filename)
 
 	urldb_save_cookie_hosts(fp, &db_root);
 
-	fclose(fp);
+	/* a full disc shows here */
+	if (ferror(fp) != 0) {
+		fclose(fp);
+		return NSERROR_SAVE_FAILED;
+	}
+	if (fclose(fp) != 0)
+		return NSERROR_SAVE_FAILED;
+	cookies_changed = false;
 
 	return NSERROR_OK;
 }
