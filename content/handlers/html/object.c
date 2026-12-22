@@ -308,13 +308,14 @@ static void html_object_forget_node(struct content_html_object *o)
 	}
 }
 
-/** An object is complete or failed */
+/** An object is complete or failed. Its own event is scheduled before this, as the
+ * page's load comes after it. */
 static void html_object_arrived(html_content *c, struct content_html_object *o)
 {
 	o->loading = false;
 	if (o->active) {
 		o->active = false;
-		c->base.active--;
+		html_fetch_ended(c);
 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
 	}
 }
@@ -366,8 +367,8 @@ html_object_callback(hlcache_handle *object,
 			      content_get_http_code(object));
 			hlcache_handle_release(object);
 			o->content = NULL;
-			html_object_arrived(c, o);
 			html_object_will_tell(o, false);
+			html_object_arrived(c, o);
 			html_object_failed(box, c, o->background);
 			break;
 		}
@@ -400,8 +401,8 @@ html_object_callback(hlcache_handle *object,
 		break;
 
 	case CONTENT_MSG_DONE:
-		html_object_arrived(c, o);
 		html_object_will_tell(o, true);
+		html_object_arrived(c, o);
 
 		html_object_done(box, object, o->background);
 		if (o->background == false && (box->flags & REPLACE_DIM) == 0)
@@ -442,8 +443,8 @@ html_object_callback(hlcache_handle *object,
 
 		o->content = NULL;
 
-		html_object_arrived(c, o);
 		html_object_will_tell(o, false);
+		html_object_arrived(c, o);
 
 		html_object_failed(box, c, o->background);
 
@@ -717,10 +718,6 @@ html_object_callback(hlcache_handle *object,
 		break;
 	}
 
-	if (c->base.active == 0 && (event->type == CONTENT_MSG_DONE ||
-			event->type == CONTENT_MSG_ERROR))
-		html_fire_load_soon(c);
-
 	if (c->base.status == CONTENT_STATUS_READY &&
 	    c->base.active == 0 &&
 	    (event->type == CONTENT_MSG_LOADING ||
@@ -786,7 +783,7 @@ static bool html_replace_object(struct content_html_object *object, nsurl *url)
 	if (object->content != NULL) {
 		/* remove existing object */
 		if (content_get_status(object->content) != CONTENT_STATUS_DONE) {
-			c->base.active--;
+			html_fetch_ended(c);
 			NSLOG(netsurf, INFO, "%d fetches active",
 			      c->base.active);
 		}
@@ -980,7 +977,7 @@ void html_object_retire_objects(html_content *html, bool flagged_only)
 
 		if (object->active) {
 			object->active = false;
-			html->base.active--;
+			html_fetch_ended(html);
 		}
 		guit->misc->schedule(-1, html_object_refresh, object);
 		object->box = NULL;

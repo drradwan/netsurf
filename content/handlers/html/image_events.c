@@ -67,6 +67,8 @@ static void tell(void *pw)
 	if (image->told)
 		return;
 	image->told = true;
+	/* after this event, for which it waited */
+	html_fire_load_soon(image->html);
 
 	/* A handler can set another src, or have the whole page replaced */
 	dom_node_ref(node);
@@ -165,8 +167,10 @@ void html_image_update(html_content *html, dom_node *img)
 	image->width = image->height = 0;
 	image->told = src == NULL;	/* taken away: that is no error */
 	image->state = IMAGE_BROKEN;
-	if (src == NULL)
+	if (src == NULL) {
+		html_fire_load_soon(html);
 		return;
+	}
 
 	if (url != NULL && nsoption_bool(foreground_images)) {
 		child.charset = html->encoding;
@@ -181,6 +185,17 @@ void html_image_update(html_content *html, dom_node *img)
 		image->handle = NULL;
 	}
 	guit->misc->schedule(0, tell, image);
+}
+
+/* exported interface documented in html/image_events.h */
+bool html_images_awaited(html_content *html)
+{
+	struct html_image *image;
+
+	for (image = html->images; image != NULL; image = image->next)
+		if (image->told == false)
+			return true;
+	return false;
 }
 
 /* exported interface documented in html/image_events.h */

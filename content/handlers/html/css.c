@@ -133,7 +133,7 @@ html_font_fetch_end(struct html_font_fetch *f, bool loaded)
 			NSLOG(netsurf, INFO, "web font %s: %s", f->name,
 					messages_get_errorcode(res));
 		}
-		html->base.active--;
+		html_fetch_ended(html);
 		NSLOG(netsurf, INFO, "%d fetches active", html->base.active);
 	}
 
@@ -331,6 +331,80 @@ html_css_fetch_font_faces(html_content *htmlc, nsurl *sheet_url,
 }
 
 
+/** What a link element is told, or was: load or error (HTML 4.6.6) */
+struct html_link_event {
+	struct html_link_event *next;
+	dom_node *node;
+	dom_string *href;	/**< Of what was not fetched, else NULL */
+	bool loaded;
+	bool told;
+};
+
+/** Fire what link elements wait for (scheduled callback) */
+static void tell_links(void *pw)
+{
+	html_content *c = pw;
+	struct html_link_event *e;
+
+	/* A handler can add to the list, or have the page replaced: then this
+	 * is scheduled again, or not any more */
+	for (e = c->link_events; e != NULL && e->told; e = e->next)
+		;
+	if (e == NULL)
+		return;
+	e->told = true;
+	guit->misc->schedule(0, tell_links, c);
+	html_fire_load_soon(c);
+	dom_node *node = dom_node_ref(e->node);
+	fire_generic_dom_event(e->loaded ? corestring_dom_load :
+			corestring_dom_error, node, false, false);
+	dom_node_unref(node);
+}
+
+static void free_link_event(struct html_link_event *e)
+{
+	dom_node_unref(e->node);
+	if (e->href != NULL)
+		dom_string_unref(e->href);
+	free(e);
+}
+
+/**
+ * Tell a link element that its sheet came or failed, once the running script
+ * ends and before the page hears load
+ *
+ * \param href  Of a sheet that is not fetched, as it is for another medium or
+ *              only a hint: it counts as there, once for each address. Pages
+ *              have themselves told so to use it then: media="print"
+ *              onload="this.media='all'". Else NULL.
+ */
+static void tell_link(html_content *c, dom_node *node, bool loaded,
+		dom_string *href)
+{
+	struct html_link_event **at = &c->link_events, *e;
+
+	while (*at != NULL) {
+		e = *at;
+		if (e->node == node && e->href != NULL && href != NULL &&
+				dom_string_isequal(e->href, href))
+			return;
+		if (e->told && e->href == NULL) {
+			*at = e->next;
+			free_link_event(e);
+		} else {
+			at = &e->next;
+		}
+	}
+	e = calloc(1, sizeof(*e));
+	if (e == NULL)
+		return;
+	e->node = dom_node_ref(node);
+	e->href = href != NULL ? dom_string_ref(href) : NULL;
+	e->loaded = loaded;
+	*at = e;
+	guit->misc->schedule(0, tell_links, c);
+}
+
 /**
  * Callback for fetchcache() for stylesheets.
  */
@@ -342,6 +416,8 @@ html_convert_css_callback(hlcache_handle *css,
 	html_content *parent = pw;
 	unsigned int i;
 	struct html_stylesheet *s;
+	content_msg type = event->type;
+	long status;
 
 	/* Find sheet */
 	for (i = 0, s = parent->stylesheets;
@@ -354,12 +430,20 @@ html_convert_css_callback(hlcache_handle *css,
 	if (i == parent->stylesheet_count)
 		return NSERROR_OK;	/* it was taken out */
 
-	switch (event->type) {
+	/* What a server says of a missing one is no sheet */
+	status = content_get_http_code(css);
+	if (type == CONTENT_MSG_DONE && status != 0 &&
+			(status < 200 || status > 299))
+		type = CONTENT_MSG_ERROR;
+
+	switch (type) {
 
 	case CONTENT_MSG_DONE:
 		NSLOG(netsurf, INFO, "done stylesheet slot %d '%s'", i,
 		      nsurl_access(hlcache_handle_get_url(css)));
-		parent->base.active--;
+		if (s->node != NULL)
+			tell_link(parent, s->node, true, NULL);
+		html_fetch_ended(parent);
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 
 		/* CSS @font-face: the fonts are objects of this document,
@@ -372,11 +456,14 @@ html_convert_css_callback(hlcache_handle *css,
 	case CONTENT_MSG_ERROR:
 		NSLOG(netsurf, INFO, "stylesheet %s failed: %s",
 		      nsurl_access(hlcache_handle_get_url(css)),
-		      event->data.errordata.errormsg);
+		      event->type == CONTENT_MSG_ERROR ?
+		      event->data.errordata.errormsg : "HTTP status");
 
 		hlcache_handle_release(css);
 		s->sheet = NULL;
-		parent->base.active--;
+		if (s->node != NULL)
+			tell_link(parent, s->node, false, NULL);
+		html_fetch_ended(parent);
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 		break;
 
@@ -388,7 +475,7 @@ html_convert_css_callback(hlcache_handle *css,
 		break;
 	}
 
-	if (event->type == CONTENT_MSG_DONE)
+	if (type == CONTENT_MSG_DONE)
 		html_sheet_changed(parent, s->root, NULL,
 				nscss_get_stylesheet(css));
 
@@ -597,7 +684,7 @@ static void release_sheet(html_content *c, struct html_stylesheet *s)
 	if (s->sheet != NULL) {
 		if (content_get_status(s->sheet) != CONTENT_STATUS_DONE) {
 			hlcache_handle_abort(s->sheet);
-			c->base.active--;
+			html_fetch_ended(c);
 			NSLOG(netsurf, INFO, "%d fetches active",
 					c->base.active);
 		}
@@ -774,18 +861,37 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
 	hlcache_handle *sheet = NULL;
 	nsurl *joined = NULL;
 	nserror error = NSERROR_OK;
+	bool is_sheet, hint;
 
 	/* rel=<space separated list, including 'stylesheet'>; a sheet for
 	 * other media is not worth waiting for */
-	if (rel != NULL && href != NULL &&
+	is_sheet = rel != NULL && href != NULL &&
 			strcasestr(rel, "stylesheet") != NULL &&
 			strcasestr(rel, "alternate") == NULL &&
 			nsoption_bool(author_level_css) &&
 			(type == NULL || type[0] == '\0' ||
-					strcasecmp(type, "text/css") == 0) &&
-			(media == NULL || html_media_matches(htmlc, media,
-					strlen(media))))
+					strcasecmp(type, "text/css") == 0);
+	/* What it names is fetched once it is used */
+	hint = is_sheet == false && rel != NULL && href != NULL &&
+			href[0] != '\0' && (strcasestr(rel, "preload") !=
+			NULL || strcasestr(rel, "prefetch") != NULL) &&
+			strcasestr(rel, "dns-") == NULL;
+	if (is_sheet && media != NULL && html_media_matches(htmlc, media,
+			strlen(media)) == false) {
+		is_sheet = false;
+		hint = true;
+	}
+	if (is_sheet)
 		error = nsurl_join(htmlc->base_url, href, &joined);
+	if (hint) {
+		dom_string *address = NULL;
+
+		if (dom_element_get_attribute(node, corestring_dom_href,
+				&address) == DOM_NO_ERR && address != NULL) {
+			tell_link(htmlc, node, true, address);
+			dom_string_unref(address);
+		}
+	}
 	free(rel);
 	free(type);
 	free(href);
@@ -877,6 +983,13 @@ nserror html_css_free_stylesheets(html_content *html)
 	unsigned int i;
 
 	guit->misc->schedule(-1, html_css_process_modified_styles, html);
+	guit->misc->schedule(-1, tell_links, html);
+	while (html->link_events != NULL) {
+		struct html_link_event *e = html->link_events;
+
+		html->link_events = e->next;
+		free_link_event(e);
+	}
 
 	for (i = 0; i != html->stylesheet_count; i++) {
 		if (html->stylesheets[i].sheet != NULL) {

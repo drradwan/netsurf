@@ -153,8 +153,9 @@ int schedule_run(void)
 		while (cur_nscb != NULL) {
 			if (timercmp(&tv, &cur_nscb->tv, >) &&
 					(due_nscb == NULL ||
-					 timercmp(&cur_nscb->tv,
-						  &due_nscb->tv, <))) {
+					 /* of the same time the older */
+					 !timercmp(&cur_nscb->tv,
+						  &due_nscb->tv, >))) {
 				due_nscb = cur_nscb;
 				due_prev_nscb = prev_nscb;
 			}

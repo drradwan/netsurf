@@ -284,7 +284,20 @@ void html_deferred_done(html_content *htmlc)
 /** html_fire_load() as a scheduled callback */
 static void fire_load(void *pw)
 {
-	html_fire_load(pw);
+	html_content *htmlc = pw;
+
+	/* a style sheet or a font that came last does not see to it */
+	if (htmlc->base.status == CONTENT_STATUS_READY)
+		html_proceed_to_done(htmlc);
+	html_fire_load(htmlc);
+}
+
+/* exported function documented in html/private.h */
+void html_fetch_ended(html_content *htmlc)
+{
+	htmlc->base.active--;
+	if (htmlc->base.active == 0)
+		html_fire_load_soon(htmlc);
 }
 
 /* exported function documented in html/private.h */
@@ -302,7 +315,7 @@ void html_fire_load(html_content *htmlc)
 	 * event") */
 	if (htmlc->converting == false || htmlc->load_fired ||
 			htmlc->content_loaded == false || htmlc->aborted ||
-			htmlc->base.active != 0)
+			htmlc->base.active != 0 || html_images_awaited(htmlc))
 		return;
 	/* the page's frames are made with its boxes, and it waits for them
 	 * (HTML, the iframe element: its navigation delays the load event) */
@@ -2454,7 +2467,7 @@ void html_iframe_loaded(dom_node *node)
 	if (htmlc->jsthread != NULL)
 		js_fire_event(htmlc->jsthread, "load", htmlc->document, node);
 	/* the page's load waited for its frames */
-	html_fire_load(htmlc);
+	html_fire_load_soon(htmlc);
 }
 
 /* exported function documented in html/html.h */
@@ -2462,7 +2475,8 @@ void html_iframe_loaded(dom_node *node)
 void html_frames_changed(struct hlcache_handle *h)
 {
 	if (h != NULL && content_get_type(h) == CONTENT_HTML)
-		html_fire_load((html_content *) hlcache_handle_get_content(h));
+		html_fire_load_soon((html_content *)
+				hlcache_handle_get_content(h));
 }
 
 /**

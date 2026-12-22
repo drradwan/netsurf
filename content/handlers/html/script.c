@@ -259,7 +259,7 @@ void html_script_abort_modules(html_content *c)
 	for (i = 0; i < c->scripts_count; i++) {
 		if (c->scripts[i].module == HTML_MODULE_LOADING) {
 			c->scripts[i].module = HTML_MODULE_FAILED;
-			c->base.active--;
+			html_fetch_ended(c);
 		}
 	}
 }
@@ -320,7 +320,7 @@ static void html_script_async_settled(html_content *parent)
 		html_script_exec(parent);
 		html_proceed_to_done(parent);
 	}
-	html_fire_load(parent);
+	html_fire_load_soon(parent);
 }
 
 /** A deferred script came or failed: what may happen now */
@@ -345,7 +345,7 @@ static void html_script_module_settled(void *pw, unsigned int index, bool ok)
 		return;
 	s = &c->scripts[index];
 	s->module = ok ? HTML_MODULE_READY : HTML_MODULE_FAILED;
-	c->base.active--;
+	html_fetch_ended(c);
 	NSLOG(netsurf, INFO, "module script %u %s, %d fetches active", index,
 			ok ? "came" : "failed", c->base.active);
 	if (!ok)
@@ -391,7 +391,7 @@ convert_script_async_cb(hlcache_handle *script,
 	case CONTENT_MSG_DONE:
 		NSLOG(netsurf, INFO, "script %d done '%s'", i,
 		      nsurl_access(hlcache_handle_get_url(script)));
-		parent->base.active--;
+		html_fetch_ended(parent);
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 
 		break;
@@ -403,7 +403,7 @@ convert_script_async_cb(hlcache_handle *script,
 
 		hlcache_handle_release(script);
 		s->data.handle = NULL;
-		parent->base.active--;
+		html_fetch_ended(parent);
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 		html_script_done(parent, s->node, corestring_dom_error);
 
@@ -446,7 +446,7 @@ convert_script_defer_cb(hlcache_handle *script,
 	case CONTENT_MSG_DONE:
 		NSLOG(netsurf, INFO, "script %d done '%s'", i,
 		      nsurl_access(hlcache_handle_get_url(script)));
-		parent->base.active--;
+		html_fetch_ended(parent);
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 
 		break;
@@ -458,7 +458,7 @@ convert_script_defer_cb(hlcache_handle *script,
 
 		hlcache_handle_release(script);
 		s->data.handle = NULL;
-		parent->base.active--;
+		html_fetch_ended(parent);
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 		html_script_done(parent, s->node, corestring_dom_error);
 
@@ -511,7 +511,7 @@ convert_script_sync_cb(hlcache_handle *script,
 	case CONTENT_MSG_DONE:
 		NSLOG(netsurf, INFO, "script %d done '%s'", i,
 		      nsurl_access(hlcache_handle_get_url(script)));
-		parent->base.active--;
+		html_fetch_ended(parent);
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 
 		s->already_started = true;
@@ -547,7 +547,7 @@ convert_script_sync_cb(hlcache_handle *script,
 
 		hlcache_handle_release(script);
 		s->data.handle = NULL;
-		parent->base.active--;
+		html_fetch_ended(parent);
 
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 

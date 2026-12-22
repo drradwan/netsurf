@@ -186,6 +186,8 @@ typedef struct html_content {
 
 	/** Images script may ask about, see html/image_events.c */
 	struct html_image *images;
+	/** What link elements are told, see html/css.c */
+	struct html_link_event *link_events;
 
 	/** Node under the pointer, or NULL, and where it was last */
 	dom_node *pointer_node;
@@ -461,6 +463,9 @@ void html_fire_load(html_content *htmlc);
  * event waited for came or went.
  */
 void html_fire_load_soon(html_content *htmlc);
+
+/** One of the fetches that base.active counts ended, or is given up */
+void html_fetch_ended(html_content *htmlc);
 
 /** How many scripts are being fetched that need not run before the page shows */
 unsigned int html_script_count_late(const html_content *htmlc);

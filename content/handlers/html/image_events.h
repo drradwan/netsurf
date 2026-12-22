@@ -46,4 +46,8 @@ bool html_image_state(dom_node *img, int *width, int *height);
 /** Stop all loading and release everything */
 void html_images_free(struct html_content *html);
 
+/** Whether an img element is yet to hear load or error, for which the load event
+ * of the page waits (HTML 4.8.4.3.5) */
+bool html_images_awaited(struct html_content *html);
+
 #endif

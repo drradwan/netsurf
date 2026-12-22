@@ -839,6 +839,8 @@ void html_submit(dom_node *node, dom_node *submitter, bool ask)
 	struct form *forms, *form, *prev;
 	struct form_control button;
 	struct browser_window *bw, *target;
+	dom_hubbub_encoding_source source;
+	const char *encoding;
 	dom_string *override;
 	nsurl *action = NULL;
 	nserror res;
@@ -849,10 +851,15 @@ void html_submit(dom_node *node, dom_node *submitter, bool ask)
 
 	if (html == NULL || (bw = window_of(html)) == NULL)
 		return;
+	encoding = html->encoding;
+	if (encoding == NULL && html->parser != NULL)
+		/* it is still parsed */
+		encoding = dom_hubbub_parser_get_encoding(html->parser,
+				&source);
 
 	/* Read the form as it is now: script may have made or changed it.
 	 * One that is not in the document is not found (HTML 4.10.21.3). */
-	forms = html_forms_get_forms(html->encoding,
+	forms = html_forms_get_forms(encoding,
 			(dom_html_document *) html->document);
 	for (form = forms; form != NULL && form->node != node;
 	     form = form->prev)
