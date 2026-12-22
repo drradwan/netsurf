@@ -92,17 +92,29 @@ static nserror css_error_to_nserror(css_error error)
 }
 
 
-/* A web font a document downloads (CSS @font-face).  The fetch callback
- * is its only owner: it frees the fetch when the fetch ends. */
+/* A web font a document downloads (CSS @font-face), until its fetch ends or
+ * the document goes */
 struct html_font_fetch {
-	struct fetch *fetch;	/**< The fetch, NULL once it has ended */
-	struct html_content *html;	/**< Document the font is for, NULL
-					 * once the document has let go */
+	struct fetch *fetch;	/**< The fetch */
+	struct html_content *html;	/**< Document the font is for */
+	nsurl *url;		/**< What is fetched now */
+	unsigned int redirects;	/**< How often it was sent elsewhere */
 	char *name;		/**< Family name the sheet gives the font */
 	uint8_t *data;		/**< Font file received so far */
 	size_t len;		/**< Bytes received */
 	size_t size;		/**< Bytes allocated */
 };
+
+/* Format fact; source: Fetch 4.4, HTTP-redirect fetch, step 7 */
+#define FONT_REDIRECTS 20
+
+static void html_font_fetch_free(struct html_font_fetch *f)
+{
+	nsurl_unref(f->url);
+	free(f->data);
+	free(f->name);
+	free(f);
+}
 
 /**
  * A web font fetch ended: hand the font to the layout, count the fetch
@@ -116,34 +128,25 @@ html_font_fetch_end(struct html_font_fetch *f, bool loaded)
 {
 	html_content *html = f->html;
 	nserror res = NSERROR_BAD_PARAMETER;
+	unsigned int i;
 
-	if (html != NULL) {
-		unsigned int i;
-
-		for (i = 0; i < html->font_fetch_count; i++) {
-			if (html->font_fetches[i] == f) {
-				html->font_fetches[i] =
-					html->font_fetches[--html->font_fetch_count];
-				break;
-			}
+	for (i = 0; i < html->font_fetch_count; i++) {
+		if (html->font_fetches[i] == f) {
+			html->font_fetches[i] =
+				html->font_fetches[--html->font_fetch_count];
+			break;
 		}
-
-		if (loaded && html->font_func->add_font != NULL) {
-			res = html->font_func->add_font(f->name, f->data, f->len);
-			NSLOG(netsurf, INFO, "web font %s: %s", f->name,
-					messages_get_errorcode(res));
-		}
-		html_fetch_ended(html);
-		NSLOG(netsurf, INFO, "%d fetches active", html->base.active);
 	}
 
-	free(f->data);
-	free(f->name);
-	free(f);
-
-	if (html == NULL) {
-		return;
+	if (loaded && html->font_func->add_font != NULL) {
+		res = html->font_func->add_font(f->name, f->data, f->len);
+		NSLOG(netsurf, INFO, "web font %s: %s", f->name,
+				messages_get_errorcode(res));
 	}
+	html_fetch_ended(html);
+	NSLOG(netsurf, INFO, "%d fetches active", html->base.active);
+
+	html_font_fetch_free(f);
 
 	if (!html->converting) {
 		/* conversion waits for the fonts as for any other object */
@@ -155,6 +158,50 @@ html_font_fetch_end(struct html_font_fetch *f, bool loaded)
 		html->remake_boxes = true;
 		html_dom_changed(html);
 	}
+}
+
+static void html_font_fetch_callback(const fetch_msg *msg, void *p);
+
+/**
+ * Fetch what a web font's url is now
+ *
+ * \return true when the fetch was started
+ */
+static bool html_font_fetch_from(struct html_font_fetch *f)
+{
+	/* the fetchers read the header list up to its NULL end without
+	 * checking for an empty list */
+	const char *headers[1] = { NULL };
+
+	f->fetch = NULL;
+	return fetch_start(f->url, NULL, html_font_fetch_callback, f, false,
+			NULL, NULL, false, false, headers,
+			&f->fetch) == NSERROR_OK && f->fetch != NULL;
+}
+
+/**
+ * A web font is elsewhere
+ *
+ * \return whether it is fetched from there
+ */
+static bool
+html_font_fetch_redirect(struct html_font_fetch *f, const char *where)
+{
+	nsurl *url;
+	enum nsurl_scheme_type type;
+
+	if (where == NULL || ++f->redirects > FONT_REDIRECTS ||
+			nsurl_join(f->url, where, &url) != NSERROR_OK)
+		return false;
+	type = nsurl_get_scheme_type(url);
+	if (type != NSURL_SCHEME_HTTP && type != NSURL_SCHEME_HTTPS) {
+		nsurl_unref(url);	/* no site leads to a file here */
+		return false;
+	}
+	nsurl_unref(f->url);
+	f->url = url;
+	f->len = 0;
+	return html_font_fetch_from(f);
 }
 
 /**
@@ -180,9 +227,9 @@ html_font_fetch_callback(const fetch_msg *msg, void *p)
 			}
 			new_data = realloc(f->data, new_size);
 			if (new_data == NULL) {
-				/* fetch_free() reports the error back here */
+				/* it frees the fetch, which says no more */
 				fetch_abort(f->fetch);
-				fetch_free(f->fetch);
+				html_font_fetch_end(f, false);
 				return;
 			}
 			f->data = new_data;
@@ -194,18 +241,24 @@ html_font_fetch_callback(const fetch_msg *msg, void *p)
 		return;
 
 	case FETCH_FINISHED:
-		f->fetch = NULL;
 		html_font_fetch_end(f, f->len > 0);
 		return;
 
 	case FETCH_ERROR:
 		NSLOG(netsurf, INFO, "web font %s failed: %s", f->name,
 				msg->data.error);
-		f->fetch = NULL;
 		html_font_fetch_end(f, false);
 		return;
 
+	case FETCH_REDIRECT:
+		if (!html_font_fetch_redirect(f, msg->data.redirect))
+			html_font_fetch_end(f, false);
+		return;
+
 	default:
+		/* it took too long, its certificate is not good, ... */
+		if (msg->type >= FETCH_MIN_FINISHED_MSG)
+			html_font_fetch_end(f, false);
 		return;
 	}
 }
@@ -223,10 +276,6 @@ html_font_fetch_start(html_content *htmlc, lwc_string *family, nsurl *url)
 {
 	struct html_font_fetch **fetches;
 	struct html_font_fetch *f;
-	/* the fetchers read the header list up to its NULL end without
-	 * checking for an empty list */
-	const char *headers[1] = { NULL };
-	nserror res;
 	size_t len;
 
 	f = calloc(1, sizeof(*f));
@@ -237,8 +286,9 @@ html_font_fetch_start(html_content *htmlc, lwc_string *family, nsurl *url)
 	f->name = malloc(len + 1);
 	fetches = realloc(htmlc->font_fetches,
 			(htmlc->font_fetch_count + 1) * sizeof(*fetches));
+	if (fetches != NULL)
+		htmlc->font_fetches = fetches;	/* it has moved */
 	if (f->name == NULL || fetches == NULL) {
-		free(fetches);
 		free(f->name);
 		free(f);
 		return false;
@@ -246,18 +296,15 @@ html_font_fetch_start(html_content *htmlc, lwc_string *family, nsurl *url)
 	memcpy(f->name, lwc_string_data(family), len);
 	f->name[len] = '\0';
 
-	res = fetch_start(url, NULL, html_font_fetch_callback, f, false,
-			NULL, NULL, false, false, headers, &f->fetch);
-	if (res != NSERROR_OK || f->fetch == NULL) {
-		free(f->name);
-		free(f);
+	f->url = nsurl_ref(url);
+	if (!html_font_fetch_from(f)) {
+		html_font_fetch_free(f);
 		return false;
 	}
 
 	NSLOG(netsurf, INFO, "fetching web font %s: %s", f->name,
 			nsurl_access(url));
 
-	htmlc->font_fetches = fetches;
 	fetches[htmlc->font_fetch_count++] = f;
 	f->html = htmlc;
 	htmlc->base.active++;
@@ -1244,16 +1291,9 @@ void html_css_free_font_fetches(html_content *html)
 		struct html_font_fetch *f;
 
 		f = html->font_fetches[--html->font_fetch_count];
-		/* the callback frees it */
-		f->html = NULL;
-		if (f->fetch != NULL) {
-			fetch_abort(f->fetch);
-			fetch_free(f->fetch);
-		} else {
-			free(f->data);
-			free(f->name);
-			free(f);
-		}
+		/* it frees the fetch, which says no more */
+		fetch_abort(f->fetch);
+		html_font_fetch_free(f);
 	}
 	free(html->font_fetches);
 	html->font_fetches = NULL;
