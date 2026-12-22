@@ -40,6 +40,7 @@ struct html_web_face {
 	struct web_font *font;		/**< The layout's */
 	char *name;
 	int weight_min, weight_max;
+	int stretch_min, stretch_max;
 	bool italic;
 	uint32_t (*ranges)[2];
 	size_t n_ranges;
@@ -245,6 +246,7 @@ static struct html_web_face *read_face(html_content *html, nsurl *sheet_url,
 		return NULL;
 	}
 	css_font_face_weights(from, &face->weight_min, &face->weight_max);
+	css_font_face_stretch(from, &face->stretch_min, &face->stretch_max);
 	face->italic = css_font_face_font_style(from) == CSS_FONT_STYLE_ITALIC ||
 			css_font_face_font_style(from) == CSS_FONT_STYLE_OBLIQUE;
 	for (i = 0; i < n_ranges; i++) {
@@ -281,6 +283,8 @@ static bool same_face(const struct html_web_face *a,
 	unsigned int i;
 
 	if (a->weight_min != b->weight_min || a->weight_max != b->weight_max ||
+			a->stretch_min != b->stretch_min ||
+			a->stretch_max != b->stretch_max ||
 			a->italic != b->italic || a->n_urls != b->n_urls ||
 			a->n_ranges != b->n_ranges ||
 			memcmp(a->ranges, b->ranges, a->n_ranges *
@@ -294,58 +298,95 @@ static bool same_face(const struct html_web_face *a,
 	return true;
 }
 
+/** The faces of which stylesheet are declared */
+struct declaring {
+	html_content *html;
+	nsurl *sheet_url;
+	bool any;		/**< Whether one is new */
+};
+
+static void declare_face(const css_font_face *from, void *pw)
+{
+	struct declaring *d = pw;
+	html_content *html = d->html;
+	struct html_web_face *face = read_face(html, d->sheet_url, from);
+	struct html_web_face *other;
+	struct web_font_face says;
+
+	if (face == NULL)
+		return;
+	/* a style element is read again whenever script changes it */
+	for (other = html->web_faces; other != NULL; other = other->next)
+		if (same_face(face, other))
+			break;
+	if (other != NULL) {
+		free_face(face);
+		return;
+	}
+	says = (struct web_font_face) {
+		.name = face->name,
+		.owner = &html->unit_len_ctx,
+		.weight_min = face->weight_min,
+		.weight_max = face->weight_max,
+		.stretch_min = face->stretch_min,
+		.stretch_max = face->stretch_max,
+		.italic = face->italic,
+		.ranges = (const uint32_t (*)[2]) face->ranges,
+		.n_ranges = face->n_ranges,
+		.want = want,
+		.pw = face
+	};
+	face->font = html->font_func->declare_font(&says);
+	if (face->font == NULL) {
+		free_face(face);
+		return;
+	}
+	face->next = html->web_faces;
+	html->web_faces = face;
+	d->any = true;
+}
+
 /* exported interface documented in html/web_font.h */
 void html_web_fonts_declare(html_content *html, nsurl *sheet_url,
 		const css_stylesheet *sheet)
 {
-	uint32_t count = 0, i;
+	struct declaring d = { html, sheet_url, false };
 
-	if (html->font_func->declare_font == NULL ||
-			css_stylesheet_count_font_faces(sheet, &count) != CSS_OK)
+	if (sheet == NULL || html->font_func->declare_font == NULL)
 		return;
-
-	for (i = 0; i < count; i++) {
-		const css_font_face *from = NULL;
-		struct html_web_face *face, *other;
-		struct web_font_face says;
-
-		if (css_stylesheet_get_font_face(sheet, i, &from) != CSS_OK)
-			continue;
-		face = read_face(html, sheet_url, from);
-		if (face == NULL)
-			continue;
-		/* a style element is read again whenever script changes it */
-		for (other = html->web_faces; other != NULL;
-				other = other->next)
-			if (same_face(face, other))
-				break;
-		if (other != NULL) {
-			free_face(face);
-			continue;
-		}
-		says = (struct web_font_face) {
-			.name = face->name,
-			.owner = &html->unit_len_ctx,
-			.weight_min = face->weight_min,
-			.weight_max = face->weight_max,
-			.italic = face->italic,
-			.ranges = (const uint32_t (*)[2]) face->ranges,
-			.n_ranges = face->n_ranges,
-			.want = want,
-			.pw = face
-		};
-		face->font = html->font_func->declare_font(&says);
-		if (face->font == NULL) {
-			free_face(face);
-			continue;
-		}
-		face->next = html->web_faces;
-		html->web_faces = face;
-	}
-	if (count > 0 && html->converting) {
+	if (html->media.width == 0)
+		html_get_dimensions(html);
+	css_stylesheet_each_font_face(sheet, &html->unit_len_ctx, &html->media,
+			declare_face, &d);
+	if (d.any && html->converting) {
 		/* text that is there may take them */
 		html->remake_boxes = true;
 		html_dom_changed(html);
+	}
+}
+
+/* exported interface documented in html/web_font.h */
+void html_web_fonts_stop(html_content *html)
+{
+	struct html_web_file *file;
+	struct html_web_face *face;
+
+	for (file = html->web_files; file != NULL; file = file->next) {
+		if (file->handle != NULL) {
+			llcache_handle_abort(file->handle);
+			llcache_handle_release(file->handle);
+			file->handle = NULL;
+			file->state = FILE_FAILED;
+		}
+	}
+	for (face = html->web_faces; face != NULL; face = face->next) {
+		if (face->awaited) {
+			guit->misc->schedule(-1, try_source_cb, face);
+			face->awaited = false;
+			html->web_faces_awaited--;
+			html->base.active--;
+			html->font_func->fail_font(face->font);
+		}
 	}
 }
 

@@ -33,11 +33,16 @@ bool framebuffer_bitmap_get_opaque(void *bitmap);
  * \param width          the size to have it at
  * \param height
  * \param screen_pixels  how many the screen has, for how much is kept
- * \return it, which stays the callee's, or NULL if it is larger than the screen
- *         or memory ran out
+ * \param tiled          whether it is shown many times
+ * \return it, which stays the callee's, or NULL if the caller better makes what is
+ *         seen of it: it is larger than the screen, or changes all the time, or
+ *         what this repaint shows leaves no room for it
  */
 struct nsfb_s *framebuffer_bitmap_scaled(struct nsfb_s *bitmap, int width,
-		int height, size_t screen_pixels);
+		int height, size_t screen_pixels, bool tiled);
+
+/** A repaint begins: what the last ones showed may make room for what it does */
+void framebuffer_bitmap_paint_begins(void);
 
 /**
  * A part of a bitmap at another size

@@ -32,6 +32,9 @@ struct nsurl;
 void html_web_fonts_declare(struct html_content *html, struct nsurl *sheet_url,
 		const css_stylesheet *sheet);
 
+/** Stop what is fetched: text keeps what it has */
+void html_web_fonts_stop(struct html_content *html);
+
 /** Forget them all, and stop what is fetched */
 void html_web_fonts_free(struct html_content *html);
 

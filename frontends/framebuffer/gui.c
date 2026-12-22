@@ -387,6 +387,7 @@ fb_redraw(fbtk_widget_t *widget,
 	clip.x1 = bwidget->redraw_box.x1;
 	clip.y1 = bwidget->redraw_box.y1;
 
+	framebuffer_bitmap_paint_begins();
 	browser_window_redraw(bw,
 			x - bwidget->scrollx,
 			y - bwidget->scrolly,

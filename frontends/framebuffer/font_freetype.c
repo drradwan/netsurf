@@ -90,7 +90,8 @@ struct web_file {
 	uint8_t *data;
 	size_t len;
 	int cidx;		/* character map index for unicode */
-	bool variable;		/* whether it has an axis of weights */
+	int weight_min;		/* its axis of weights, or 0 if it has none */
+	int weight_max;
 	unsigned int users;
 };
 
@@ -104,16 +105,18 @@ struct web_font {
 	struct web_font *next;	/* in its family, the last declared first */
 	struct web_family *family;
 	struct web_font_face face;	/* its name is not kept */
-	uint32_t (*ranges)[2];
+	bool own_weights;	/* the page says none: those the file has */
+	uint32_t (*ranges)[2];	/* in order, and none next to another */
 	enum { WEB_DECLARED, WEB_WANTED, WEB_LOADED, WEB_FAILED } state;
 	struct web_file *file;	/* once loaded */
 	struct web_instance *instances;
 	unsigned int passed;	/* over in this search, see web_choose() */
 };
 
-/* What was found for a character, weight and style. A power of 2; if smaller,
- * more is searched again: Latin text in some weights fits. */
-#define WEB_KNOWN 256
+/* What was found for a character, weight and style. A power of 2; if larger, 12
+ * bytes more for each and family; if smaller, more is searched again: a page of
+ * Chinese has some hundred different characters. */
+#define WEB_KNOWN 1024
 
 struct web_family {
 	struct web_family *next;
@@ -139,7 +142,7 @@ static fb_faceid_t *web_instance_of(struct web_font *font, int weight)
 {
 	struct web_instance *i;
 
-	if (font->file->variable == false)
+	if (font->file->weight_min == 0)
 		weight = 0;
 	else if (weight < font->face.weight_min)
 		weight = font->face.weight_min;
@@ -181,19 +184,61 @@ static int web_distance(const struct web_font *font, int weight)
 
 static bool web_is_for(const struct web_font *font, uint32_t ucs4)
 {
-	size_t i;
+	size_t low = 0, high = font->face.n_ranges;
 
-	for (i = 0; i < font->face.n_ranges; i++)
-		if (ucs4 >= font->ranges[i][0] && ucs4 <= font->ranges[i][1])
+	if (high == 0)
+		return true;
+	while (low < high) {
+		const size_t middle = (low + high) / 2;
+
+		if (ucs4 < font->ranges[middle][0])
+			high = middle;
+		else if (ucs4 > font->ranges[middle][1])
+			low = middle + 1;
+		else
 			return true;
-	return font->face.n_ranges == 0;
+	}
+	return false;
 }
 
-/** Whether two are of the same weights and style */
+static int web_by_first(const void *a, const void *b)
+{
+	const uint32_t x = *(const uint32_t *) a, y = *(const uint32_t *) b;
+
+	return x < y ? -1 : x > y;
+}
+
+/** Put ranges in order and those that touch together; returns how many are left */
+static size_t web_order_ranges(uint32_t (*ranges)[2], size_t count)
+{
+	size_t i, last = 0;
+
+	qsort(ranges, count, sizeof(*ranges), web_by_first);
+	for (i = 1; i < count; i++) {
+		if (ranges[i][0] > ranges[last][1] + 1) {
+			last++;
+			ranges[last][0] = ranges[i][0];
+			ranges[last][1] = ranges[i][1];
+		} else if (ranges[i][1] > ranges[last][1]) {
+			ranges[last][1] = ranges[i][1];
+		}
+	}
+	return last + 1;
+}
+
+/** Whether a font is of the normal width, which is all that text asks for here */
+static bool web_is_normal_width(const struct web_font *font)
+{
+	return font->face.stretch_min <= 100 && font->face.stretch_max >= 100;
+}
+
+/** Whether two are of the same weights, width and style */
 static bool web_alike(const struct web_font *a, const struct web_font *b)
 {
 	return a->face.weight_min == b->face.weight_min &&
 			a->face.weight_max == b->face.weight_max &&
+			a->face.stretch_min == b->face.stretch_min &&
+			a->face.stretch_max == b->face.stretch_max &&
 			a->face.italic == b->face.italic;
 }
 
@@ -240,8 +285,10 @@ static fb_faceid_t *web_choose(struct web_family *family,
 				font->passed = searches;
 				continue;
 			}
+			/* width, then style, then weight (CSS Fonts 4, 5.2) */
 			distance = web_distance(font, weight) +
-					(font->face.italic == italic ? 0 : 10000);
+					(font->face.italic == italic ? 0 : 10000) +
+					(web_is_normal_width(font) ? 0 : 20000);
 			if (best == NULL || distance < nearest) {
 				best = font;
 				nearest = distance;
@@ -371,6 +418,10 @@ ft_face_requester(FTC_FaceID face_id,
                 if (error) {
                         NSLOG(netsurf, INFO,
                               "Could not select charmap (code %d)", error);
+                        /* the cache takes no face with an error */
+                        FT_Done_Face(*face);
+                        *face = NULL;
+                        return error;
                 } else {
                         for (cidx = 0; cidx < (*face)->num_charmaps; cidx++) {
                                 if ((*face)->charmap == (*face)->charmaps[cidx]) {
@@ -696,6 +747,14 @@ static struct web_font *fb_font_declare(const struct web_font_face *face)
 	font->face = *face;
 	font->face.name = NULL;
 	font->face.ranges = NULL;
+	if (face->n_ranges > 0)
+		font->face.n_ranges = web_order_ranges(font->ranges,
+				face->n_ranges);
+	if (face->weight_min == 0) {
+		/* taken for a normal one until the file says */
+		font->own_weights = true;
+		font->face.weight_min = font->face.weight_max = 400;
+	}
 	font->family = family;
 	font->next = family->fonts;
 	family->fonts = font;
@@ -708,6 +767,10 @@ static void web_loaded(struct web_font *font, struct web_file *file)
 	file->users++;
 	font->file = file;
 	font->state = WEB_LOADED;
+	if (font->own_weights && file->weight_min != 0) {
+		font->face.weight_min = file->weight_min;
+		font->face.weight_max = file->weight_max;
+	}
 	web_forget_known(font->family);
 }
 
@@ -720,9 +783,13 @@ static nserror fb_font_give(struct web_font *font, const uint8_t *data,
 	FT_MM_Var *var = NULL;
 	FT_Face face;
 	FT_Error error;
-	int i;
+	int i, axis;
 
 	error = FT_New_Memory_Face(library, data, (FT_Long) len, 0, &face);
+	/* one that does not say which characters its glyphs are is of no use */
+	if (error == 0 && (error = FT_Select_Charmap(face,
+			FT_ENCODING_UNICODE)) != 0)
+		FT_Done_Face(face);
 	if (error != 0) {
 		NSLOG(netsurf, INFO, "a web font cannot be read (code %d)",
 				error);
@@ -745,13 +812,17 @@ static nserror fb_font_give(struct web_font *font, const uint8_t *data,
 	}
 	memcpy(file->data, from, len);
 	file->len = len;
-	if (FT_Select_Charmap(face, FT_ENCODING_UNICODE) == 0) {
-		for (i = 0; i < face->num_charmaps; i++)
-			if (face->charmap == face->charmaps[i])
-				file->cidx = i;
-	}
+	for (i = 0; i < face->num_charmaps; i++)
+		if (face->charmap == face->charmaps[i])
+			file->cidx = i;
 	if (FT_HAS_MULTIPLE_MASTERS(face) && FT_Get_MM_Var(face, &var) == 0) {
-		file->variable = web_weight_axis(var) >= 0;
+		axis = web_weight_axis(var);
+		if (axis >= 0 && var->axis[axis].minimum >= 65536 &&
+				var->axis[axis].maximum >=
+				var->axis[axis].minimum) {
+			file->weight_min = var->axis[axis].minimum / 65536;
+			file->weight_max = var->axis[axis].maximum / 65536;
+		}
 		FT_Done_MM_Var(library, var);
 	}
 	FT_Done_Face(face);
@@ -880,18 +951,24 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
         FTC_ScalerRec srec;
         FT_Glyph glyph;
         FT_Error error;
-        fb_faceid_t *fb_face; 
+        fb_faceid_t *fb_face;
 
         fb_face = web_face_for(fstyle, ucs4, true, &glyph_index);
-        fb_fill_scalar(fstyle, &srec, fb_face);
-
-        if (fb_face == NULL) {
-                fb_face = (fb_faceid_t *)srec.face_id;
-                glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache, srec.face_id,
-                                fb_face->cidx, ucs4);
+        if (fb_face != NULL) {
+                fb_fill_scalar(fstyle, &srec, fb_face);
+                error = FTC_ImageCache_LookupScaler(ft_image_cache, &srec,
+                                FT_LOAD_RENDER | FT_LOAD_FORCE_AUTOHINT |
+                                ft_load_type, glyph_index, &glyph, NULL);
+                if (error == 0)
+                        return glyph;
+                /* a damaged one, or one of pictures: ours then */
         }
 
-        error = FTC_ImageCache_LookupScaler(ft_image_cache, 
+        fb_fill_scalar(fstyle, &srec, NULL);
+        fb_face = (fb_faceid_t *)srec.face_id;
+        glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache, srec.face_id,
+                        fb_face->cidx, ucs4);
+        error = FTC_ImageCache_LookupScaler(ft_image_cache,
                                             &srec, 
                                             FT_LOAD_RENDER | 
                                             FT_LOAD_FORCE_AUTOHINT | 
@@ -947,8 +1024,10 @@ fb_font_position(const plot_font_style_t *fstyle,
                 ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
 
                 glyph = fb_getglyph(fstyle, ucs4);
-                if (glyph == NULL)
+                if (glyph == NULL) {
+                        nxtchr = utf8_next(string, length, nxtchr);
                         continue;
+                }
 
                 *actual_x += glyph->advance.x >> 16;
                 if (*actual_x > x)
@@ -1005,8 +1084,10 @@ fb_font_split(const plot_font_style_t *fstyle,
                 ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
 
                 glyph = fb_getglyph(fstyle, ucs4);
-                if (glyph == NULL)
+                if (glyph == NULL) {
+                        nxtchr = utf8_next(string, length, nxtchr);
                         continue;
+                }
 
                 if (ucs4 == 0x20) {
                         last_space_x = *actual_x;

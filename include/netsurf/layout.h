@@ -45,8 +45,11 @@ struct web_font_face {
 	/** the document whose text may take it: that of a style with the same
 	 * fonts_of */
 	const void *owner;
-	int weight_min;		/**< the weights it is for, 1 to 1000 */
+	int weight_min;		/**< the weights it is for, 1 to 1000, or 0 for
+				 * those its font has */
 	int weight_max;
+	int stretch_min;	/**< the widths, in percent of the normal one */
+	int stretch_max;
 	bool italic;		/**< or oblique */
 	/** first and last of the characters it is for; none: all */
 	const uint32_t (*ranges)[2];

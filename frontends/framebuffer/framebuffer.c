@@ -532,6 +532,41 @@ static nserror framebuffer_plot_part(nsfb_t *bm, int x, int y, int width,
 	return ok ? NSERROR_OK : NSERROR_INVALID;
 }
 
+/** The place of the first tile that reaches into the clip, along one side */
+static int first_tile(int at, int size, int clip)
+{
+	const int before = clip - at;
+
+	return before >= 0 ? at + before / size * size :
+			at - (size - 1 - before) / size * size;
+}
+
+/**
+ * Plot tiles larger than the screen, of which the clip can only show a few
+ */
+static nserror framebuffer_plot_large_tiles(nsfb_t *bm, int x, int y, int width,
+		int height, bool repeat_x, bool repeat_y,
+		const nsfb_bbox_t *clip)
+{
+	nserror res = NSERROR_OK;
+	int across;
+
+	if (repeat_x)
+		x = first_tile(x, width, clip->x0);
+	if (repeat_y)
+		y = first_tile(y, height, clip->y0);
+	do {
+		across = x;
+		do {
+			res = framebuffer_plot_part(bm, across, y, width,
+					height, clip);
+			across += width;
+		} while (res == NSERROR_OK && repeat_x && across < clip->x1);
+		y += height;
+	} while (res == NSERROR_OK && repeat_y && y < clip->y1);
+	return res;
+}
+
 /**
  * Plot a bitmap
  *
@@ -596,13 +631,18 @@ framebuffer_plot_bitmap(const struct redraw_context *ctx,
 
 		nsfb_get_geometry(nsfb, &screen_width, &screen_height, NULL);
 		copy = framebuffer_bitmap_scaled(bm, width, height,
-				(size_t) screen_width * screen_height);
+				(size_t) screen_width * screen_height,
+				repeat_x || repeat_y);
 		if (copy != NULL) {
 			bm = copy;
 			nsfb_get_geometry(bm, &bmwidth, &bmheight, &bmformat);
 		} else if (!(repeat_x || repeat_y)) {
 			return framebuffer_plot_part(bm, x, y, width, height,
 					&clipbox);
+		} else if ((size_t) width * height >
+				(size_t) screen_width * screen_height) {
+			return framebuffer_plot_large_tiles(bm, x, y, width,
+					height, repeat_x, repeat_y, &clipbox);
 		}
 	}
 

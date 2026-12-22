@@ -51,21 +51,75 @@
 struct scaled {
 	struct scaled *next;
 	nsfb_t *of;
-	nsfb_t *copy;
+	nsfb_t *copy;		/**< NULL if there is none now */
+	bool changed;		/**< The bitmap did since it was shown */
 	int width;
 	int height;
+	unsigned int paint;	/**< The last one that showed it */
 };
 
 /** Those that are kept, the last used first */
 static struct scaled *kept;
 
+/** Which repaint this is */
+static unsigned int paint;
+
+/* exported interface documented in framebuffer/bitmap.h */
+void framebuffer_bitmap_paint_begins(void)
+{
+	paint++;
+}
+
 static void scaled_free(struct scaled *s)
 {
-	nsfb_free(s->copy);
+	if (s->copy != NULL)
+		nsfb_free(s->copy);
 	free(s);
 }
 
-/** A bitmap changed or goes: so do its copies */
+/** A bitmap has other pixels now: its copies are of no use */
+static void scaled_changed(nsfb_t *of)
+{
+	struct scaled *s;
+
+	for (s = kept; s != NULL; s = s->next) {
+		if (s->of != of)
+			continue;
+		if (s->copy != NULL)
+			nsfb_free(s->copy);
+		s->copy = NULL;
+		s->changed = true;
+	}
+}
+
+/**
+ * Make room for a copy, by what was not used for the longest time
+ *
+ * \return false if what this repaint shows leaves none
+ */
+static bool scaled_make_room(size_t wanted, size_t screen_pixels)
+{
+	for (;;) {
+		struct scaled *s, *last = NULL;
+		size_t pixels = wanted;
+
+		for (s = kept; s != NULL; s = s->next) {
+			if (s->copy == NULL)
+				continue;
+			pixels += (size_t) s->width * s->height;
+			if (s->paint != paint)
+				last = s;
+		}
+		if (pixels <= KEPT_SCREENS * screen_pixels)
+			return true;
+		if (last == NULL)
+			return false;
+		nsfb_free(last->copy);
+		last->copy = NULL;
+	}
+}
+
+/** A bitmap goes, and all that is known of its copies */
 static void forget_scaled(nsfb_t *of)
 {
 	struct scaled **link = &kept;
@@ -115,12 +169,11 @@ nsfb_t *framebuffer_bitmap_scaled_part(nsfb_t *bitmap, int width, int height,
 
 /* exported interface documented in framebuffer/bitmap.h */
 nsfb_t *framebuffer_bitmap_scaled(nsfb_t *bitmap, int width, int height,
-		size_t screen_pixels)
+		size_t screen_pixels, bool tiled)
 {
 	const nsfb_bbox_t whole = { 0, 0, width, height };
 	static size_t largest;
-	struct scaled **link, *s;
-	size_t pixels = 0;
+	struct scaled **link, *s = NULL;
 
 	/* what is half clear is drawn on a surface of its own, a smaller one */
 	if (screen_pixels > largest)
@@ -132,39 +185,37 @@ nsfb_t *framebuffer_bitmap_scaled(nsfb_t *bitmap, int width, int height,
 		if (s->of == bitmap && s->width == width &&
 				s->height == height) {
 			*link = s->next;
-			s->next = kept;
-			kept = s;
-			return s->copy;
+			break;
 		}
+		s = NULL;
 	}
 	if ((size_t) width * height > screen_pixels)
-		return NULL;
-
-	s = malloc(sizeof(*s));
+		s = NULL;	/* it was never kept */
+	else if (s == NULL)
+		s = calloc(1, sizeof(*s));
 	if (s == NULL)
 		return NULL;
-	s->copy = framebuffer_bitmap_scaled_part(bitmap, width, height, &whole);
-	if (s->copy == NULL) {
-		free(s);
-		return NULL;
-	}
 	s->of = bitmap;
 	s->width = width;
 	s->height = height;
 	s->next = kept;
 	kept = s;
+	s->paint = paint;
+	if (s->copy != NULL)
+		return s->copy;
 
-	for (link = &kept; *link != NULL; ) {
-		s = *link;
-		pixels += (size_t) s->width * s->height;
-		if (pixels > KEPT_SCREENS * screen_pixels) {
-			*link = s->next;
-			scaled_free(s);
-		} else {
-			link = &s->next;
-		}
+	/* One that changed since the last repaint may do so again, as an
+	 * animation: only what is seen of it is made, until a repaint finds it as
+	 * it was. Of tiles all is needed anyway. */
+	if (s->changed && tiled == false) {
+		s->changed = false;
+		return NULL;
 	}
-	return kept->copy;
+	s->changed = false;
+	if (scaled_make_room((size_t) width * height, screen_pixels))
+		s->copy = framebuffer_bitmap_scaled_part(bitmap, width, height,
+				&whole);
+	return s->copy;
 }
 
 /**
@@ -271,7 +322,7 @@ static void bitmap_destroy(void *bitmap)
  */
 static void bitmap_modified(void *bitmap)
 {
-	forget_scaled(bitmap);
+	scaled_changed(bitmap);
 }
 
 /**
@@ -287,7 +338,7 @@ static void bitmap_set_opaque(void *bitmap, bool opaque)
 	assert(bm != NULL);
 
 	if (framebuffer_bitmap_get_opaque(bm) != opaque)
-		forget_scaled(bm);
+		scaled_changed(bm);
 	if (opaque) {
 		nsfb_set_geometry(bm, 0, 0, NSFB_FMT_XBGR8888);
 	} else {
@@ -404,7 +455,7 @@ bitmap_render(struct bitmap *bitmap,
 	loc.y1 = height;
 
 	nsfb_plot_copy(bm, NULL, tbm, &loc);
-	forget_scaled(tbm);
+	scaled_changed(tbm);
 
 	nsfb_free(bm);
 

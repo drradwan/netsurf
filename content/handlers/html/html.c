@@ -1289,6 +1289,7 @@ static void html_stop(struct content *c)
 
 	case CONTENT_STATUS_READY:
 		html_object_abort_objects(htmlc);
+		html_web_fonts_stop(htmlc);
 
 		/* If there are no further active fetches and we're still
 		 * in the READY state, transition to the DONE state. */

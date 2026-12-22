@@ -314,8 +314,10 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 		/* from here on those of the image */
 		width = bg_width;
 		height = bg_height;
-		if (width <= 0 || height <= 0)
+		if (width <= 0 || height <= 0) {
 			plot_content = false;
+			plot_colour = true;	/* it covers nothing */
+		}
 	}
 
 	/* special case for table rows as their background needs
@@ -541,6 +543,10 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 					vpos, vunit)) * scale);
 		}
 
+		if (width <= 0 || height <= 0) {
+			plot_content = false;
+			plot_colour = true;	/* it covers nothing */
+		}
 	}
 
 	/* plot the background colour */
@@ -558,7 +564,7 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 		}
 	}
 	/* and plot the image */
-	if (plot_content && width > 0 && height > 0) {
+	if (plot_content) {
 		if (!repeat_x) {
 			if (r.x0 < x)
 				r.x0 = x;

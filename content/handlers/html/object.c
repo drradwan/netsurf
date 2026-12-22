@@ -323,6 +323,28 @@ static void html_object_arrived(html_content *c, struct content_html_object *o)
 
 
 /**
+ * Where a part of an image that changed is on the page, along one side
+ *
+ * Scaled pixels are made of some, so those next to the part change too.
+ *
+ * \param at    where it begins in the image, updated
+ * \param size  how long it is, updated
+ * \param own   the size of the image
+ * \param shown the size it is shown at
+ */
+static void scale_changed(int *at, int *size, int own, int shown)
+{
+	const int64_t from = *at > 0 ? *at - 1 : 0;
+	const int64_t to = (int64_t) *at + *size + 1;
+
+	*at = from * shown / own;
+	*size = (to * shown + own - 1) / own - *at;
+	if (*size > shown - *at)
+		*size = shown - *at;
+}
+
+
+/**
  * Callback for hlcache_handle_retrieve() for objects with a box.
  */
 static nserror
@@ -475,6 +497,22 @@ html_object_callback(hlcache_handle *object,
 						box->padding[BOTTOM];
 				int css_w, css_h;
 				int t, h, l, w;
+				css_fixed size;
+				css_unit unit;
+
+				/* At another size than its own: all of it */
+				if (css_computed_background_size(box->style,
+						&size, &unit, &size, &unit) !=
+						CSS_BACKGROUND_SIZE_AUTO) {
+					data.redraw.x = x;
+					data.redraw.y = y;
+					data.redraw.width = width;
+					data.redraw.height = height;
+					content_broadcast(&c->base,
+							CONTENT_MSG_REDRAW,
+							&data);
+					break;
+				}
 
 				/* Need to know background-position */
 				css_computed_background_position(box->style,
@@ -571,22 +609,18 @@ html_object_callback(hlcache_handle *object,
 					/* Not showing image at intrinsic
 					 * width; need to scale the redraw
 					 * request area. */
-					data.redraw.x = data.redraw.x *
-							box->width / w;
-					data.redraw.width =
-							data.redraw.width *
-							box->width / w;
+					scale_changed(&data.redraw.x,
+							&data.redraw.width,
+							w, box->width);
 				}
 
 				if (h != 0 && box->height != h) {
 					/* Not showing image at intrinsic
 					 * height; need to scale the redraw
 					 * request area. */
-					data.redraw.y = data.redraw.y *
-							box->height / h;
-					data.redraw.height =
-							data.redraw.height *
-							box->height / h;
+					scale_changed(&data.redraw.y,
+							&data.redraw.height,
+							h, box->height);
 				}
 
 				data.redraw.x += x + box->padding[LEFT];
