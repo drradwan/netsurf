@@ -238,6 +238,76 @@ static size_t declaration_end(const char *text, size_t len, const char *ends)
 }
 
 /**
+ * A value with all closed that is open at its end (CSS Syntax 3, 5.4), so that
+ * what is written behind it is not in it
+ *
+ * \return for the caller to free, or NULL if a bracket closes none, which no
+ *         value may have, or there is no memory
+ */
+static char *close_value(const char *value, size_t len)
+{
+	/* A character opens one bracket at most; two for the end of a comment
+	 * or a quote and for an escape, and the zero */
+	char *text = malloc(2 * len + 8), *open = malloc(len + 1);
+	char quote = '\0';
+	size_t i, depth = 0;
+
+	if (text == NULL || open == NULL) {
+		free(text);
+		free(open);
+		return NULL;
+	}
+	memcpy(text, value, len);
+	for (i = 0; i < len; i++) {
+		char c = value[i];
+
+		if (c == '\\') {
+			if (++i < len)
+				continue;
+			/* Nothing is escaped: nothing in a string, else what
+			 * stands for a character that is not known */
+			len--;
+			if (quote == '\0') {
+				memcpy(text + len, "\xef\xbf\xbd", 3);
+				len += 3;
+			}
+			break;
+		} else if (quote != '\0') {
+			if (c == quote)
+				quote = '\0';
+		} else if (c == '"' || c == '\'') {
+			quote = c;
+		} else if (c == '(' || c == '[' || c == '{') {
+			open[depth++] = c == '(' ? ')' : c == '[' ? ']' : '}';
+		} else if (c == ')' || c == ']' || c == '}') {
+			if (depth == 0 || c != open[depth - 1]) {
+				free(text);
+				free(open);
+				return NULL;
+			}
+			depth--;
+		} else if (c == '/' && i + 1 < len && value[i + 1] == '*') {
+			for (i += 2; i + 1 < len && (value[i] != '*' ||
+					value[i + 1] != '/'); i++)
+				;
+			if (i + 1 >= len) {
+				text[len++] = '*';
+				text[len++] = '/';
+				break;
+			}
+			i++;
+		}
+	}
+	if (quote != '\0')
+		text[len++] = quote;
+	while (depth > 0)
+		text[len++] = open[--depth];
+	text[len] = '\0';
+	free(open);
+	return text;
+}
+
+/**
  * Take the escapes out of a name, in its place (CSS Syntax 3, 4.3.7)
  *
  * What takes their place is never longer.
@@ -287,7 +357,7 @@ bool nscss_block_set(struct nscss_block *block, const char *name,
 	css_stylesheet *sheet;
 	uint32_t property;
 	size_t name_len = strlen(name);
-	char *text, *escaped = NULL;
+	char *text, *escaped = NULL, *closed;
 
 	trim(&value, &len);
 	if (is_custom(name)) {
@@ -300,10 +370,16 @@ bool nscss_block_set(struct nscss_block *block, const char *name,
 	} else if (css_property_find(name, name_len, &property) != CSS_OK) {
 		return false;
 	}
-	/* The value must not be able to end the declaration */
-	text = declaration_end(value, len, "!;{}") != len ? NULL :
-			malloc(name_len + len + 2);
+	/* The value must not be able to end the declaration, nor to go on */
+	closed = declaration_end(value, len, "!;{}") != len ? NULL :
+			close_value(value, len);
+	if (closed != NULL) {
+		value = closed;
+		len = strlen(closed);
+	}
+	text = closed == NULL ? NULL : malloc(name_len + len + 2);
 	if (text == NULL) {
+		free(closed);
 		free(escaped);
 		return false;
 	}
@@ -314,14 +390,17 @@ bool nscss_block_set(struct nscss_block *block, const char *name,
 	sheet = nscss_create_inline_style((const uint8_t *) text,
 			name_len + 1 + len, "UTF-8", NULL, false);
 	free(text);
-	if (sheet == NULL)
+	if (sheet == NULL) {
+		free(closed);
 		return false;
+	}
 	if (property < css_longhand_count() || property == NSCSS_UNKNOWN) {
 		setting.text = value;
 		setting.len = len;
 	}
 	css_stylesheet_inline_declarations(sheet, set_one, &setting);
 	css_stylesheet_destroy(sheet);
+	free(closed);
 	return setting.any;
 }
 
@@ -384,7 +463,8 @@ void nscss_block_read(struct nscss_block *block, const char *text, size_t len)
 
 			while (k > 0 && is_space(value[k - 1]))
 				k--;
-			if (k > 0 && value[k - 1] == '!') {
+			/* not within a bracket that is open */
+			if (k > 0 && declaration_end(value, n, "!") == k - 1) {
 				important = true;
 				n = k - 1;
 				trim(&value, &n);
@@ -399,7 +479,8 @@ void nscss_block_read(struct nscss_block *block, const char *text, size_t len)
 			if (is_custom(name) == false && css_property_find(name,
 					name_len, &property) != CSS_OK)
 				put(block, NSCSS_UNKNOWN, name, NULL,
-						strndup(value, n), important);
+						close_value(value, n),
+						important);
 		}
 	}
 	block->reading = false;
