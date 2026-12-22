@@ -26,6 +26,7 @@
  */
 
 #include <string.h>
+#include <strings.h>
 #include <dom/dom.h>
 
 #include "utils/errors.h"
@@ -111,6 +112,7 @@ static const box_type box_map[] = {
 	BOX_INLINE_FLEX,     /* CSS_DISPLAY_INLINE_FLEX */
 	BOX_FLEX,            /* CSS_DISPLAY_GRID */
 	BOX_INLINE_FLEX,     /* CSS_DISPLAY_INLINE_GRID */
+	BOX_NONE,            /* CSS_DISPLAY_CONTENTS */
 };
 
 
@@ -163,20 +165,27 @@ box_extract_properties(dom_node *n, struct box_construct_props *props)
 		dom_node *current_node = n;
 		dom_node *parent_node = NULL;
 		struct box *parent_box;
-		dom_exception err;
 
 		/* Find ancestor node containing parent box */
 		while (true) {
-			err = dom_node_get_parent_node(current_node,
-					&parent_node);
-			if (err != DOM_NO_ERR || parent_node == NULL)
+			parent_node = dom_node_flat_parent(current_node);
+			if (parent_node == NULL)
 				break;
 
 			parent_box = box_for_node(parent_node);
 
+			if (props->parent_styles == NULL) {
+				/* that of "display: contents" has no box, but
+				 * is inherited from */
+				props->parent_styles = parent_box != NULL ?
+						parent_box->styles :
+						html_kept_style(parent_node);
+				if (props->parent_styles != NULL)
+					props->parent_style = props->
+						parent_styles->styles[
+						CSS_PSEUDO_ELEMENT_NONE];
+			}
 			if (parent_box != NULL) {
-				props->parent_style = parent_box->style;
-				props->parent_styles = parent_box->styles;
 				props->href = parent_box->href;
 				props->target = parent_box->target;
 				props->title = parent_box->title;
@@ -195,9 +204,8 @@ box_extract_properties(dom_node *n, struct box_construct_props *props)
 		while (true) {
 			struct box *b;
 
-			err = dom_node_get_parent_node(current_node,
-					&parent_node);
-			if (err != DOM_NO_ERR || parent_node == NULL) {
+			parent_node = dom_node_flat_parent(current_node);
+			if (parent_node == NULL) {
 				if (current_node != n)
 					dom_node_unref(current_node);
 				break;
@@ -502,6 +510,26 @@ static inline bool box__containing_block_is_flex(
 	       box__is_flex(props->containing_block);
 }
 
+/** Whether an element is laid out by other than its children */
+static bool is_replaced_element(dom_node *n)
+{
+	static const char * const names[] = {
+		"BR", "WBR", "METER", "PROGRESS", "CANVAS", "EMBED", "OBJECT",
+		"AUDIO", "IFRAME", "IMG", "VIDEO", "FRAME", "FRAMESET",
+		"INPUT", "TEXTAREA", "SELECT", "SVG"
+	};
+	dom_string *name = NULL;
+	bool found = false;
+	size_t i;
+
+	if (dom_node_get_node_name(n, &name) != DOM_NO_ERR || name == NULL)
+		return false;
+	for (i = 0; i < NOF_ELEMENTS(names) && found == false; i++)
+		found = strcasecmp(dom_string_data(name), names[i]) == 0;
+	dom_string_unref(name);
+	return found;
+}
+
 /**
  * Construct the box tree for an XML element.
  *
@@ -534,6 +562,18 @@ construct_element(struct box_construct_ctx *ctx,
 	styles = html_style_of(ctx->content, ctx->n, props.parent_styles);
 	if (styles == NULL)
 		return false;
+
+	if (props.node_is_root == false && ns_computed_display_static(
+			styles->styles[CSS_PSEUDO_ELEMENT_NONE]) ==
+			CSS_DISPLAY_CONTENTS) {
+		/* Its children are in the box that it would be in; what is
+		 * not laid out by its children is not there at all
+		 * (Display 3, 2.5 and appendix B) */
+		/** \todo its :before and :after */
+		css_select_results_destroy(styles);
+		*convert_children = is_replaced_element(ctx->n) == false;
+		return true;
+	}
 
 	/* Extract title attribute, if present */
 	err = dom_element_get_attribute(ctx->n, corestring_dom_title, &title0);
@@ -842,19 +882,18 @@ static void box_construct_element_after(dom_node *n, html_content *content)
 		/* Insert INLINE_END into containing block */
 		struct box *inline_end;
 		int *outer;
-		bool has_children;
-		dom_exception err;
+		dom_node *child;
 
 		/* the :after pseudo element, before the inline's end */
 		if (box->type == BOX_INLINE && !(box->flags & IS_REPLACED))
 			box_construct_generate(n, content, box,
 				box->styles->styles[CSS_PSEUDO_ELEMENT_AFTER]);
 
-		err = dom_node_has_child_nodes(n, &has_children);
-		if (err != DOM_NO_ERR)
-			return;
+		child = dom_node_flat_first_child(n);
+		if (child != NULL)
+			dom_node_unref(child);
 
-		if (has_children == false ||
+		if (child == NULL ||
 				(box->flags & CONVERT_CHILDREN) == 0) {
 			/* No children, or didn't want children converted */
 			return;
@@ -916,11 +955,11 @@ static dom_node *
 next_node(dom_node *n, dom_node *top, html_content *content,
 		bool convert_children)
 {
-	dom_node *next = NULL;
+	dom_node *next;
 
 	if (convert_children) {
-		if (dom_node_get_first_child(n, &next) == DOM_NO_ERR &&
-				next != NULL) {
+		next = dom_node_flat_first_child(n);
+		if (next != NULL) {
 			dom_node_unref(n);
 			return next;
 		}
@@ -932,14 +971,13 @@ next_node(dom_node *n, dom_node *top, html_content *content,
 		if (n == top)
 			break;
 
-		if (dom_node_get_next_sibling(n, &next) == DOM_NO_ERR &&
-				next != NULL) {
+		next = dom_node_flat_next_sibling(n);
+		if (next != NULL) {
 			dom_node_unref(n);
 			return next;
 		}
 
-		if (dom_node_get_parent_node(n, &next) != DOM_NO_ERR)
-			next = NULL;
+		next = dom_node_flat_parent(n);
 		dom_node_unref(n);
 		n = next;
 	}
@@ -1321,8 +1359,7 @@ nserror box_make_contents(struct box *box, html_content *c)
 	box_construct_generate(box->node, c, box,
 			box->styles->styles[CSS_PSEUDO_ELEMENT_BEFORE]);
 
-	if (dom_node_get_first_child(box->node, &first) != DOM_NO_ERR)
-		return NSERROR_DOM;
+	first = dom_node_flat_first_child(box->node);
 	if (first == NULL) {
 		box_construct_element_after(box->node, c);
 	} else {

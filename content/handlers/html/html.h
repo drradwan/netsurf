@@ -59,6 +59,8 @@ struct plot_font_style;
  */
 struct html_stylesheet {
 	struct dom_node *node; /**< dom node associated with sheet */
+	struct dom_shadow_root *root; /**< the shadow root it is for, or NULL;
+			without a reference: the sheet goes when node does */
 	struct hlcache_handle *sheet; /**< fetched, or NULL */
 	struct css_stylesheet *own; /**< from the text of the node, or NULL */
 	bool modified; /**< the text of the node is yet to be read */

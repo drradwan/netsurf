@@ -165,6 +165,8 @@ typedef struct html_content {
 	/** Nothing changed since the styles were selected that like elements
 	 * are given (css_select_ctx_forget_shared()) */
 	bool styles_shared;
+	uint32_t share_serial;	/**< Another one each time that is raised */
+	uint32_t shared_by_document;	/**< The one of select_ctx */
 	/** The boxes are yet to be laid out */
 	bool layout_wanted;
 	/** Boxes and controls that were replaced, to be freed */
@@ -179,8 +181,6 @@ typedef struct html_content {
 
 	/** The focused element, or NULL for the body */
 	dom_node *focus_node;
-	/** What the focus came from or goes to, while it moves (borrowed) */
-	dom_node *focus_related;
 	/** Whether the caret moves as part of a change of focus */
 	bool focus_moving;
 
@@ -245,6 +245,8 @@ typedef struct html_content {
 	struct html_font_fetch **font_fetches;
 	/**< Style selection context */
 	css_select_ctx *select_ctx;
+	/** Those of the shadow roots, see html/rebuild.c */
+	struct tree_styles *shadow_styles;
 	/**< Style selection media specification */
 	css_media media;
 	/** CSS length conversion context for document. */

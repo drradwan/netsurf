@@ -1083,6 +1083,9 @@ interface HTMLTemplateElement : HTMLElement {
   readonly attribute DocumentFragment content;
 };
 
+// its members are in qjsw_shadow.c
+interface HTMLSlotElement : HTMLElement {};
+
 typedef (CanvasRenderingContext2D or WebGLRenderingContext) RenderingContext;
 
 interface HTMLCanvasElement : HTMLElement {

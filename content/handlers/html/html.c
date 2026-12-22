@@ -146,6 +146,8 @@ bool fire_generic_dom_event(dom_string *type, dom_node *target,
 		dom_event_unref(evt);
 		return true;
 	}
+	/* what the user does comes out of a shadow tree, but change does not */
+	dom_event_set_composed(evt, type == corestring_dom_input);
 	NSLOG(netsurf, INFO, "Dispatching '%*s' against %p",
 	      (int)dom_string_length(type), dom_string_data(type), target);
 	result = fire_dom_event(evt, target);
@@ -595,6 +597,7 @@ html_create_html_data(html_content *c, const http_parameter *params)
 	c->stylesheet_count = 0;
 	c->stylesheets = NULL;
 	c->select_ctx = NULL;
+	c->shadow_styles = NULL;
 	c->media.type = CSS_MEDIA_SCREEN;
 	/* Media Queries 4, 6.1: bits of each colour; what we draw has 8 */
 	c->media.color = INTTOFIX(8);
@@ -677,6 +680,7 @@ html_create_html_data(html_content *c, const http_parameter *params)
 	parse_params.enable_script = c->enable_scripting;
 	parse_params.msg = NULL;
 	parse_params.script = html_process_script;
+	parse_params.shadow_roots = true;
 	parse_params.ctx = c;
 	parse_params.daf = html_dom_event_fetcher;
 
@@ -828,6 +832,7 @@ html_process_encoding_change(struct content *c,
 	parse_params.enable_script = html->enable_scripting;
 	parse_params.msg = NULL;
 	parse_params.script = html_process_script;
+	parse_params.shadow_roots = true;
 	parse_params.ctx = html;
 	parse_params.daf = html_dom_event_fetcher;
 
@@ -1602,6 +1607,7 @@ static void html_destroy(struct content *c)
 	}
 
 	/* Destroy selection context */
+	html_shadow_styles_free(html);
 	if (html->select_ctx != NULL) {
 		css_select_ctx_destroy(html->select_ctx);
 		html->select_ctx = NULL;

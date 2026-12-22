@@ -10,6 +10,7 @@ head { display: none; }
 
 /* What HTML does not render (HTML 15.3.1) */
 area, base, basefont, datalist, param, rp, template { display: none; }
+slot { display: contents; }
 [hidden]:not([hidden="until-found"]) { display: none; }
 dialog { display: block; margin: auto; border: solid; padding: 1em;
 	background: white; color: black; }

@@ -40,10 +40,13 @@ void html_css_fini(void);
  * create a new css selection context for an html content.
  *
  * \param c The html content to create css selction on.
+ * \param root       The shadow root whose elements it is for, or NULL for those
+ *                   of the document.
  * \param select_ctx A pointer to receive the new context.
  * \return NSERROR_OK on success and \a select_ctx updated else error code
  */
-nserror html_css_new_selection_context(struct html_content *c, css_select_ctx **select_ctx);
+nserror html_css_new_selection_context(struct html_content *c,
+		struct dom_shadow_root *root, css_select_ctx **select_ctx);
 
 /**
  * Initialise core stylesheets for a content

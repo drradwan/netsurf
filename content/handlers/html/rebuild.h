@@ -71,12 +71,15 @@ void html_text_changed(struct html_content *c, dom_node *text);
  * A stylesheet went, or came, or both
  *
  * The content's list has it already; both must still be there for the call.
+ *
+ * \param root  The shadow root it is for, or NULL for the document
  */
-void html_sheet_changed(struct html_content *c, const css_stylesheet *gone,
-		const css_stylesheet *came);
+void html_sheet_changed(struct html_content *c, struct dom_shadow_root *root,
+		const css_stylesheet *gone, const css_stylesheet *came);
 
 /** A rule was put into a stylesheet or is about to be taken out of it */
-void html_rule_changed(struct html_content *c, const char *text);
+void html_rule_changed(struct html_content *c, struct dom_shadow_root *root,
+		const char *text);
 
 /**
  * The computed styles of an element now, whether it is shown or not
@@ -86,6 +89,15 @@ void html_rule_changed(struct html_content *c, const char *text);
  */
 css_select_results *html_current_style(struct html_content *c,
 		dom_node *element);
+
+/** The styles an element was last given, without a reference, or NULL */
+css_select_results *html_kept_style(dom_node *n);
+
+/** An element got a shadow root */
+void html_shadow_attached(dom_node *host);
+
+/** Free the rules of shadow roots, which may outlive the content */
+void html_shadow_styles_free(struct html_content *c);
 
 /** Note that a rule counted what comes after an element, see node_count_siblings */
 void html_note_counted_after(dom_node *n);

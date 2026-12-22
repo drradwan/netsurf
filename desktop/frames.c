@@ -297,30 +297,16 @@ static void iframe_free(struct browser_window *window)
 }
 
 
-/** The node after one in tree order, referenced; the one given is unref'd */
+/** The node after one in tree order, with those in shadow roots; it has a
+ * reference, that of the one given is released */
 static dom_node *next_in_tree(dom_node *node)
 {
-	dom_node *next = NULL;
+	dom_node *next = dom_node_next_included(node, NULL);
 
-	if (dom_node_get_first_child(node, &next) == DOM_NO_ERR &&
-			next != NULL) {
-		dom_node_unref(node);
-		return next;
-	}
-	while (node != NULL) {
-		next = NULL;
-		if (dom_node_get_next_sibling(node, &next) == DOM_NO_ERR &&
-				next != NULL) {
-			dom_node_unref(node);
-			return next;
-		}
-		next = NULL;
-		if (dom_node_get_parent_node(node, &next) != DOM_NO_ERR)
-			next = NULL;
-		dom_node_unref(node);
-		node = next;
-	}
-	return NULL;
+	if (next != NULL)
+		dom_node_ref(next);
+	dom_node_unref(node);
+	return next;
 }
 
 

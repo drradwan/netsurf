@@ -270,6 +270,11 @@ interface DOMImplementation {
 interface DocumentFragment : Node {
 };
 
+// its members are in qjsw_shadow.c
+[Exposed=Window]
+interface ShadowRoot : DocumentFragment {
+};
+
 [Exposed=Window]
 interface DocumentType : Node {
   readonly attribute DOMString name;

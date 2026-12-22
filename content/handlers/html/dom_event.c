@@ -215,18 +215,8 @@ static bool html_process_inserted_link(html_content *c, dom_node *node)
 /* exported interface documented in html/dom_event.h */
 bool html_node_is_in_document(html_content *htmlc, dom_node *node)
 {
-	dom_node *parent;
-
-	dom_node_ref(node);
-	while (node != NULL && node != (dom_node *) htmlc->document) {
-		if (dom_node_get_parent_node(node, &parent) != DOM_NO_ERR)
-			parent = NULL;
-		dom_node_unref(node);
-		node = parent;
-	}
-	if (node != NULL)
-		dom_node_unref(node);
-	return node != NULL;
+	return htmlc->document != NULL && dom_node_includes(
+			(dom_node *) htmlc->document, node);
 }
 
 
@@ -532,6 +522,13 @@ static void html_process_inserted(html_content *htmlc, dom_node *node)
 		return;
 	}
 
+	/* What says something of the document says nothing in a shadow tree */
+	if ((tag_type == DOM_HTML_ELEMENT_TYPE_BASE ||
+			tag_type == DOM_HTML_ELEMENT_TYPE_META ||
+			tag_type == DOM_HTML_ELEMENT_TYPE_TITLE) &&
+			dom_node_containing_shadow_root(node) != NULL)
+		return;
+
 	switch (tag_type) {
 	case DOM_HTML_ELEMENT_TYPE_BASE:
 		html_process_inserted_base(htmlc, node);
@@ -797,12 +794,6 @@ dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
 	if (name != NULL)
 		tell_script(htmlc, &m);
 	html_attribute_changed(htmlc, (dom_node *) node, name, prev, next);
-	if (name != NULL) {
-		/* script that reacts to the change runs only now: it may
-		 * change the node, or this attribute, again */
-		m.kind = JS_MUTATION_ATTRIBUTE_HANDLED;
-		tell_script(htmlc, &m);
-	}
 
 	if (ns != NULL)
 		dom_string_unref(ns);
@@ -862,9 +853,27 @@ static void
 dom_default_action_finished_cb(struct dom_event *evt, void *pw)
 {
 	html_content *htmlc = pw;
+	dom_string *type = NULL;
 
 	if (htmlc->jsthread != NULL)
 		js_event_cleanup(htmlc->jsthread, evt);
+
+	if (dom_event_get_type(evt, &type) != DOM_NO_ERR || type == NULL)
+		return;
+	if (dom_string_isequal(type, corestring_dom_DOMSubtreeModified)) {
+		struct js_mutation m = { .kind = JS_MUTATION_OVER };
+		dom_event_target *node = NULL;
+
+		/* the last event of a change: script that reacts to it can
+		 * change the document from here on */
+		dom_event_get_target(evt, &node);
+		m.target = (dom_node *) node;
+		if (node != NULL) {
+			tell_script(htmlc, &m);
+			dom_node_unref(node);
+		}
+	}
+	dom_string_unref(type);
 }
 
 

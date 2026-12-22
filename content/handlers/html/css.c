@@ -389,7 +389,8 @@ html_convert_css_callback(hlcache_handle *css,
 	}
 
 	if (event->type == CONTENT_MSG_DONE)
-		html_sheet_changed(parent, NULL, nscss_get_stylesheet(css));
+		html_sheet_changed(parent, s->root, NULL,
+				nscss_get_stylesheet(css));
 
 	if (parent->converting == false && html_can_begin_conversion(parent)) {
 		html_begin_conversion(parent);
@@ -546,7 +547,8 @@ static bool comes_before(dom_node *node, dom_node *other)
 static struct html_stylesheet *add_sheet(html_content *c, dom_node *node)
 {
 	struct html_stylesheet *s;
-	unsigned int at = c->stylesheet_count;
+	struct dom_shadow_root *root = dom_node_containing_shadow_root(node);
+	unsigned int at = c->stylesheet_count, i;
 
 	s = realloc(c->stylesheets, sizeof(*s) * (at + 1));
 	if (s == NULL) {
@@ -555,13 +557,20 @@ static struct html_stylesheet *add_sheet(html_content *c, dom_node *node)
 	}
 	c->stylesheets = s;
 
-	while (at > STYLESHEET_START && comes_before(node, s[at - 1].node))
-		at--;
+	/* Only those of its own tree have an order with it */
+	for (i = c->stylesheet_count; i > STYLESHEET_START; i--) {
+		if (s[i - 1].root != root)
+			continue;
+		if (comes_before(node, s[i - 1].node) == false)
+			break;
+		at = i - 1;
+	}
 	memmove(&s[at + 1], &s[at], (c->stylesheet_count - at) * sizeof(*s));
 	c->stylesheet_count++;
 
 	memset(&s[at], 0, sizeof(*s));
 	s[at].node = dom_node_ref(node);
+	s[at].root = root;
 	s[at].serial = ++c->stylesheet_serial;
 	return &s[at];
 }
@@ -644,7 +653,8 @@ static void read_style(html_content *c, struct html_stylesheet *s)
 	}
 	free(type);
 
-	html_sheet_changed(c, html_css_sheet(&before), html_css_sheet(s));
+	html_sheet_changed(c, s->root, html_css_sheet(&before),
+			html_css_sheet(s));
 	release_sheet(c, &before);
 }
 
@@ -702,8 +712,8 @@ static void remove_sheet(html_content *c, unsigned int i)
 	memmove(&c->stylesheets[i], &c->stylesheets[i + 1],
 			(c->stylesheet_count - i) * sizeof(gone));
 
-	html_sheet_changed(c, gone.disabled ? NULL : html_css_sheet(&gone),
-			NULL);
+	html_sheet_changed(c, gone.root, gone.disabled ? NULL :
+			html_css_sheet(&gone), NULL);
 	release_sheet(c, &gone);
 	dom_node_unref(gone.node);
 
@@ -718,21 +728,10 @@ void html_css_node_removed(html_content *c, dom_node *node)
 	unsigned int i = STYLESHEET_START;
 
 	while (i < c->stylesheet_count) {
-		dom_node *n = dom_node_ref(c->stylesheets[i].node);
-
-		while (n != NULL && n != node) {
-			dom_node *parent = NULL;
-
-			dom_node_get_parent_node(n, &parent);
-			dom_node_unref(n);
-			n = parent;
-		}
-		if (n == NULL) {
-			i++;
-		} else {
-			dom_node_unref(n);
+		if (dom_node_includes(node, c->stylesheets[i].node))
 			remove_sheet(c, i);
-		}
+		else
+			i++;
 	}
 }
 
@@ -746,7 +745,8 @@ void html_css_set_disabled(html_content *c, struct html_stylesheet *s,
 	if (s->disabled == disabled)
 		return;
 	s->disabled = disabled;
-	html_sheet_changed(c, disabled ? sheet : NULL, disabled ? NULL : sheet);
+	html_sheet_changed(c, s->root, disabled ? sheet : NULL,
+			disabled ? NULL : sheet);
 }
 
 
@@ -985,7 +985,8 @@ nserror html_css_new_stylesheets(html_content *c)
 
 /* exported function documented in html/css.h */
 nserror
-html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
+html_css_new_selection_context(html_content *c, struct dom_shadow_root *root,
+		css_select_ctx **ret_select_ctx)
 {
 	uint32_t i;
 	css_error css_ret;
@@ -1011,7 +1012,9 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 		css_stylesheet *sheet = NULL;
 		css_origin origin = CSS_ORIGIN_AUTHOR;
 
-		if (hsheet->disabled)
+		/* The sheets of a tree are for that tree (CSS Scoping 3) */
+		if (hsheet->disabled || (i >= STYLESHEET_START &&
+				hsheet->root != root))
 			continue;
 
 		if (i < STYLESHEET_USER) {

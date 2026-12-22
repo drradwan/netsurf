@@ -205,8 +205,8 @@ enum js_mutation_kind {
 	JS_MUTATION_ATTRIBUTE,
 	JS_MUTATION_TEXT,
 	JS_MUTATION_DONE,	/**< All of one operation on target was told */
-	JS_MUTATION_ATTRIBUTE_HANDLED	/**< The page's own handling of an
-					 * ATTRIBUTE of target is done */
+	JS_MUTATION_OVER	/**< And script can change the document again:
+				 * until then that is refused */
 };
 
 struct js_mutation {

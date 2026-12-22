@@ -2052,6 +2052,15 @@ css_error node_is_lang(void *pw, void *node,
 		}
 
 		dom_element_parent_node((dom_element *) n, (struct dom_element **) &parent);
+		if (parent == NULL) {
+			struct dom_shadow_root *root =
+					dom_node_containing_shadow_root(n);
+
+			/* what is in a shadow tree has its host's language */
+			if (root != NULL)
+				parent = dom_node_ref(dom_shadow_root_host(
+						root));
+		}
 		dom_node_unref(n);
 		n = parent;
 	}

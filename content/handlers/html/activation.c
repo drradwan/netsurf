@@ -115,6 +115,19 @@ static dom_node *parent_of(dom_node *node)
 	return parent;
 }
 
+/** The node an event goes to after this one, with a reference */
+static dom_node *above(dom_node *node)
+{
+	dom_node *up = dom_node_assigned_slot(node);
+
+	if (up != NULL)
+		return dom_node_ref(up);
+	if (dom_node_as_shadow_root(node) != NULL)
+		return dom_node_ref(dom_shadow_root_host(
+				dom_node_as_shadow_root(node)));
+	return parent_of(node);
+}
+
 /** The next node in tree order below root; takes over the reference on node */
 static dom_node *next_below(dom_node *root, dom_node *node)
 {
@@ -156,26 +169,48 @@ static dom_node *root_of(dom_node *node)
 	return root;
 }
 
-static bool is_below(dom_node *ancestor, dom_node *node)
+/** Whether an event at a node goes by another, or is at it */
+static bool is_around(dom_node *around, dom_node *node)
 {
 	dom_node *n = dom_node_ref(node);
 
-	while (n != NULL && n != ancestor) {
-		dom_node *parent = parent_of(n);
+	while (n != NULL && n != around) {
+		dom_node *up = above(n);
 
 		dom_node_unref(n);
-		n = parent;
+		n = up;
 	}
 	if (n != NULL)
 		dom_node_unref(n);
 	return n != NULL;
 }
 
-/** The element with an id in a node's document, with a reference, or NULL */
+/** The element with an id in a node's tree, with a reference, or NULL */
 static dom_node *element_by_id(dom_node *node, dom_string *id)
 {
+	struct dom_shadow_root *root = dom_node_containing_shadow_root(node);
 	dom_document *doc = NULL;
 	dom_element *found = NULL;
+
+	if (root != NULL) {
+		dom_node *n = next_below((dom_node *) root,
+				dom_node_ref(root));
+
+		while (n != NULL) {
+			dom_string *other = tag_of(n) !=
+					DOM_HTML_ELEMENT_TYPE__UNKNOWN ?
+					attribute(n, "id") : NULL;
+			bool same = other != NULL &&
+					dom_string_isequal(other, id);
+
+			if (other != NULL)
+				dom_string_unref(other);
+			if (same)
+				break;
+			n = next_below((dom_node *) root, n);
+		}
+		return n;
+	}
 
 	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
 			doc == NULL)
@@ -447,9 +482,9 @@ static void fire_crossing(dom_node *node, dom_node *other, dom_string *type,
 {
 	dom_node *n = node != NULL ? dom_node_ref(node) : NULL;
 
-	while (n != NULL && (other == NULL || is_below(n, other) == false)) {
+	while (n != NULL && (other == NULL || is_around(n, other) == false)) {
 		dom_node_type kind;
-		dom_node *parent = parent_of(n);
+		dom_node *parent = above(n);
 
 		if (dom_node_get_node_type(n, &kind) == DOM_NO_ERR &&
 				kind == DOM_ELEMENT_NODE)
@@ -616,11 +651,8 @@ static void fire_focus(html_content *html, dom_node *node, const char *type,
 	}
 	if (evt != NULL && dom_ui_event_init(evt, name, bubbles, false, NULL,
 			0) == DOM_NO_ERR) {
-		dom_node *outer = html->focus_related;
-
-		html->focus_related = related;
+		dom_event_set_related(evt, (dom_event_target *) related);
 		dom_event_target_dispatch_event(node, evt, &go_on);
-		html->focus_related = outer;
 	}
 	if (evt != NULL)
 		dom_event_unref(evt);
@@ -734,7 +766,7 @@ static void focus_by_pointer(html_content *html, dom_node *node)
 	dom_node *n = dom_node_ref(node);
 
 	while (n != NULL && html_is_focusable(n) == false) {
-		dom_node *parent = parent_of(n);
+		dom_node *parent = above(n);
 
 		dom_node_unref(n);
 		n = parent;
@@ -948,7 +980,7 @@ static dom_node *activated_by(dom_node *node)
 			break;
 		}
 
-		parent = parent_of(n);
+		parent = above(n);
 		dom_node_unref(n);
 		n = parent;
 	}

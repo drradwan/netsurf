@@ -134,6 +134,114 @@ static dom_node *step_up(dom_node *n)
 	return parent;
 }
 
+/** The parent in the flat tree, taking over the reference to n */
+static dom_node *step_up_flat(dom_node *n)
+{
+	dom_node *parent = dom_node_flat_parent(n);
+
+	dom_node_unref(n);
+	return parent;
+}
+
+/* ── Rules by tree ────────────────────────────────────────────────────── */
+
+/**
+ * The rules for what is in a shadow root: those of the browser and the user,
+ * and of the sheets in it, but not of the sheets around it (CSS Scoping 3)
+ */
+struct tree_styles {
+	html_content *c;		/**< NULL once that is gone */
+	css_select_ctx *select_ctx;	/**< NULL to be made again */
+	uint32_t shared;		/**< c->share_serial, as of the last
+					 * time that like elements were
+					 * forgotten */
+	struct tree_styles *next, **at;	/**< In the list of the content */
+};
+
+static void tree_styles_handler(dom_node_operation operation, dom_string *key,
+		void *data, struct dom_node *src, struct dom_node *dst)
+{
+	struct tree_styles *t = data;
+
+	if (operation != DOM_NODE_DELETED || t == NULL)
+		return;
+	if (t->select_ctx != NULL)
+		css_select_ctx_destroy(t->select_ctx);
+	if (t->c != NULL) {
+		*t->at = t->next;
+		if (t->next != NULL)
+			t->next->at = t->at;
+	}
+	free(t);
+}
+
+static struct tree_styles *tree_styles_of(html_content *c,
+		struct dom_shadow_root *root, bool create)
+{
+	struct tree_styles *t = NULL;
+	void *old;
+
+	if (dom_node_get_user_data(root, corestring_dom___ns_key_node_style,
+			&t) != DOM_NO_ERR)
+		return NULL;
+	if (t != NULL && t->c == c)
+		return t;
+	if (t != NULL || create == false)
+		return NULL;	/* or of a page that is gone */
+
+	t = calloc(1, sizeof(*t));
+	if (t == NULL)
+		return NULL;
+	if (dom_node_set_user_data(root, corestring_dom___ns_key_node_style, t,
+			tree_styles_handler, &old) != DOM_NO_ERR) {
+		free(t);
+		return NULL;
+	}
+	t->c = c;
+	t->at = &c->shadow_styles;
+	t->next = c->shadow_styles;
+	if (t->next != NULL)
+		t->next->at = &t->next;
+	c->shadow_styles = t;
+	return t;
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_shadow_styles_free(html_content *c)
+{
+	while (c->shadow_styles != NULL) {
+		struct tree_styles *t = c->shadow_styles;
+
+		c->shadow_styles = t->next;
+		t->c = NULL;
+		if (t->select_ctx != NULL)
+			css_select_ctx_destroy(t->select_ctx);
+		t->select_ctx = NULL;
+	}
+}
+
+/** The rules that the elements of a node's tree are styled by */
+static css_select_ctx *select_ctx_of(html_content *c, dom_node *n,
+		uint32_t **shared)
+{
+	struct dom_shadow_root *root = dom_node_containing_shadow_root(n);
+	struct tree_styles *t = root != NULL ? tree_styles_of(c, root, true) :
+			NULL;
+
+	if (t != NULL && t->select_ctx == NULL &&
+			html_css_new_selection_context(c, root,
+					&t->select_ctx) != NSERROR_OK)
+		t->select_ctx = NULL;
+	if (t == NULL || t->select_ctx == NULL) {
+		if (shared != NULL)
+			*shared = &c->shared_by_document;
+		return c->select_ctx;
+	}
+	if (shared != NULL)
+		*shared = &t->shared;
+	return t->select_ctx;
+}
+
 /* ── Styles ───────────────────────────────────────────────────────────── */
 
 /** Interned styles are the same if they are at the same place */
@@ -176,8 +284,9 @@ static css_select_results *make_style(html_content *c, dom_node *n,
 	css_stylesheet *inline_style = NULL;
 	css_select_results *styles;
 	nscss_select_ctx ctx;
+	uint32_t *shared;
 
-	ctx.ctx = c->select_ctx;
+	ctx.ctx = select_ctx_of(c, n, &shared);
 	ctx.quirks = (c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
 	ctx.base_url = c->base_url;
 	ctx.universal = c->universal;
@@ -211,8 +320,12 @@ static css_select_results *make_style(html_content *c, dom_node *n,
 
 	if (c->styles_shared == false) {
 		/* Something changed since the last time */
-		css_select_ctx_forget_shared(c->select_ctx);
+		c->share_serial++;
 		c->styles_shared = true;
+	}
+	if (*shared != c->share_serial) {
+		css_select_ctx_forget_shared(ctx.ctx);
+		*shared = c->share_serial;
 	}
 	nscss_forget_node(n);
 	styles = nscss_get_style(&ctx, n, &c->media, &c->unit_len_ctx,
@@ -223,6 +336,7 @@ static css_select_results *make_style(html_content *c, dom_node *n,
 }
 
 static void note_change(html_content *c, dom_node *element, enum change change);
+static bool is_followed(html_content *c);
 
 /* exported interface documented in html/rebuild.h */
 css_select_results *html_style_of(html_content *c, dom_node *n,
@@ -292,6 +406,24 @@ css_select_results *html_style_of(html_content *c, dom_node *n,
 }
 
 /* exported interface documented in html/rebuild.h */
+css_select_results *html_kept_style(dom_node *n)
+{
+	struct node_style *ns = is_element(n) ? node_style(n, false) : NULL;
+
+	return ns != NULL ? ns->styles : NULL;
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_shadow_attached(dom_node *host)
+{
+	html_content *c = html_content_of_node(host);
+
+	/* what it shows now is in the root */
+	if (c != NULL && is_followed(c))
+		note_change(c, host, CHANGED_CONTENTS);
+}
+
+/* exported interface documented in html/rebuild.h */
 void html_note_counted_after(dom_node *n)
 {
 	struct node_style *ns = node_style(n, true);
@@ -352,19 +484,60 @@ static void note_change(html_content *c, dom_node *element, enum change change)
 	html_dom_changed(c);
 }
 
-static uint32_t scope_of(html_content *c, css_select_name_type type,
-		const char *name, size_t len)
+static uint32_t scope_of(html_content *c, dom_node *n,
+		css_select_name_type type, const char *name, size_t len)
 {
 	uint32_t scope = 0;
 	lwc_string *str;
 
 	if (lwc_intern_string(name, len, &str) != lwc_error_ok ||
-			css_select_ctx_name_scope(c->select_ctx, type, str,
-					&scope) != CSS_OK)
+			css_select_ctx_name_scope(select_ctx_of(c, n, NULL),
+					type, str, &scope) != CSS_OK)
 		scope = CSS_SCOPE_SELF | CSS_SCOPE_DESCENDANTS |
 				CSS_SCOPE_SIBLINGS;
 	lwc_string_unref(str);
 	return scope;
+}
+
+/** Note that the boxes in a node are to be made again; those in a shadow root
+ * are its host's */
+static void note_contents(html_content *c, dom_node *n)
+{
+	struct dom_shadow_root *root = dom_node_as_shadow_root(n);
+
+	if (root != NULL)
+		n = dom_shadow_root_host(root);
+	if (n != NULL && is_element(n))
+		note_change(c, n, CHANGED_CONTENTS);
+}
+
+/**
+ * Note that the nodes in the slots of a tree may be others
+ *
+ * \param n  A node in the tree
+ */
+static void note_slots(html_content *c, dom_node *n)
+{
+	struct dom_shadow_root *root = dom_node_containing_shadow_root(n);
+
+	if (root != NULL)
+		note_contents(c, (dom_node *) root);
+}
+
+/** Outdate all styles in a shadow root, whose rules are others now */
+static void outdate_tree(html_content *c, struct dom_shadow_root *root)
+{
+	struct tree_styles *t = tree_styles_of(c, root, false);
+
+	if (t != NULL && t->select_ctx != NULL) {
+		css_select_ctx_destroy(t->select_ctx);
+		t->select_ctx = NULL;
+	}
+	c->styles_shared = false;
+	if (is_followed(c)) {
+		outdate_children((dom_node *) root);
+		note_contents(c, (dom_node *) root);
+	}
 }
 
 /** Outdate the styles in scope of something of an element that changed */
@@ -384,8 +557,7 @@ static void outdate_scope(html_content *c, dom_node *element, uint32_t scope,
 		}
 		parent = step_up(dom_node_ref(element));
 		if (parent != NULL) {
-			if (is_element(parent))
-				note_change(c, parent, CHANGED_CONTENTS);
+			note_contents(c, parent);
 			dom_node_unref(parent);
 		}
 	}
@@ -417,7 +589,7 @@ static bool has_word(const char *words, size_t words_len, const char *word,
 }
 
 /** The scope of the classes in one list that are not in the other */
-static uint32_t scope_of_classes(html_content *c, dom_string *in,
+static uint32_t scope_of_classes(html_content *c, dom_node *n, dom_string *in,
 		dom_string *not_in)
 {
 	const char *words = in != NULL ? dom_string_data(in) : "";
@@ -435,14 +607,15 @@ static uint32_t scope_of_classes(html_content *c, dom_string *in,
 			i++;
 		if (i > start && has_word(others, others_len, words + start,
 				i - start) == false)
-			scope |= scope_of(c, CSS_NAME_CLASS, words + start,
+			scope |= scope_of(c, n, CSS_NAME_CLASS, words + start,
 					i - start);
 	}
 	return scope;
 }
 
 /** The pseudo classes that read an attribute */
-static uint32_t scope_of_pseudo(html_content *c, const char *attribute)
+static uint32_t scope_of_pseudo(html_content *c, dom_node *n,
+		const char *attribute)
 {
 	static const struct {
 		const char *attribute;
@@ -459,14 +632,14 @@ static uint32_t scope_of_pseudo(html_content *c, const char *attribute)
 
 	for (i = 0; i < NOF_ELEMENTS(reads); i++) {
 		if (strcasecmp(attribute, reads[i].attribute) == 0)
-			scope |= scope_of(c, CSS_NAME_PSEUDO_CLASS,
+			scope |= scope_of(c, n, CSS_NAME_PSEUDO_CLASS,
 					reads[i].pseudo,
 					strlen(reads[i].pseudo));
 	}
 	if (strcasecmp(attribute, "lang") == 0 ||
 			strcasecmp(attribute, "xml:lang") == 0) {
 		/* what is below inherits the language */
-		if (scope_of(c, CSS_NAME_PSEUDO_CLASS, "lang", 4) != 0)
+		if (scope_of(c, n, CSS_NAME_PSEUDO_CLASS, "lang", 4) != 0)
 			scope |= CSS_SCOPE_DESCENDANTS | CSS_SCOPE_SIBLINGS;
 	}
 	return scope;
@@ -492,7 +665,20 @@ void html_attribute_changed(html_content *c, dom_node *element,
 	uint32_t scope;
 
 	c->styles_shared = false;
-	if (is_followed(c) == false || node_style(element, false) == NULL)
+	if (is_followed(c) == false)
+		return;
+	if (name != NULL && strcmp(dom_string_data(name), "slot") == 0) {
+		dom_node *parent = step_up(dom_node_ref(element));
+
+		if (parent != NULL && dom_node_shadow_root(parent) != NULL)
+			note_contents(c, parent);
+		if (parent != NULL)
+			dom_node_unref(parent);
+	} else if (name != NULL && strcmp(dom_string_data(name), "name") == 0 &&
+			dom_html_is_slot(element)) {
+		note_slots(c, element);
+	}
+	if (node_style(element, false) == NULL)
 		return;
 	if (name == NULL) {
 		outdate_scope(c, element, CSS_SCOPE_DESCENDANTS |
@@ -501,12 +687,12 @@ void html_attribute_changed(html_content *c, dom_node *element,
 	}
 
 	attribute = dom_string_data(name);
-	scope = scope_of(c, CSS_NAME_ATTRIBUTE, attribute,
+	scope = scope_of(c, element, CSS_NAME_ATTRIBUTE, attribute,
 			dom_string_byte_length(name));
 
 	if (strcasecmp(attribute, "class") == 0) {
-		scope |= scope_of_classes(c, prev, next) |
-				scope_of_classes(c, next, prev);
+		scope |= scope_of_classes(c, element, prev, next) |
+				scope_of_classes(c, element, next, prev);
 		if (scope == 0)
 			return;
 		change = CHANGED_STYLE;
@@ -514,11 +700,11 @@ void html_attribute_changed(html_content *c, dom_node *element,
 		change = CHANGED_STYLE;
 	} else if (strcasecmp(attribute, "id") == 0) {
 		if (prev != NULL)
-			scope |= scope_of(c, CSS_NAME_ID,
+			scope |= scope_of(c, element, CSS_NAME_ID,
 					dom_string_data(prev),
 					dom_string_byte_length(prev));
 		if (next != NULL)
-			scope |= scope_of(c, CSS_NAME_ID,
+			scope |= scope_of(c, element, CSS_NAME_ID,
 					dom_string_data(next),
 					dom_string_byte_length(next));
 	} else if (strncasecmp(attribute, "data-", 5) == 0 ||
@@ -531,7 +717,7 @@ void html_attribute_changed(html_content *c, dom_node *element,
 			return;
 		change = CHANGED_STYLE;
 	} else {
-		scope |= scope_of_pseudo(c, attribute);
+		scope |= scope_of_pseudo(c, element, attribute);
 		if (hints_below(element))
 			scope |= CSS_SCOPE_DESCENDANTS;
 	}
@@ -546,7 +732,8 @@ void html_state_changed(html_content *c, dom_node *element, const char *pseudo)
 	c->styles_shared = false;
 	if (is_followed(c) == false)
 		return;
-	scope = scope_of(c, CSS_NAME_PSEUDO_CLASS, pseudo, strlen(pseudo));
+	scope = scope_of(c, element, CSS_NAME_PSEUDO_CLASS, pseudo,
+			strlen(pseudo));
 	if (scope != 0)
 		outdate_scope(c, element, scope, CHANGED_STYLE);
 }
@@ -554,13 +741,21 @@ void html_state_changed(html_content *c, dom_node *element, const char *pseudo)
 /** What is in an element changed: its boxes, and :empty */
 static void contents_changed(html_content *c, dom_node *parent)
 {
-	struct node_style *ns = node_style(parent, false);
+	struct node_style *ns;
 
+	if (dom_html_is_slot(parent))
+		note_slots(c, parent);	/* it may have been empty */
+	if (dom_node_as_shadow_root(parent) != NULL) {
+		note_contents(c, parent);
+		return;
+	}
+	ns = node_style(parent, false);
 	if (ns == NULL)
 		return;
 	if (ns->asked_empty)
 		outdate_scope(c, parent, CSS_SCOPE_DESCENDANTS |
-				scope_of(c, CSS_NAME_PSEUDO_CLASS, "empty", 5),
+				scope_of(c, parent, CSS_NAME_PSEUDO_CLASS,
+				"empty", 5),
 				CHANGED_BOX);
 	else
 		note_change(c, parent, CHANGED_CONTENTS);
@@ -581,7 +776,8 @@ void html_child_changed(html_content *c, dom_node *parent, dom_node *child,
 	c->styles_shared = false;
 	if (is_followed(c) == false)
 		return;
-	if (is_element(parent) == false) {
+	if (is_element(parent) == false &&
+			dom_node_as_shadow_root(parent) == NULL) {
 		if (parent != (dom_node *) c->document)
 			return;	/* a fragment */
 		/* another root element */
@@ -592,12 +788,21 @@ void html_child_changed(html_content *c, dom_node *parent, dom_node *child,
 	if (is_element(child)) {
 		if (inserted)
 			outdate(child, true);
-		if (node_style(parent, false) == NULL)
+		if (dom_node_containing_shadow_root(parent) != NULL) {
+			dom_node *slot = child;
+
+			while (slot != NULL && dom_html_is_slot(slot) == false)
+				slot = dom_node_next_included(slot, child);
+			if (slot != NULL)
+				note_slots(c, parent);
+		}
+		if (is_element(parent) && node_style(parent, false) == NULL)
 			return;
 
-		css_select_ctx_order_matters(c->select_ctx, &order_matters);
+		css_select_ctx_order_matters(select_ctx_of(c, parent, NULL),
+				&order_matters);
 		for (i = 0; i < NOF_ELEMENTS(counts_after); i++) {
-			if (scope_of(c, CSS_NAME_PSEUDO_CLASS, counts_after[i],
+			if (scope_of(c, parent, CSS_NAME_PSEUDO_CLASS, counts_after[i],
 					strlen(counts_after[i])) &
 					CSS_SCOPE_SIBLINGS)
 				beside = true;
@@ -642,7 +847,8 @@ void html_text_changed(html_content *c, dom_node *text)
 		return;
 	parent = step_up(dom_node_ref(text));
 	if (parent != NULL) {
-		if (is_element(parent))
+		if (is_element(parent) ||
+				dom_node_as_shadow_root(parent) != NULL)
 			contents_changed(c, parent);
 		dom_node_unref(parent);
 	}
@@ -658,7 +864,8 @@ static bool renew_select_ctx(html_content *c)
 {
 	STAGE(STYLE);
 	css_select_ctx *select_ctx;
-	nserror error = html_css_new_selection_context(c, &select_ctx);
+	nserror error = html_css_new_selection_context(c, NULL,
+			&select_ctx);
 
 	if (error != NSERROR_OK) {
 		NSLOG(netsurf, WARNING, "no CSS context: %d", error);
@@ -728,9 +935,13 @@ static void outdate_all_styled_by(html_content *c, const css_stylesheet *sheet)
 }
 
 /* exported interface documented in html/rebuild.h */
-void html_sheet_changed(html_content *c, const css_stylesheet *gone,
-		const css_stylesheet *came)
+void html_sheet_changed(html_content *c, struct dom_shadow_root *root,
+		const css_stylesheet *gone, const css_stylesheet *came)
 {
+	if (root != NULL) {
+		outdate_tree(c, root);
+		return;
+	}
 	if (is_followed(c) == false || (gone == NULL && came == NULL))
 		return;
 	if (gone != NULL)
@@ -741,12 +952,17 @@ void html_sheet_changed(html_content *c, const css_stylesheet *gone,
 }
 
 /* exported interface documented in html/rebuild.h */
-void html_rule_changed(html_content *c, const char *text)
+void html_rule_changed(html_content *c, struct dom_shadow_root *root,
+		const char *text)
 {
 	size_t len = strlen(text);
 	char *more;
 	bool any;
 
+	if (root != NULL) {
+		outdate_tree(c, root);
+		return;
+	}
 	if (is_followed(c) == false)
 		return;
 	/* The names in the selectors, which it finds when first asked, must be
@@ -809,9 +1025,9 @@ css_select_results *html_current_style(html_content *c, dom_node *element)
 	}
 	look_at_changed_rules(c);
 
-	if (dom_node_get_parent_node(element, &parent) != DOM_NO_ERR ||
-			parent == NULL)
-		return NULL;	/* not in the document */
+	parent = dom_node_flat_parent(element);
+	if (parent == NULL)
+		return NULL;	/* not in the document, or in no slot */
 	if (parent != (dom_node *) c->document) {
 		parent_style = is_element(parent) ? html_current_style(c,
 				parent) : NULL;
@@ -879,7 +1095,7 @@ static enum found find_container(html_content *c, dom_node *start,
 		if (*box == NULL && b != NULL && is_container(b) &&
 				ns != NULL && ns->outdated == false)
 			*box = b;
-		n = step_up(n);
+		n = step_up_flat(n);
 	}
 	if (n == NULL)
 		return NOT_SHOWN;	/* not in the document */
@@ -891,7 +1107,7 @@ static enum found find_container(html_content *c, dom_node *start,
 static bool style_differs(html_content *c, dom_node *element)
 {
 	struct node_style *ns = node_style(element, false);
-	dom_node *n = step_up(dom_node_ref(element));
+	dom_node *n = step_up_flat(dom_node_ref(element));
 	css_select_results *parent = NULL, *before, *after;
 	struct box *box;
 
@@ -910,7 +1126,7 @@ static bool style_differs(html_content *c, dom_node *element)
 			dom_node_unref(n);
 			return true;
 		}
-		n = step_up(n);
+		n = step_up_flat(n);
 	}
 	if (n == NULL)
 		return false;
@@ -934,9 +1150,8 @@ static void style_children(html_content *c, dom_node *element)
 {
 	css_select_results *parent = css_select_results_ref(
 			node_style(element, false)->styles);
-	dom_node *child = NULL;
+	dom_node *child = dom_node_flat_first_child(element), *next;
 
-	dom_node_get_first_child(element, &child);
 	while (child != NULL) {
 		struct node_style *ns = is_element(child) ?
 				node_style(child, false) : NULL;
@@ -950,7 +1165,9 @@ static void style_children(html_content *c, dom_node *element)
 			else
 				note_change(c, child, CHANGED_BOX);
 		}
-		child = step_next(child);
+		next = dom_node_flat_next_sibling(child);
+		dom_node_unref(child);
+		child = next;
 	}
 	css_select_results_destroy(parent);
 }
@@ -1006,7 +1223,7 @@ static bool find_containers(html_content *c, struct box ***boxes,
 		enum found what = NOT_SHOWN;
 
 		if (ns->changes & CHANGED_BOX) {
-			dom_node *above = step_up(dom_node_ref(element));
+			dom_node *above = step_up_flat(dom_node_ref(element));
 
 			if (above != NULL) {
 				what = find_container(c, above, &found[n]);
