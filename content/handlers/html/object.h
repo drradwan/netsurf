@@ -163,4 +163,9 @@ bool html_object_is_document(struct hlcache_handle *object);
 struct dom_document *html_object_get_document(struct dom_node *element,
 		struct nsurl *client);
 
+/**
+ * Lay the page out for the objects that came, now (also a scheduled callback)
+ */
+void html_object_layout(void *pw);
+
 #endif

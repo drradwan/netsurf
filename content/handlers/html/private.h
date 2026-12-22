@@ -456,6 +456,12 @@ void html_update_frame_size(html_content *htmlc);
  */
 void html_fire_load(html_content *htmlc);
 
+/**
+ * The same once the script or layout that runs is over: something that the load
+ * event waited for came or went.
+ */
+void html_fire_load_soon(html_content *htmlc);
+
 /** How many scripts are being fetched that need not run before the page shows */
 unsigned int html_script_count_late(const html_content *htmlc);
 

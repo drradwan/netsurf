@@ -281,12 +281,28 @@ void html_deferred_done(html_content *htmlc)
 	html_fire_load(htmlc);
 }
 
+/** html_fire_load() as a scheduled callback */
+static void fire_load(void *pw)
+{
+	html_fire_load(pw);
+}
+
+/* exported function documented in html/private.h */
+void html_fire_load_soon(html_content *htmlc)
+{
+	if (htmlc->load_fired == false)
+		guit->misc->schedule(0, fire_load, htmlc);
+}
+
 /* exported function documented in html/private.h */
 void html_fire_load(html_content *htmlc)
 {
+	/* late scripts, style sheets and objects are all active (HTML 13.2.7,
+	 * "spin the event loop until there is nothing that delays the load
+	 * event") */
 	if (htmlc->converting == false || htmlc->load_fired ||
 			htmlc->content_loaded == false || htmlc->aborted ||
-			html_script_count_late(htmlc) != 0)
+			htmlc->base.active != 0)
 		return;
 	/* the page's frames are made with its boxes, and it waits for them
 	 * (HTML, the iframe element: its navigation delays the load event) */
@@ -398,11 +414,13 @@ html_proceed_to_done(html_content *html)
 	case CONTENT_STATUS_READY:
 		if (html->base.active == 0 && html->has_deferred == false) {
 			content_set_done(&html->base);
+			html_fire_load_soon(html);
 			return NSERROR_OK;
 		}
 		break;
 	case CONTENT_STATUS_DONE:
-		/* fallthrough */
+		html_fire_load_soon(html);
+		return NSERROR_OK;
 	case CONTENT_STATUS_LOADING:
 		return NSERROR_OK;
 	default:
@@ -1358,7 +1376,12 @@ bool html_update_layout(html_content *htmlc)
 	if (htmlc->layout == NULL)
 		return false;
 
-	if (htmlc->layout_wanted) {
+	if (htmlc->layout_wanted && htmlc->had_initial_layout &&
+			(htmlc->base.status == CONTENT_STATUS_READY ||
+			htmlc->base.status == CONTENT_STATUS_DONE)) {
+		/* An object came, and its own layout is still to be */
+		html_object_layout(htmlc);
+	} else if (htmlc->layout_wanted) {
 		/* Not shown yet, so the window has not set these */
 		if (htmlc->base.available_width == 0) {
 			unsigned int w = 0, h = 0;
@@ -1526,6 +1549,7 @@ static void html_destroy(struct content *c)
 
 	html_rebuild_free(html);
 	guit->misc->schedule(-1, fire_resize, html);
+	guit->misc->schedule(-1, fire_load, html);
 
 	selection_destroy(html->sel);
 

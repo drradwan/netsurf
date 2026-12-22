@@ -213,10 +213,11 @@ html_object_nobox_callback(hlcache_handle *object,
 
 
 /** Lay the document out with the objects that arrived (scheduled callback) */
-static void html_object_layout(void *pw)
+void html_object_layout(void *pw)
 {
 	html_content *c = pw;
 
+	guit->misc->schedule(-1, html_object_layout, c);
 	if (c->base.status == CONTENT_STATUS_READY ||
 	    c->base.status == CONTENT_STATUS_DONE)
 		content__reformat(&c->base, false, c->base.available_width,
@@ -387,6 +388,9 @@ html_object_callback(hlcache_handle *object,
 
 			/* Adjust parent content for new object size */
 			html_object_done(box, object, o->background);
+			if (o->background == false &&
+					(box->flags & REPLACE_DIM) == 0)
+				c->layout_wanted = true;
 			/* A background has no say in the layout */
 			if (o->background == false && (c->base.status ==
 					CONTENT_STATUS_READY ||
@@ -400,6 +404,8 @@ html_object_callback(hlcache_handle *object,
 		html_object_will_tell(o, true);
 
 		html_object_done(box, object, o->background);
+		if (o->background == false && (box->flags & REPLACE_DIM) == 0)
+			c->layout_wanted = true;
 
 		if (c->base.status != CONTENT_STATUS_LOADING &&
 				box->flags & REPLACE_DIM) {
@@ -710,6 +716,10 @@ html_object_callback(hlcache_handle *object,
 	default:
 		break;
 	}
+
+	if (c->base.active == 0 && (event->type == CONTENT_MSG_DONE ||
+			event->type == CONTENT_MSG_ERROR))
+		html_fire_load_soon(c);
 
 	if (c->base.status == CONTENT_STATUS_READY &&
 	    c->base.active == 0 &&
