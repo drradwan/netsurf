@@ -881,6 +881,7 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 	bw->current_content = bw->loading_content;
 	bw->loading_content = NULL;
 	bw->cut_short = false;
+	bw->input_at = 0;	/* that was for the page before */
 
 	if (!bw->internal_nav) {
 		/* Transfer the fetch parameters */
@@ -4731,6 +4732,7 @@ browser_window_mouse_click(struct browser_window *bw,
 			   browser_mouse_state mouse,
 			   int x, int y)
 {
+	nsu_getmonotonic_ms(&browser_window_get_root(bw)->input_at);
 	browser_window_mouse_click_internal(bw,
 					    mouse,
 					    x / bw->scale,

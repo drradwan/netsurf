@@ -562,8 +562,11 @@ nserror browser_window_history_back(struct browser_window *bw, bool new_window)
 
 	if (new_window == false && browser_window_history_back_cancels(bw)) {
 		browser_window_stop(bw);
-		/* Its frames went when the new page was asked for */
+		/* Its frames went when the new page was asked for. The answer to
+		 * a form is not to be had again: it stays as it is. */
 		if (bw->history != NULL && bw->history->current != NULL &&
+				bw->current_parameters.post_urlenc == NULL &&
+				bw->current_parameters.post_multipart == NULL &&
 				(bw->cut_short || (content_get_type(
 				bw->current_content) == CONTENT_HTML &&
 				html_get_frameset(bw->current_content) !=

@@ -169,6 +169,8 @@ struct browser_window {
 	bool internal_nav;
 	/** current_content was stopped before all of it came */
 	bool cut_short;
+	/** When the user last clicked or pressed a key, in ms, of a root */
+	uint64_t input_at;
 
 	/** Fragment identifier for current_content. */
 	lwc_string *frag_id;

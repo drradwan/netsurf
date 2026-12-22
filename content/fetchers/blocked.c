@@ -102,6 +102,9 @@ static bool is_path_listed(uint64_t h, const char *path, size_t len)
 
 	/* make-blocklist.py takes no more: a long path is not looked up whole */
 	for (depth = 0; depth < 4 && start < len; depth++) {
+		/* servers take "//" for "/" */
+		while (start + 1 < len && path[start + 1] == '/')
+			start++;
 		for (end = start + 1; end < len && path[end] != '/'; end++)
 			;
 		h = hash(h, path + start, end - start);

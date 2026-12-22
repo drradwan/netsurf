@@ -29,6 +29,8 @@
 #include <string.h>
 #include <dom/dom.h>
 
+#include <nsutils/time.h>
+
 #include "utils/log.h"
 #include "utils/talloc.h"
 #include "utils/utf8.h"
@@ -116,6 +118,7 @@ bool browser_window_key_press(struct browser_window *bw, uint32_t key)
 	if (focus->current_content == NULL)
 		return false;
 
+	nsu_getmonotonic_ms(&browser_window_get_root(bw)->input_at);
 	return content_keypress(focus->current_content, key);
 }
 

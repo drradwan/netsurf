@@ -399,6 +399,7 @@ html_object_callback(hlcache_handle *object,
 	html_content *c = (html_content *) o->parent;
 	union content_msg_data changed;	/* what of it is to be drawn again */
 	bool early = false;
+	bool all = false;	/* of a background, wherever it shows */
 	int x, y;
 	struct box *box;
 
@@ -474,7 +475,7 @@ html_object_callback(hlcache_handle *object,
 
 		if (is_shown_early(o, object)) {
 			/* It has its place: only what it shows is new */
-			early = true;
+			early = all = true;
 			changed.redraw.x = changed.redraw.y = 0;
 			changed.redraw.width = content_get_width(object);
 			changed.redraw.height = content_get_height(object);
@@ -532,6 +533,7 @@ html_object_callback(hlcache_handle *object,
 		if (is_shown_early(o, object) == false) {
 			/* The first that is known of it is its size */
 			o->early = true;
+			all = true;
 			html_object_done(box, object, o->background);
 			if (o->background == false &&
 					(box->flags & REPLACE_DIM) == 0) {
@@ -572,7 +574,7 @@ redraw:
 
 				/* All of it, if it is shown more than once or at
 				 * another size, or for the first time */
-				if (event->type != CONTENT_MSG_REDRAW ||
+				if (all ||
 						css_computed_background_repeat(
 						box->style) !=
 						CSS_BACKGROUND_REPEAT_NO_REPEAT ||
