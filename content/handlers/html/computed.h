@@ -37,4 +37,8 @@ struct html_content;
 char *html_computed_value(struct html_content *c, dom_node *element,
 		css_pseudo_element pseudo, uint32_t property);
 
+/** The same for a custom property, whose name begins with "--" */
+char *html_computed_custom(struct html_content *c, dom_node *element,
+		const char *name);
+
 #endif

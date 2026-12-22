@@ -28,6 +28,9 @@ struct nscss_declaration {
 	uint32_t property;	/**< Of libcss, or NSCSS_UNKNOWN */
 	char *name;		/**< Of an unknown property, else NULL */
 	char *value;
+	char *as;		/**< If the value has var(): the property it is
+				 * for, which can be a shorthand of this one,
+				 * else NULL */
 	bool important;
 };
 #define NSCSS_UNKNOWN UINT32_MAX
@@ -54,7 +57,7 @@ bool nscss_block_set(struct nscss_block *block, const char *name,
 
 /** Add a declaration as libcss lists them, see css_declaration_fn */
 void nscss_block_add(struct nscss_block *block, uint32_t property,
-		const char *value, bool important);
+		const char *name, const char *value, bool important);
 
 /** Take a property or the properties of a shorthand out */
 bool nscss_block_remove(struct nscss_block *block, const char *name);

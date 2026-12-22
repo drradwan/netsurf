@@ -64,13 +64,14 @@ static void take_out(struct nscss_block *block, struct nscss_declaration *d)
 {
 	free(d->name);
 	free(d->value);
+	free(d->as);
 	block->n--;
 	memmove(d, d + 1, (block->n - (d - block->declarations)) * sizeof(*d));
 }
 
 /** Set a declaration, in its place if it is there; takes over the value */
 static void put(struct nscss_block *block, uint32_t property, const char *name,
-		char *value, bool important)
+		const char *as, char *value, bool important)
 {
 	struct nscss_declaration *d = find(block, property, name);
 
@@ -80,9 +81,18 @@ static void put(struct nscss_block *block, uint32_t property, const char *name,
 		free(value);
 		return;
 	}
+	if (d != NULL && d->as != NULL && (as == NULL ||
+			strcmp(as, d->as) != 0)) {
+		/* The shorthand it came from is still written, for the others
+		 * it sets: this one has to come after it */
+		take_out(block, d);
+		d = NULL;
+	}
 	if (d != NULL) {
 		free(d->value);
+		free(d->as);
 		d->value = value;
+		d->as = as != NULL ? strdup(as) : NULL;
 		d->important = important;
 		return;
 	}
@@ -96,16 +106,20 @@ static void put(struct nscss_block *block, uint32_t property, const char *name,
 	d->property = property;
 	d->name = property == NSCSS_UNKNOWN ? strdup(name) : NULL;
 	d->value = value;
+	d->as = as != NULL ? strdup(as) : NULL;
 	d->important = important;
 }
 
 /* exported interface documented in css/declaration.h */
 void nscss_block_add(struct nscss_block *block, uint32_t property,
-		const char *value, bool important)
+		const char *name, const char *value, bool important)
 {
+	bool custom = property == CSS_PROPERTY_CUSTOM;
+
 	/* A value that cannot be written is there, and empty */
-	put(block, property, NULL, strdup(value != NULL ? value : ""),
-			important);
+	put(block, custom ? NSCSS_UNKNOWN : property, custom ? name : NULL,
+			custom ? NULL : name, strdup(value != NULL ? value :
+			""), important);
 }
 
 /** The text of a value as it was given, with single spaces */
@@ -160,14 +174,20 @@ static bool is_word(const char *text, size_t len)
 	return len > 0;
 }
 
-static css_error set_one(void *pw, uint32_t property, const char *value,
-		bool important)
+static css_error set_one(void *pw, uint32_t property, const char *name,
+		const char *value, bool important)
 {
 	struct setting *s = pw;
 	char *text = NULL;
 
 	(void) important;	/* it is not part of what was parsed */
-	if (s->text != NULL && property != CSS_PROP_FONT_FAMILY) {
+	if (property == CSS_PROPERTY_CUSTOM) {
+		put(s->block, NSCSS_UNKNOWN, name, NULL, strndup(s->text,
+				s->len), s->important);
+		s->any = true;
+		return CSS_OK;
+	}
+	if (name == NULL && s->text != NULL && property != CSS_PROP_FONT_FAMILY) {
 		if (is_word(s->text, s->len))
 			text = squash(s->text, s->len, true);
 		else if (value == NULL || strncmp(value, "url(", 4) == 0 ||
@@ -176,7 +196,7 @@ static css_error set_one(void *pw, uint32_t property, const char *value,
 	}
 	if (text == NULL)
 		text = strdup(value != NULL ? value : "");
-	put(s->block, property, NULL, text, s->important);
+	put(s->block, property, NULL, name, text, s->important);
 	s->any = true;
 	return CSS_OK;
 }
@@ -226,12 +246,10 @@ bool nscss_block_set(struct nscss_block *block, const char *name,
 	char *text;
 
 	trim(&value, &len);
-	if (css_property_find(name, name_len, &property) != CSS_OK) {
-		if (is_custom(name) == false || len == 0)
-			return false;
-		put(block, NSCSS_UNKNOWN, name, strndup(value, len), important);
-		return true;
-	}
+	if (is_custom(name))
+		property = NSCSS_UNKNOWN;
+	else if (css_property_find(name, name_len, &property) != CSS_OK)
+		return false;
 	/* The value must not be able to end the declaration */
 	if (declaration_end(value, len, "!;{}") != len)
 		return false;
@@ -247,7 +265,7 @@ bool nscss_block_set(struct nscss_block *block, const char *name,
 	free(text);
 	if (sheet == NULL)
 		return false;
-	if (property < css_longhand_count()) {
+	if (property < css_longhand_count() || property == NSCSS_UNKNOWN) {
 		setting.text = value;
 		setting.len = len;
 	}
@@ -281,7 +299,7 @@ void nscss_block_read(struct nscss_block *block, const char *text, size_t len)
 		size_t whole = declaration_end(text, len, ";"), n = whole, name_len;
 		const char *one = skip_comments(text, &n), *value;
 		bool important = false;
-		char name[64];
+		char name[256];
 
 		text += whole < len ? whole + 1 : whole;
 		len -= whole < len ? whole + 1 : whole;
@@ -295,10 +313,12 @@ void nscss_block_read(struct nscss_block *block, const char *text, size_t len)
 		while (name_len > 0 && is_space(one[name_len - 1]))
 			name_len--;
 		trim(&value, &n);
-		if (name_len == 0 || name_len >= sizeof(name) || n == 0)
+		if (name_len == 0 || name_len >= sizeof(name))
 			continue;
 		memcpy(name, one, name_len);
 		name[name_len] = '\0';
+		if (n == 0 && is_custom(name) == false)
+			continue;
 
 		if (n >= 10 && strncasecmp(value + n - 9, "important", 9) ==
 				0) {
@@ -318,9 +338,9 @@ void nscss_block_read(struct nscss_block *block, const char *text, size_t len)
 			uint32_t property;
 
 			/* One that libcss knows had a value that is wrong */
-			if (css_property_find(name, name_len, &property) !=
-					CSS_OK)
-				put(block, NSCSS_UNKNOWN, name,
+			if (is_custom(name) == false && css_property_find(name,
+					name_len, &property) != CSS_OK)
+				put(block, NSCSS_UNKNOWN, name, NULL,
 						strndup(value, n), important);
 		}
 	}
@@ -368,6 +388,7 @@ static char *joined(const struct nscss_block *block, uint32_t property,
 	const uint8_t *longhands = NULL;
 	const char *values[16];
 	uint32_t i, n = css_property_longhands(property, &longhands);
+	const char *as = NULL;
 	bool first = false;
 
 	for (i = 0; i < n; i++) {
@@ -376,13 +397,20 @@ static char *joined(const struct nscss_block *block, uint32_t property,
 
 		if (d == NULL || (i > 0 && d->important != first))
 			return NULL;
+		if (i > 0 && (as == NULL) != (d->as == NULL))
+			return NULL;
 		first = d->important;
+		as = d->as;
+		if (as != NULL && strcmp(as, css_property_name(property)) != 0)
+			return NULL;	/* known to the shorthand only */
 		values[i] = d->value;
 	}
 	if (n == 0)
 		return NULL;
 	if (important != NULL)
 		*important = first;
+	if (as != NULL)
+		return strdup(values[0]);
 	return css_shorthand_text(property, values);
 }
 
@@ -450,6 +478,16 @@ char *nscss_block_text(const struct nscss_block *block)
 
 		if (written[i])
 			continue;
+		if (d->as != NULL) {
+			add_declaration(&t, d->as, d->value, d->important);
+			for (k = i; k < block->n; k++) {
+				const char *as = block->declarations[k].as;
+
+				written[k] |= as != NULL &&
+						strcmp(as, d->as) == 0;
+			}
+			continue;
+		}
 		/* In the shorthand with the most properties that says it */
 		for (s = css_longhand_count(); d->property != NSCSS_UNKNOWN &&
 				s < css_property_count() && value == NULL;

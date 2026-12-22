@@ -533,7 +533,7 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 
 	/* Select style for node */
 	error = css_select_style(ctx->ctx, n, unit_len_ctx, media, inline_style,
-			&selection_handler, ctx, &styles);
+			ctx->parent_custom, &selection_handler, ctx, &styles);
 
 	if (error != CSS_OK || styles == NULL) {
 		/* Failed selecting partial style -- bail out */
@@ -551,8 +551,8 @@ css_select_results *nscss_compose_again(nscss_select_ctx *ctx, dom_node *n,
 	void *data;
 
 	if (get_libcss_node_data(ctx, n, &data) != CSS_OK ||
-			css_select_results_from_node_data(data, &styles) !=
-			CSS_OK || styles == NULL)
+			css_select_results_from_node_data(data,
+			ctx->parent_custom, &styles) != CSS_OK || styles == NULL)
 		return NULL;
 
 	return nscss_compose(ctx, styles, unit_len_ctx);

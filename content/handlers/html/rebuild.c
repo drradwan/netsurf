@@ -52,13 +52,16 @@
 enum change {
 	CHANGED_STYLE    = 1 << 0,	/**< Its box, if its style differs */
 	CHANGED_BOX      = 1 << 1,
-	CHANGED_CONTENTS = 1 << 2	/**< The boxes of its children */
+	CHANGED_CONTENTS = 1 << 2,	/**< The boxes of its children */
+	CHANGED_CUSTOM   = 1 << 3	/**< Its custom properties, by which
+					 * the style of those below differs */
 };
 
 /** What an element keeps from one build of the boxes to the next */
 struct node_style {
 	css_select_results *styles;	/**< NULL until styled */
 	css_select_results *parent;	/**< What they were composed with */
+	css_custom_properties *inherited; /**< What they were selected with */
 	uint32_t generation;		/**< Of the stylesheets */
 	bool outdated;			/**< To be selected again */
 	bool outdated_below;		/**< And so for all below it */
@@ -78,6 +81,7 @@ static void node_style_handler(dom_node_operation operation, dom_string *key,
 		css_select_results_destroy(ns->styles);
 	if (ns->parent != NULL)
 		css_select_results_destroy(ns->parent);
+	css_custom_properties_unref(ns->inherited);
 	free(ns);
 }
 
@@ -181,6 +185,7 @@ static css_select_results *make_style(html_content *c, dom_node *n,
 	ctx.focus = c->focus_node;
 	ctx.parent_style = parent != NULL ?
 			parent->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL;
+	ctx.parent_custom = parent != NULL ? parent->custom : NULL;
 
 	if (select == false) {
 		styles = nscss_compose_again(&ctx, n, &c->unit_len_ctx);
@@ -217,20 +222,26 @@ static css_select_results *make_style(html_content *c, dom_node *n,
 	return styles;
 }
 
+static void note_change(html_content *c, dom_node *element, enum change change);
+
 /* exported interface documented in html/rebuild.h */
 css_select_results *html_style_of(html_content *c, dom_node *n,
 		css_select_results *parent)
 {
 	struct node_style *ns = node_style(n, true);
+	css_custom_properties *inherited = parent != NULL ? parent->custom :
+			NULL;
 	css_select_results *styles;
-	bool current;
+	bool current, inherits_other;
 
 	if (ns == NULL)
 		return NULL;
 
 	current = ns->styles != NULL && ns->outdated == false &&
 			ns->generation == c->style_generation;
-	if (current && same_styles(ns->parent, parent))
+	inherits_other = ns->styles != NULL && ns->inherited != inherited;
+	if (current && inherits_other == false &&
+			same_styles(ns->parent, parent))
 		return css_select_results_ref(ns->styles);
 
 	styles = make_style(c, n, parent, current == false);
@@ -244,15 +255,25 @@ css_select_results *html_style_of(html_content *c, dom_node *n,
 	if (ns->parent != NULL)
 		css_select_results_destroy(ns->parent);
 	ns->parent = parent != NULL ? css_select_results_ref(parent) : NULL;
+	css_custom_properties_unref(ns->inherited);
+	ns->inherited = css_custom_properties_ref(inherited);
 
-	if (same_styles(ns->styles, styles) == false && ns->changes != 0 &&
-			c->reflowing == false) {
+	if (same_styles(ns->styles, styles) == false && c->reflowing == false &&
+			(ns->changes != 0 || inherits_other)) {
 		/* Script asks while the box is still by the old style; what is
-		 * not listed itself is below or beside something that is */
-		ns->changes |= CHANGED_BOX;
+		 * not listed itself is below or beside something that is, but
+		 * not if only custom properties changed above it */
+		note_change(c, n, CHANGED_BOX);
 	}
+	if (ns->styles != NULL && ns->styles->custom != styles->custom &&
+			c->reflowing == false)
+		note_change(c, n, CHANGED_CUSTOM);
 	if (same_styles(ns->styles, styles)) {
 		/* The same object, so that it is seen to be the same */
+		css_custom_properties *custom = ns->styles->custom;
+
+		ns->styles->custom = styles->custom;
+		styles->custom = custom;
 		css_select_results_destroy(styles);
 	} else {
 		if (ns->styles != NULL)
@@ -666,10 +687,13 @@ static void outdate_styled_by(html_content *c, nscss_select_ctx *sheet,
 		outdate(element, false);
 		note_change(c, element, CHANGED_STYLE);
 	}
+	/* The root element is shown whatever its display is */
 	if (ns_computed_display_static(ns->styles->styles[
-			CSS_PSEUDO_ELEMENT_NONE]) == CSS_DISPLAY_NONE) {
-		/* Not to look at what nobody sees */
-		outdate(element, true);
+			CSS_PSEUDO_ELEMENT_NONE]) == CSS_DISPLAY_NONE &&
+			box_for_node(element) == NULL) {
+		/* Not to look at what nobody sees; but at the element itself
+		 * again, since the next rule may show it */
+		outdate_children(element);
 		return;
 	}
 
@@ -721,9 +745,14 @@ void html_rule_changed(html_content *c, const char *text)
 {
 	size_t len = strlen(text);
 	char *more;
+	bool any;
 
 	if (is_followed(c) == false)
 		return;
+	/* The names in the selectors, which it finds when first asked, must be
+	 * those from before the change: by them a class that goes until the
+	 * rules are looked at is known to have mattered */
+	css_select_ctx_order_matters(c->select_ctx, &any);
 	more = realloc(c->changed_rules, c->changed_rules_len + len + 1);
 	if (more == NULL) {
 		c->style_generation++;
@@ -896,6 +925,37 @@ static bool style_differs(html_content *c, dom_node *element)
 }
 
 /**
+ * Style the children of an element whose custom properties changed
+ *
+ * html_style_of() notes those whose box differs, and those whose own custom
+ * properties do, which come after it in the list.
+ */
+static void style_children(html_content *c, dom_node *element)
+{
+	css_select_results *parent = css_select_results_ref(
+			node_style(element, false)->styles);
+	dom_node *child = NULL;
+
+	dom_node_get_first_child(element, &child);
+	while (child != NULL) {
+		struct node_style *ns = is_element(child) ?
+				node_style(child, false) : NULL;
+
+		if (ns != NULL && ns->styles != NULL) {
+			css_select_results *styles = html_style_of(c, child,
+					parent);
+
+			if (styles != NULL)
+				css_select_results_destroy(styles);
+			else
+				note_change(c, child, CHANGED_BOX);
+		}
+		child = step_next(child);
+	}
+	css_select_results_destroy(parent);
+}
+
+/**
  * Find the boxes whose contents must be made again for the noted changes
  *
  * \param boxes  Updated with the boxes, none of them within another, each
@@ -915,17 +975,30 @@ static bool find_containers(html_content *c, struct box ***boxes,
 	*count = 0;
 	if (c->changed_count == 0)
 		return true;
+
+	/* The list can grow on the way */
+	for (i = 0; i < c->changed_count; i++) {
+		dom_node *element = c->changed[i];
+		struct node_style *ns = node_style(element, false);
+
+		if ((ns->changes & (CHANGED_BOX | CHANGED_CONTENTS)) == 0 &&
+				(ns->changes & CHANGED_STYLE)) {
+			bool differs = style_differs(c, element);
+
+			ns->changes &= CHANGED_CUSTOM;
+			if (differs)
+				ns->changes |= CHANGED_BOX;
+		}
+		if (ns->changes == CHANGED_CUSTOM) {
+			/* Noted again if it changes again */
+			ns->changes = 0;
+			if (ns->styles != NULL)
+				style_children(c, element);
+		}
+	}
 	found = malloc(2 * c->changed_count * sizeof(*found));
 	if (found == NULL)
 		return false;
-
-	for (i = 0; i < c->changed_count; i++) {
-		struct node_style *ns = node_style(c->changed[i], false);
-
-		if (ns->changes == CHANGED_STYLE)
-			ns->changes = style_differs(c, c->changed[i]) ?
-					CHANGED_BOX : 0;
-	}
 
 	for (i = 0; i < c->changed_count && all == false; i++) {
 		dom_node *element = c->changed[i];

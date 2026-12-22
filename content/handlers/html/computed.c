@@ -192,6 +192,22 @@ static char *computed_longhand(html_content *c, dom_node *element,
 }
 
 /* exported interface documented in html/computed.h */
+char *html_computed_custom(html_content *c, dom_node *element,
+		const char *name)
+{
+	css_select_results *styles;
+	char *text;
+
+	html_update_frame_size(c);
+	styles = html_current_style(c, element);
+	if (styles == NULL)
+		return NULL;
+	text = css_custom_property_text(styles->custom, name, strlen(name));
+	css_select_results_destroy(styles);
+	return text;
+}
+
+/* exported interface documented in html/computed.h */
 char *html_computed_value(html_content *c, dom_node *element,
 		css_pseudo_element pseudo, uint32_t property)
 {

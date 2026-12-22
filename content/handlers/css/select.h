@@ -39,6 +39,7 @@ typedef struct nscss_select_ctx
 	lwc_string *universal;
 	const css_computed_style *root_style;
 	const css_computed_style *parent_style;
+	css_custom_properties *parent_custom;	/**< Not owned */
 	dom_node *focus;	/**< The focused element, or NULL */
 	const dom_node *scope;	/**< What :scope is in a query */
 } nscss_select_ctx;
