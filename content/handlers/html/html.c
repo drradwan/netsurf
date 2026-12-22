@@ -31,6 +31,7 @@
 #include <nsutils/time.h>
 #include <dom/bindings/xml/xmlparser.h>
 
+#include "utils/url.h"
 #include "utils/utils.h"
 #include "utils/config.h"
 #include "utils/corestrings.h"
@@ -2501,13 +2502,27 @@ bool html_get_id_offset(hlcache_handle *h, lwc_string *frag_id, int *x, int *y)
 {
 	struct box *pos;
 	struct box *layout;
+	lwc_string *id;
+	char *text;
+	size_t len;
 
 	if (content_get_type(h) != CONTENT_HTML)
 		return false;
 
 	layout = html_get_box_tree(h);
 
-	if ((pos = box_find_by_id(layout, frag_id)) != 0) {
+	pos = box_find_by_id(layout, frag_id);
+	/* HTML 7.4.6.3: as it is written, else without the escapes */
+	if (pos == NULL && url_unescape(lwc_string_data(frag_id),
+			lwc_string_length(frag_id), &len, &text) ==
+			NSERROR_OK) {
+		if (lwc_intern_string(text, len, &id) == lwc_error_ok) {
+			pos = box_find_by_id(layout, id);
+			lwc_string_unref(id);
+		}
+		free(text);
+	}
+	if (pos != NULL) {
 		box_coords(pos, x, y);
 		return true;
 	}

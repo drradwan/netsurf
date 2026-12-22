@@ -70,6 +70,11 @@ struct history {
 	struct history_entry *start;
 	/** Current position in tree. */
 	struct history_entry *current;
+	/**
+	 * That of the page shown, or NULL. Going back or forward moves the
+	 * current one at once, although the page is only there later.
+	 */
+	struct history_entry *shown;
 	/** Width of layout. */
 	int width;
 	/** Height of layout. */

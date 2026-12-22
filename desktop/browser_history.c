@@ -156,6 +156,9 @@ browser_window_history__clone_entry(struct history *history,
 	if (history->current == entry) {
 		history->current = new_entry;
 	}
+	if (history->shown == entry) {
+		history->shown = new_entry;
+	}
 
 	return new_entry;
 }
@@ -414,6 +417,7 @@ browser_window_history_add(struct browser_window *bw,
 		history->start = entry;
 	}
 	history->current = entry;
+	history->shown = entry;
 
 	browser_window_history__layout(history);
 
@@ -434,21 +438,21 @@ nserror browser_window_history_update(struct browser_window *bw,
 
 	history = bw->history;
 
-	if ((history == NULL) || (history->current == NULL)) {
+	if ((history == NULL) || (history->shown == NULL)) {
 		return NSERROR_INVALID;
 	}
 
-	assert(history->current->page.url);
-	assert(history->current->page.title);
+	assert(history->shown->page.url);
+	assert(history->shown->page.title);
 
 	/* Come back to where script took the page */
 	address = js_page_address(html_page_thread(content));
 	if (address != NULL && nsurl_defragment(address, &url) == NSERROR_OK) {
-		nsurl_unref(history->current->page.url);
-		history->current->page.url = url;
-		if (history->current->page.frag_id != NULL)
-			lwc_string_unref(history->current->page.frag_id);
-		history->current->page.frag_id = nsurl_has_component(address,
+		nsurl_unref(history->shown->page.url);
+		history->shown->page.url = url;
+		if (history->shown->page.frag_id != NULL)
+			lwc_string_unref(history->shown->page.frag_id);
+		history->shown->page.frag_id = nsurl_has_component(address,
 				NSURL_FRAGMENT) ? nsurl_get_component(address,
 				NSURL_FRAGMENT) : NULL;
 	}
@@ -458,11 +462,11 @@ nserror browser_window_history_update(struct browser_window *bw,
 		return NSERROR_NOMEM;
 	}
 	NSLOG(netsurf, INFO, "Updating history entry for %s", title);
-	free(history->current->page.title);
-	history->current->page.title = title;
+	free(history->shown->page.title);
+	history->shown->page.title = title;
 
-	if (history->current->page.bitmap != NULL) {
-		guit->bitmap->render(history->current->page.bitmap, content);
+	if (history->shown->page.bitmap != NULL) {
+		guit->bitmap->render(history->shown->page.bitmap, content);
 	}
 
 	if ((bw->window != NULL) &&
@@ -477,13 +481,13 @@ nserror browser_window_history_update(struct browser_window *bw,
 			content_width = 1;
 		}
 		/* Successfully got scroll offsets, update the entry */
-		history->current->page.scroll_x = \
+		history->shown->page.scroll_x = \
 			(float)sx / (float)content_width;
-		history->current->page.scroll_y = \
+		history->shown->page.scroll_y = \
 			(float)sy / (float)content_height;
 		NSLOG(netsurf, INFO, "Updated scroll offsets to %g by %g",
-		      history->current->page.scroll_x,
-		      history->current->page.scroll_y);
+		      history->shown->page.scroll_x,
+		      history->shown->page.scroll_y);
 	}
 	return NSERROR_OK;
 }

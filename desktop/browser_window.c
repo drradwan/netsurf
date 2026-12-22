@@ -899,6 +899,8 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 	content_reformat(bw->current_content, false, width, height);
 
 	/* history */
+	if (bw->history != NULL && !bw->internal_nav)
+		bw->history->shown = bw->history->current;
 	if (bw->history_add && bw->history && !bw->internal_nav) {
 		nsurl *url = hlcache_handle_get_url(bw->current_content);
 
@@ -3422,6 +3424,7 @@ browser_window_navigate(struct browser_window *bw,
 			struct fetch_multipart_data *post_multipart,
 			hlcache_handle *parent)
 {
+	lwc_string *frag;
 	int depth = 0;
 	struct browser_window *cur;
 	uint32_t fetch_flags = 0;
@@ -3524,13 +3527,12 @@ browser_window_navigate(struct browser_window *bw,
 		return error;
 	}
 
-	lwc_string_unref(bw->frag_id);
-	bw->frag_id = nsurl_has_component(url, NSURL_FRAGMENT) ?
+	frag = nsurl_has_component(url, NSURL_FRAGMENT) ?
 			nsurl_get_component(url, NSURL_FRAGMENT) : NULL;
 
 	/* A fragment of the page that is there, or of the one that loads and
 	 * whose script goes there, is nothing to fetch */
-	if (bw->frag_id != NULL && fetch_is_post == false &&
+	if (frag != NULL && fetch_is_post == false &&
 			(flags & BW_NAVIGATE_RELOAD) == 0) {
 		hlcache_handle *page = bw->loading_content;
 		struct jsthread *thread = html_page_thread(page);
@@ -3544,12 +3546,21 @@ browser_window_navigate(struct browser_window *bw,
 			at = js_page_address(thread);
 			if (at == NULL && page != NULL)
 				at = hlcache_handle_get_url(page);
+			/* A page with script goes through its own entries by
+			 * itself, so that of the window is another page, as
+			 * the form before what it was answered with */
 			if (at == NULL || nsurl_compare(url, at,
-					NSURL_COMPLETE) == false)
+					NSURL_COMPLETE) == false ||
+					(thread != NULL && (flags &
+					BW_NAVIGATE_NO_TERMINAL_HISTORY_UPDATE)
+					!= 0))
 				page = NULL;
 		}
 		if (page != NULL) {
-			size_t len = lwc_string_length(bw->frag_id);
+			size_t len = lwc_string_length(frag);
+			lwc_string *loads = bw->frag_id;
+
+			bw->frag_id = frag;
 
 			if (js_page_address(thread) != NULL)
 				js_page_goes_to(thread, url, (flags &
@@ -3565,13 +3576,31 @@ browser_window_navigate(struct browser_window *bw,
 			if (page == bw->current_content) {
 				browser_window_update(bw, len == 0 ||
 						(len == 3 && strncasecmp(
-						lwc_string_data(bw->frag_id),
+						lwc_string_data(frag),
 						"top", 3) == 0));
 				browser_window_refresh_url_bar(bw);
 			}
+			/* The other is that of the page to come */
+			if (page == bw->current_content &&
+					bw->loading_content != NULL) {
+				bw->frag_id = loads;
+				loads = frag;
+			}
+			if (loads != NULL)
+				lwc_string_unref(loads);
 			return NSERROR_OK;
 		}
 	}
+
+	if (bw->frag_id != NULL)
+		lwc_string_unref(bw->frag_id);
+	bw->frag_id = frag;
+	/* Going back or forward has not come to its page: this starts from the
+	 * one that is there */
+	if ((flags & BW_NAVIGATE_NO_TERMINAL_HISTORY_UPDATE) == 0 &&
+			is_internal == false && bw->history != NULL &&
+			bw->history->shown != NULL)
+		bw->history->current = bw->history->shown;
 
 	browser_window_stop(bw);
 	browser_window_remove_caret(bw, false);
