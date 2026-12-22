@@ -96,6 +96,9 @@ css_select_results *html_kept_style(dom_node *n);
 /** An element got a shadow root */
 void html_shadow_attached(dom_node *host);
 
+/** Whether script defined a custom element, and it was upgraded */
+bool html_element_is_defined(dom_node *element);
+
 /** Free the rules of shadow roots, which may outlive the content */
 void html_shadow_styles_free(struct html_content *c);
 

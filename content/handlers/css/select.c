@@ -83,6 +83,7 @@ static css_error node_is_link(void *pw, void *node, bool *match);
 static css_error node_is_hover(void *pw, void *node, bool *match);
 static css_error node_is_active(void *pw, void *node, bool *match);
 static css_error node_is_focus(void *pw, void *node, bool *match);
+static css_error node_is_defined(void *pw, void *node, bool *match);
 static css_error node_is_enabled(void *pw, void *node, bool *match);
 static css_error node_is_disabled(void *pw, void *node, bool *match);
 static css_error node_is_checked(void *pw, void *node, bool *match);
@@ -138,6 +139,8 @@ static css_select_handler selection_handler = {
 	ua_default_for_property,
 	set_libcss_node_data,
 	get_libcss_node_data,
+	NULL,
+	node_is_defined,
 };
 
 /**
@@ -1813,6 +1816,21 @@ css_error node_is_focus(void *pw, void *node, bool *match)
 
 	*match = ctx->focus == node;
 
+	return CSS_OK;
+}
+
+/** Callback to determine if a node is defined: only a custom element, whose
+ * name has a hyphen, may not be yet */
+css_error node_is_defined(void *pw, void *node, bool *match)
+{
+	dom_string *name = NULL;
+
+	*match = true;
+	if (dom_node_get_node_name(node, &name) != DOM_NO_ERR || name == NULL)
+		return CSS_OK;
+	if (strchr(dom_string_data(name), '-') != NULL)
+		*match = html_element_is_defined(node);
+	dom_string_unref(name);
 	return CSS_OK;
 }
 

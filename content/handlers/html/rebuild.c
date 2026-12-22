@@ -36,6 +36,8 @@
 #include "desktop/scrollbar.h"
 #include "desktop/textarea.h"
 
+#include "javascript/js.h"
+
 #include "html/html.h"
 #include "html/private.h"
 #include "html/activation.h"
@@ -411,6 +413,15 @@ css_select_results *html_kept_style(dom_node *n)
 	struct node_style *ns = is_element(n) ? node_style(n, false) : NULL;
 
 	return ns != NULL ? ns->styles : NULL;
+}
+
+/* exported interface documented in html/rebuild.h */
+bool html_element_is_defined(dom_node *element)
+{
+	html_content *c = html_content_of_node(element);
+
+	return c != NULL && c->jsthread != NULL &&
+			js_element_is_defined(c->jsthread, element);
 }
 
 /* exported interface documented in html/rebuild.h */

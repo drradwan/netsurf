@@ -1705,3 +1705,8 @@ bool js_observes_changes(jsthread *thread)
 {
 	return false;
 }
+
+bool js_element_is_defined(jsthread *thread, struct dom_node *element)
+{
+	return false;
+}

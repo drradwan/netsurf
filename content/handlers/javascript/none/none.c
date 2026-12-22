@@ -117,3 +117,8 @@ bool js_module_run(jsthread *thread, unsigned int id)
 void js_module_import_map(jsthread *thread, const uint8_t *text, size_t len)
 {
 }
+
+bool js_element_is_defined(jsthread *thread, struct dom_node *element)
+{
+	return false;
+}

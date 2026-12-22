@@ -227,6 +227,9 @@ void js_document_changed(jsthread *thread, const struct js_mutation *mutation);
  */
 bool js_observes_changes(jsthread *thread);
 
+/** Whether a custom element was upgraded to what the page defined it as */
+bool js_element_is_defined(jsthread *thread, struct dom_node *element);
+
 /**
  * The document was laid out or scrolled, which script may observe
  *
