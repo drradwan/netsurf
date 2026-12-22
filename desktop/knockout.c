@@ -986,21 +986,16 @@ knockout_plot_group_opacity_start(const struct redraw_context *ctx,
 		const struct rect *area,
 		unsigned int opacity)
 {
-	nserror res;
-	nserror ffres;
-
 	if (real_plot.group_opacity_start == NULL) {
 		return NSERROR_NOT_IMPLEMENTED;
 	}
 
-	ffres = knockout_plot_flush(ctx);
-	res = real_plot.group_opacity_start(ctx, area, opacity);
-
-	/* return the first error */
-	if ((res != NSERROR_OK) && (ffres == NSERROR_OK)) {
-		ffres = res;
-	}
-	return ffres;
+	/* What was queued before is no part of the group. If some of that
+	 * could not be plotted, the group is started all the same: an error
+	 * from here would have it never ended, with everything after it
+	 * plotted into its layer */
+	knockout_plot_flush(ctx);
+	return real_plot.group_opacity_start(ctx, area, opacity);
 }
 
 
