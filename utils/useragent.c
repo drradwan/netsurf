@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "utils/config.h"
 #include "utils/utsname.h"
@@ -81,6 +82,38 @@ user_agent_string(void)
         if (core_user_agent_string == NULL)
                 user_agent_build_string();
 	return core_user_agent_string;
+}
+
+static bool test_run = false;
+
+/* Public API documented in useragent.h */
+void
+user_agent_test_run(bool on)
+{
+	test_run = on;
+}
+
+/** Whether a host is a domain or below it */
+static bool
+host_is_in(lwc_string *host, const char *domain)
+{
+	size_t len = lwc_string_length(host), end = strlen(domain);
+	const char *name = lwc_string_data(host);
+
+	return len >= end &&
+			strncasecmp(name + len - end, domain, end) == 0 &&
+			(len == end || name[len - end - 1] == '.');
+}
+
+/* Public API documented in useragent.h */
+const char *
+user_agent_for(lwc_string *host)
+{
+	/* the pictures of the first are at the second */
+	if (test_run && (host_is_in(host, "wikipedia.org") ||
+			host_is_in(host, "wikimedia.org")))
+		return "nsfbrowser-test/1.0";
+	return user_agent_string();
 }
 
 /* Public API documented in useragent.h */

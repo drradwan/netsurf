@@ -20,12 +20,26 @@
 #ifndef _NETSURF_UTILS_USERAGENT_H_
 #define _NETSURF_UTILS_USERAGENT_H_
 
+#include <stdbool.h>
+#include <libwapcaplet/libwapcaplet.h>
+
 /** Retrieve the core user agent for this release.
  *
  * The string returned can be relied upon to exist for the duration of
  * the execution of the program. There is no need to copy it.
  */
 const char * user_agent_string(void);
+
+/** Whether a test drives the browser, not a viewer: Wikimedia asks automatic
+ * clients to say so, and refuses those that call themselves a browser.
+ */
+void user_agent_test_run(bool on);
+
+/** The user agent to send to a host.
+ *
+ * It exists as long as that of \ref user_agent_string().
+ */
+const char * user_agent_for(lwc_string *host);
 
 /** Free any memory allocated for the user_agent_string
  *
