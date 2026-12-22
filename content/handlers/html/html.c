@@ -1306,11 +1306,8 @@ static void html_stop(struct content *c)
 }
 
 
-/**
- * Lay the boxes of a document out in a width
- */
-
-static void html_lay_out(html_content *htmlc, int width, int height)
+/* exported function documented in html/private.h */
+void html_lay_out(html_content *htmlc, int width, int height)
 {
 	struct content *c = &htmlc->base;
 	struct box *layout;
@@ -1378,17 +1375,22 @@ void html_update_frame_size(html_content *htmlc)
 /* exported function documented in html/private.h */
 bool html_update_layout(html_content *htmlc)
 {
+	bool laid_out;
+	int turns = 0;		/* see CONTAINER_TURNS */
+
 	if (htmlc->reflowing)
 		return false;
 	html_update_outer_layout(htmlc);
 	html_css_read_styles(htmlc);
 
+again:
 	if ((htmlc->layout == NULL || htmlc->dom_changed) &&
 			html_js_reflow(htmlc) != NSERROR_OK)
 		return false;
 	if (htmlc->layout == NULL)
 		return false;
 
+	laid_out = htmlc->layout_wanted;
 	if (htmlc->layout_wanted && htmlc->had_initial_layout &&
 			(htmlc->base.status == CONTENT_STATUS_READY ||
 			htmlc->base.status == CONTENT_STATUS_DONE)) {
@@ -1413,6 +1415,12 @@ bool html_update_layout(html_content *htmlc)
 					htmlc->base.available_height);
 		}
 	}
+	/* Styles by the size of containers: not yet shown, so that nothing else
+	 * sees to it */
+	if (laid_out && htmlc->containers != NULL &&
+			htmlc->settling == false &&
+			html_containers_resized(htmlc) && ++turns < 32)
+		goto again;
 	return true;
 }
 
@@ -1469,6 +1477,9 @@ static void html_reformat(struct content *c, int width, int height)
 		ms_interval = nsoption_uint(min_reflow_period) * 10;
 	}
 	c->reformat_time = ms_after + ms_interval;
+
+	if (htmlc->settling == false && html_containers_resized(htmlc))
+		html_js_reflow(htmlc);
 }
 
 
@@ -1643,6 +1654,7 @@ static void html_destroy(struct content *c)
 
 	/* Destroy selection context */
 	html_shadow_styles_free(html);
+	html_containers_free(html);
 	if (html->select_ctx != NULL) {
 		css_select_ctx_destroy(html->select_ctx);
 		html->select_ctx = NULL;

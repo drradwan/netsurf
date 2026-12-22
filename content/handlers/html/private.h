@@ -256,6 +256,11 @@ typedef struct html_content {
 	css_select_ctx *select_ctx;
 	/** Those of the shadow roots, see html/rebuild.c */
 	struct tree_styles *shadow_styles;
+	/** The elements whose size @container rules asked for, see
+	 * html/rebuild.c */
+	struct size_container *containers;
+	/** Their sizes are being brought in line with the styles */
+	bool settling;
 	/**< Style selection media specification */
 	css_media media;
 	/** CSS length conversion context for document. */
@@ -463,6 +468,9 @@ void html_fire_load(html_content *htmlc);
  * event waited for came or went.
  */
 void html_fire_load_soon(html_content *htmlc);
+
+/** Lay the boxes of a document out in a width, and tell no one */
+void html_lay_out(html_content *htmlc, int width, int height);
 
 /** One of the fetches that base.active counts ended, or is given up */
 void html_fetch_ended(html_content *htmlc);

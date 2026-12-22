@@ -114,6 +114,14 @@ const css_border_color_func border_color_funcs[4] = {
 	[LEFT]   = css_computed_border_left_color,
 };
 
+/** The size containment of a box (Containment 3, 3.1) */
+static uint8_t contained(const struct box *box)
+{
+	return box->style != NULL && box->object == NULL ?
+			css_computed_container_type(box->style) :
+			CSS_CONTAINER_TYPE_NORMAL;
+}
+
 /* forward declaration to break cycles */
 static void layout_minmax_block(
 		struct box *block,
@@ -1241,6 +1249,9 @@ static void layout_minmax_block(
 			layout_minmax_grid(block, content, &min, &max);
 			block->flags |= HAS_HEIGHT;
 		}
+		/* its contents have no say in its width */
+		if (contained(block) != CSS_CONTAINER_TYPE_NORMAL)
+			min = max = 0;
 	}
 
 	if (max < min) {
@@ -1420,6 +1431,14 @@ static bool has_least_height(const struct box *box)
 			&height, &unit) == CSS_MIN_HEIGHT_SET && height > 0;
 }
 
+/** Whether a block is a block formatting context of its own */
+static bool is_own_context(const struct box *box)
+{
+	return box_overflow_x(box) != CSS_OVERFLOW_VISIBLE ||
+			box_overflow_y(box) != CSS_OVERFLOW_VISIBLE ||
+			contained(box) != CSS_CONTAINER_TYPE_NORMAL;
+}
+
 /** Whether the margins in a block do not reach its own bottom margin */
 static bool closed_below(const struct box *box)
 {
@@ -1428,8 +1447,7 @@ static bool closed_below(const struct box *box)
 
 	return box->padding[BOTTOM] != 0 || box->border[BOTTOM].width != 0 ||
 			box->type != BOX_BLOCK ||
-			box_overflow_x(box) != CSS_OVERFLOW_VISIBLE ||
-			box_overflow_y(box) != CSS_OVERFLOW_VISIBLE ||
+			is_own_context(box) ||
 			(box->children == NULL && has_least_height(box)) ||
 			(box->style != NULL && css_computed_height(box->style,
 				&height, &unit) == CSS_HEIGHT_SET &&
@@ -1498,10 +1516,7 @@ layout_next_margin_block(
 					box->type == BOX_FLEX ||
 					box->border[TOP].width ||
 					box->padding[TOP] ||
-					box_overflow_x(box) !=
-					CSS_OVERFLOW_VISIBLE ||
-					box_overflow_y(box) !=
-					CSS_OVERFLOW_VISIBLE ||
+					is_own_context(box) ||
 					(box->type == BOX_INLINE_CONTAINER &&
 					!layout_margins_go_through(unit_len_ctx,
 						box))) {
@@ -1514,10 +1529,7 @@ layout_next_margin_block(
 		/* Find next box: not one in what is positioned */
 		if (box->type == BOX_BLOCK && !box->object && box->children &&
 				box->style && !lh__box_is_absolute(box) &&
-				box_overflow_x(box) ==
-				CSS_OVERFLOW_VISIBLE &&
-				box_overflow_y(box) ==
-				CSS_OVERFLOW_VISIBLE) {
+				is_own_context(box) == false) {
 			/* Down into children. */
 			box = box->children;
 			below++;
@@ -4487,9 +4499,7 @@ bool layout_block_context(
 		    box->type == BOX_BLOCK ||
 		    box->flags & IFRAME) {
 			if (lh__box_is_object(box) == false &&
-					box->style &&
-					(overflow_x != CSS_OVERFLOW_VISIBLE ||
-					 overflow_y != CSS_OVERFLOW_VISIBLE)) {
+					box->style && is_own_context(box)) {
 				/* box establishes new block formatting context
 				 * so available width may be diminished due to
 				 * floats. */
@@ -4609,8 +4619,7 @@ bool layout_block_context(
 		 * establishes a new block context. */
 		if (box->type == BOX_FLEX ||
 				(box->type == BOX_BLOCK && box->style &&
-				 (overflow_x != CSS_OVERFLOW_VISIBLE ||
-				  overflow_y != CSS_OVERFLOW_VISIBLE))) {
+				 is_own_context(box))) {
 
 			if (box->type == BOX_FLEX) {
 				if (!layout_flex(box, box->width, content)) {
@@ -4854,7 +4863,8 @@ bool layout_block_context(
 	}
 
 	if (block->height == AUTO) {
-		block->height = cy - block->padding[TOP];
+		block->height = contained(block) == CSS_CONTAINER_TYPE_SIZE ?
+				0 : cy - block->padding[TOP];
 		if (block->type == BOX_BLOCK)
 			layout_block_add_scrollbar(block, BOTTOM);
 	}

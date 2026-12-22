@@ -121,6 +121,25 @@ bool html_kept_answer(dom_node *n, const css_selector_list *list, bool *match);
 /** Keep it, to outdate the styles that depend on it once it is another */
 void html_note_answer(dom_node *n, css_selector_list *list, bool match);
 
+/**
+ * Find the container that an @container rule asks for an element, see
+ * node_container in css_select_handler. Its styles are outdated when that has
+ * another size after a layout.
+ */
+bool html_find_container(dom_node *n, bool itself, lwc_string *name,
+		uint32_t axes, css_container *container);
+
+/**
+ * Outdate the styles that depend on containers whose size is another one since
+ * the last layout
+ *
+ * \return whether there are any: the boxes are to be made and laid out again
+ */
+bool html_containers_resized(struct html_content *c);
+
+/** Forget them, which may outlive the content */
+void html_containers_free(struct html_content *c);
+
 /** Do not call back for changes any more */
 void html_cancel_rebuild(struct html_content *c);
 

@@ -65,6 +65,16 @@ struct has_answer {
 	bool match;
 };
 
+/** An element whose size @container rules asked for */
+struct size_container {
+	dom_node *node;			/**< Without a reference */
+	html_content *c;		/**< NULL once that is gone */
+	bool known;			/**< It is one, and laid out, with */
+	css_fixed width, height;	/**< this content box, in CSS px */
+	bool by_itself;			/**< For its own pseudo-elements */
+	struct size_container *next, **at; /**< In the list of the content */
+};
+
 /** What an element keeps from one build of the boxes to the next */
 struct node_style {
 	css_select_results *styles;	/**< NULL until styled */
@@ -79,6 +89,8 @@ struct node_style {
 	unsigned char changes;		/**< Of enum change, while listed */
 	unsigned int answer_count;
 	struct has_answer *answers;	/**< Not kept if to be asked again */
+	struct size_container *container; /**< NULL if nothing asked */
+	bool asked_itself;		/**< While its style was selected */
 };
 
 static void forget_answers(struct node_style *ns)
@@ -103,6 +115,18 @@ static void forget_dead_answers(struct node_style *ns)
 	ns->answer_count = n;
 }
 
+static void forget_container(struct size_container *k)
+{
+	if (k == NULL)
+		return;
+	if (k->c != NULL) {
+		*k->at = k->next;
+		if (k->next != NULL)
+			k->next->at = k->at;
+	}
+	free(k);
+}
+
 static void node_style_handler(dom_node_operation operation, dom_string *key,
 		void *data, struct dom_node *src, struct dom_node *dst)
 {
@@ -116,6 +140,7 @@ static void node_style_handler(dom_node_operation operation, dom_string *key,
 		css_select_results_destroy(ns->parent);
 	css_custom_properties_unref(ns->inherited);
 	forget_answers(ns);
+	forget_container(ns->container);
 	free(ns);
 }
 
@@ -290,6 +315,131 @@ css_select_ctx *html_shadow_select_ctx(dom_node *host)
 	return c == NULL || ctx == c->select_ctx ? NULL : ctx;
 }
 
+/* ── Containers (Containment 3) ───────────────────────────────────────── */
+
+/* Safety limit: how often the styles are made again for the sizes that came out.
+ * One container in another takes one more turn, pages nest a handful; it is
+ * reached, and logged, only if a size and a style contradict each other. Fails
+ * if smaller: those furthest in have styles for a size they had before. */
+#define CONTAINER_TURNS 32
+
+/** The container properties of an element */
+static uint8_t container_type(const css_select_results *styles,
+		lwc_string **names)
+{
+	const css_computed_style *style = styles != NULL ?
+			styles->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL;
+
+	*names = NULL;
+	if (style == NULL)
+		return CSS_CONTAINER_TYPE_NORMAL;
+	if (css_computed_container_name(style, names) !=
+			CSS_CONTAINER_NAME_SET)
+		*names = NULL;
+	return css_computed_container_type(style);
+}
+
+/** Whether what is in an element asks other containers by these styles */
+static bool other_container(const css_select_results *a,
+		const css_select_results *b)
+{
+	lwc_string *a_names, *b_names;
+	uint8_t a_type = container_type(a, &a_names);
+	uint8_t b_type = container_type(b, &b_names);
+
+	return a_type != b_type || a_names != b_names ||
+			/* its style is what em is */
+			a_type != CSS_CONTAINER_TYPE_NORMAL;
+}
+
+static bool has_name(lwc_string *names, lwc_string *name)
+{
+	const char *at, *end, *text = lwc_string_data(name);
+	size_t len = lwc_string_length(name);
+
+	if (names == NULL)
+		return false;
+	at = lwc_string_data(names);
+	end = at + lwc_string_length(names);
+	while (at < end) {
+		const char *space = memchr(at, ' ', end - at);
+
+		if (space == NULL)
+			space = end;
+		if ((size_t) (space - at) == len && memcmp(at, text, len) == 0)
+			return true;
+		at = space + 1;
+	}
+	return false;
+}
+
+/* exported interface documented in html/rebuild.h */
+bool html_find_container(dom_node *n, bool itself, lwc_string *name,
+		uint32_t axes, css_container *container)
+{
+	html_content *c = html_content_of_node(n);
+	struct node_style *ns;
+	struct size_container *k;
+
+	if (c == NULL)
+		return false;
+	if (itself && (ns = node_style(n, false)) != NULL)
+		ns->asked_itself = true;
+	n = itself ? dom_node_ref(n) : dom_node_flat_parent(n);
+	for (; n != NULL; n = step_up_flat(n)) {
+		lwc_string *names;
+		uint8_t type;
+
+		ns = is_element(n) ? node_style(n, false) : NULL;
+		if (ns == NULL)
+			continue;
+		type = container_type(ns->styles, &names);
+		if ((name == NULL || has_name(names, name)) && (axes == 0 ||
+				type == CSS_CONTAINER_TYPE_SIZE ||
+				(type == CSS_CONTAINER_TYPE_INLINE_SIZE &&
+				(axes & CSS_CONTAINER_BLOCK) == 0)))
+			break;
+	}
+	if (n == NULL)
+		return false;
+
+	container->style = ns->styles != NULL ?
+			ns->styles->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL;
+	k = ns->container;
+	if (axes != 0 && (k == NULL || k->c != c)) {
+		forget_container(k);
+		k = ns->container = calloc(1, sizeof(*k));
+		if (k != NULL) {
+			k->node = n;
+			k->c = c;
+			k->at = &c->containers;
+			k->next = c->containers;
+			if (k->next != NULL)
+				k->next->at = &k->next;
+			c->containers = k;
+		}
+	}
+	if (axes != 0 && k != NULL) {
+		k->by_itself |= itself;
+		container->known = k->known;
+		container->width = k->width;
+		container->height = k->height;
+	}
+	dom_node_unref(n);
+	return true;
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_containers_free(html_content *c)
+{
+	while (c->containers != NULL) {
+		struct size_container *k = c->containers;
+
+		c->containers = k->next;
+		k->c = NULL;
+	}
+}
+
 static bool same_styles(const css_select_results *a,
 		const css_select_results *b)
 {
@@ -381,6 +531,7 @@ static css_select_results *make_style(html_content *c, dom_node *n,
 }
 
 static void note_change(html_content *c, dom_node *element, enum change change);
+static void outdate_children(dom_node *n);
 static bool is_followed(html_content *c);
 
 /* exported interface documented in html/rebuild.h */
@@ -405,9 +556,28 @@ css_select_results *html_style_of(html_content *c, dom_node *n,
 
 	if (ns->generation != c->style_generation && ns->to_ask == false)
 		forget_answers(ns);	/* all below is styled again too */
+	ns->asked_itself = false;
 	styles = make_style(c, n, parent, current == false);
 	if (styles == NULL)
 		return NULL;
+	if (ns->asked_itself && other_container(ns->styles, styles) &&
+			same_styles(ns->styles, styles) == false) {
+		/* Its pseudo-elements asked it by what it was before */
+		css_select_results *old = ns->styles;
+
+		ns->styles = styles;
+		nscss_forget_node(n);
+		styles = make_style(c, n, parent, true);
+		if (styles == NULL)
+			styles = css_select_results_ref(ns->styles);
+		css_select_results_destroy(ns->styles);
+		ns->styles = old;
+	}
+	if (other_container(ns->styles, styles) &&
+			same_styles(ns->styles, styles) == false) {
+		c->styles_shared = false;
+		outdate_children(n);
+	}
 
 	if (ns->outdated_below)
 		outdate_children(n);
@@ -1291,6 +1461,9 @@ css_select_results *html_current_style(html_content *c, dom_node *element)
 	if (c->reflowing || (c->select_ctx == NULL &&
 			renew_select_ctx(c) == false))
 		return NULL;
+	/* The size of a container decides on styles: CSSOM View 4 */
+	if (c->containers != NULL && c->settling == false)
+		html_update_layout(c);
 	if (c->style_generation == 0) {
 		/* Nothing was ever styled */
 		c->style_generation++;
@@ -1431,13 +1604,19 @@ static void style_children(html_content *c, dom_node *element)
 				node_style(child, false) : NULL;
 
 		if (ns != NULL && ns->styles != NULL) {
-			css_select_results *styles = html_style_of(c, child,
-					parent);
+			css_select_results *old = css_select_results_ref(
+					ns->styles), *styles;
+			bool below = ns->outdated_below;
 
+			styles = html_style_of(c, child, parent);
+			if (same_styles(old, styles) == false)
+				note_change(c, child, CHANGED_BOX);
+			else if (below)
+				/* it is as it was, what is in it may not be */
+				note_change(c, child, CHANGED_CUSTOM);
 			if (styles != NULL)
 				css_select_results_destroy(styles);
-			else
-				note_change(c, child, CHANGED_BOX);
+			css_select_results_destroy(old);
 		}
 		next = dom_node_flat_next_sibling(child);
 		dom_node_unref(child);
@@ -1852,6 +2031,54 @@ static void check_rebuild(html_content *c)
 	free(want);
 }
 
+/* exported interface documented in html/rebuild.h */
+bool html_containers_resized(html_content *c)
+{
+	struct size_container *k;
+	bool any = false;
+
+	/* Until they are laid out the boxes have no size */
+	if (c->layout_wanted || c->layout == NULL)
+		return false;
+
+	for (k = c->containers; k != NULL; k = k->next) {
+		struct node_style *ns = node_style(k->node, false);
+		struct box *box = box_for_node(k->node);
+		css_fixed width = 0, height = 0;
+		lwc_string *names;
+		uint8_t type = container_type(ns->styles, &names);
+		/* Those that have no principal box, or one in a line, have no
+		 * size (Containment 3, 3.1) */
+		bool known = type != CSS_CONTAINER_TYPE_NORMAL &&
+				box != NULL && box->type != BOX_INLINE &&
+				box->width >= 0 && box->height >= 0;
+
+		if (known) {
+			width = css_unit_device2css_px(INTTOFIX(box->width),
+					c->unit_len_ctx.device_dpi);
+			if (type == CSS_CONTAINER_TYPE_SIZE)
+				height = css_unit_device2css_px(
+						INTTOFIX(box->height),
+						c->unit_len_ctx.device_dpi);
+		}
+		if (known == k->known && width == k->width &&
+				height == k->height)
+			continue;
+		k->known = known;
+		k->width = width;
+		k->height = height;
+		any = true;
+		c->styles_shared = false;
+		if (k->by_itself) {
+			outdate(k->node, false);
+			note_change(c, k->node, CHANGED_STYLE);
+		}
+		outdate_children(k->node);
+		note_change(c, k->node, CHANGED_CUSTOM);
+	}
+	return any;
+}
+
 /** Bring the boxes up to date (scheduled callback) */
 static void html_rebuild(void *pw)
 {
@@ -1880,8 +2107,8 @@ void html_cancel_rebuild(html_content *c)
 	guit->misc->schedule(-1, html_rebuild, c);
 }
 
-/* exported function documented in html/private.h */
-nserror html_js_reflow(html_content *c)
+/** Make the boxes again for what changed */
+static nserror reflow(html_content *c)
 {
 	static int check = -1;
 	bool shown = c->base.status == CONTENT_STATUS_READY ||
@@ -1962,6 +2189,10 @@ nserror html_js_reflow(html_content *c)
 
 	if (shown == false) {
 		c->layout_wanted = true;
+	} else if (c->base.locked) {
+		/* within a layout, for the size that a container got */
+		html_lay_out(c, c->base.available_width,
+				c->base.available_height);
 	} else if (c->had_initial_layout) {
 		content__reformat(&c->base, false, c->base.available_width,
 				c->base.available_height);
@@ -1998,7 +2229,34 @@ nserror html_js_reflow(html_content *c)
 	if (shown) {
 		html_focus_show(c);
 		/* The objects that were awaited may be gone */
-		html_proceed_to_done(c);
+		if (c->base.locked)
+			html_fire_load_soon(c);
+		else
+			html_proceed_to_done(c);
 	}
 	return NSERROR_OK;
 }
+/* exported function documented in html/private.h */
+nserror html_js_reflow(html_content *c)
+{
+	nserror error;
+	int turn;
+
+	if (c->settling)
+		return reflow(c);	/* by a layout below */
+	c->settling = true;
+	error = reflow(c);
+	for (turn = 0; error == NSERROR_OK && html_containers_resized(c);
+	     turn++) {
+		if (turn == CONTAINER_TURNS) {
+			NSLOG(netsurf, WARNING,
+					"containers do not settle in %d turns",
+					turn);
+			break;
+		}
+		error = reflow(c);
+	}
+	c->settling = false;
+	return error;
+}
+

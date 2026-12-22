@@ -93,6 +93,9 @@ static css_error style_kept_answer(void *pw, void *node,
 		const css_selector_list *list, bool *kept, bool *match);
 static css_error style_has_answer(void *pw, void *node,
 		css_selector_list *list, bool match);
+static css_error style_container(void *pw, void *node, bool itself,
+		lwc_string *name, uint32_t axes, bool *found,
+		css_container *container);
 static css_error node_is_enabled(void *pw, void *node, bool *match);
 static css_error node_is_disabled(void *pw, void *node, bool *match);
 static css_error node_is_checked(void *pw, void *node, bool *match);
@@ -156,6 +159,7 @@ static css_select_handler selection_handler = {
 	node_shadow_sheets,
 	style_kept_answer,
 	style_has_answer,
+	style_container,
 };
 
 /**
@@ -461,6 +465,7 @@ css_error nscss_query_match(nscss_query *query, dom_node *node,
 	query_handler.node_shadow_host = NULL;
 	query_handler.node_kept_answer = NULL;
 	query_handler.node_has_answer = NULL;
+	query_handler.node_container = NULL;
 	query->ctx.scope = scope;
 	query->ctx.focus = html_focus_in_document_of(node);
 
@@ -1669,6 +1674,14 @@ static css_error node_shadow_sheets(void *pw, void *node,
 		css_select_ctx **sheets)
 {
 	*sheets = html_shadow_select_ctx(node);
+	return CSS_OK;
+}
+
+static css_error style_container(void *pw, void *node, bool itself,
+		lwc_string *name, uint32_t axes, bool *found,
+		css_container *container)
+{
+	*found = html_find_container(node, itself, name, axes, container);
 	return CSS_OK;
 }
 
