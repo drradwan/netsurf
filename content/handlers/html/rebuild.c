@@ -95,7 +95,7 @@ static void forget_dead_answers(struct node_style *ns)
 	unsigned int i, n = 0;
 
 	for (i = 0; i < ns->answer_count; i++) {
-		if (css_selector_list_is_last_ref(ns->answers[i].list))
+		if (css_selector_list_is_gone(ns->answers[i].list))
 			css_selector_list_unref(ns->answers[i].list);
 		else
 			ns->answers[n++] = ns->answers[i];
@@ -519,12 +519,21 @@ void html_note_answer(dom_node *n, css_selector_list *list, bool match)
 {
 	struct node_style *ns = node_style(n, true);
 	html_content *c = html_content_of_node(n);
+	css_select_ctx *inner;
 	struct has_answer *more;
 	unsigned int i;
 
 	if (ns == NULL || c == NULL)
 		return;
 	c->has_answers = true;
+	inner = html_shadow_select_ctx(n);
+	if (inner != NULL) {
+		bool any = false, beside = false;
+
+		css_select_ctx_relative(inner, &any, &beside);
+		c->hosts_asked |= any;
+		c->beside_hosts |= any && beside;
+	}
 	for (i = 0; i < ns->answer_count; i++) {
 		if (ns->answers[i].list == list)
 			return;	/* it is to be asked: then this is seen */
@@ -615,7 +624,9 @@ static bool looked_at_by_has(html_content *c, dom_node *n, bool *beside)
 	if (c->has_answers == false)
 		return false;
 	css_select_ctx_relative(select_ctx_of(c, n, NULL), &any, beside);
-	return any;
+	/* which sheets ask it is not known here: a host above has its own */
+	*beside |= c->beside_hosts;
+	return any || c->hosts_asked;
 }
 
 /** A node changed: ask those above it, and those before these, again */
@@ -690,7 +701,7 @@ static uint32_t scope_of(html_content *c, dom_node *n,
 					type, str, &scope) != CSS_OK)
 		scope = CSS_SCOPE_SELF | CSS_SCOPE_DESCENDANTS |
 				CSS_SCOPE_SIBLINGS | CSS_SCOPE_RELATIVE;
-	if ((scope & CSS_SCOPE_RELATIVE) != 0)
+	if ((scope & CSS_SCOPE_RELATIVE) != 0 || c->hosts_asked)
 		ask_above(c, n);
 	if ((scope & CSS_SCOPE_RELATIVE_BELOW) != 0)
 		ask_around(c, n);

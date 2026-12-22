@@ -1410,6 +1410,16 @@ static bool layout_margins_go_through(const css_unit_ctx *unit_len_ctx,
 	return layout_has_no_line(unit_len_ctx, inline_container);
 }
 
+/** Whether a block has height even if all that is in it has none */
+static bool has_least_height(const struct box *box)
+{
+	css_fixed height = 0;
+	css_unit unit = CSS_UNIT_PX;
+
+	return box->style != NULL && css_computed_min_height(box->style,
+			&height, &unit) == CSS_MIN_HEIGHT_SET && height > 0;
+}
+
 /** Whether the margins in a block do not reach its own bottom margin */
 static bool closed_below(const struct box *box)
 {
@@ -1420,10 +1430,7 @@ static bool closed_below(const struct box *box)
 			box->type != BOX_BLOCK ||
 			box_overflow_x(box) != CSS_OVERFLOW_VISIBLE ||
 			box_overflow_y(box) != CSS_OVERFLOW_VISIBLE ||
-			(box->children == NULL && box->style != NULL &&
-				css_computed_min_height(
-				box->style, &height, &unit) ==
-				CSS_MIN_HEIGHT_SET && height > 0) ||
+			(box->children == NULL && has_least_height(box)) ||
 			(box->style != NULL && css_computed_height(box->style,
 				&height, &unit) == CSS_HEIGHT_SET &&
 				unit != CSS_UNIT_PCT && height > 0);
@@ -1449,6 +1456,9 @@ layout_next_margin_block(
 		int *max_pos_margin,
 		int *max_neg_margin)
 {
+	unsigned int below = 0;	/* levels gone down here: all that was passed
+				 * in the boxes there is without height */
+
 	assert(block != NULL);
 
 	while (box != NULL) {
@@ -1510,6 +1520,7 @@ layout_next_margin_block(
 				CSS_OVERFLOW_VISIBLE) {
 			/* Down into children. */
 			box = box->children;
+			below++;
 		} else {
 			if (!box->next) {
 				/* No more siblings:
@@ -1527,8 +1538,11 @@ layout_next_margin_block(
 
 					box = box->parent;
 					if (box != block &&
-							closed_below(box))
+							(closed_below(box) ||
+							(below > 0 &&
+							has_least_height(box))))
 						return box;
+					below -= below > 0;
 				} while (box != block && !box->next);
 
 				if (box == block) {
@@ -4335,6 +4349,7 @@ bool layout_block_context(
 	int lm, rm;
 	struct box *margin_collapse = NULL;
 	bool in_margin = false;
+	int had;
 	int above_pos = 0, above_neg = 0; /* of those not applied, the ones
 					   * above the current box */
 	struct shifts shifts = { NULL, 0, 0, NULL };
@@ -4773,6 +4788,7 @@ bool layout_block_context(
 				} else
 					cy += box->height -
 							(y - box->padding[TOP]);
+				had = box->height;
 
 				/* Apply any min-height and max-height to
 				 * boxes in normal flow */
@@ -4783,8 +4799,16 @@ bool layout_block_context(
 							box, NULL)) {
 					/* Height altered */
 					/* Set current cy */
-					cy += box->height -
-							(y - box->padding[TOP]);
+					cy += box->height - had;
+					if (box->height > had) {
+						/* Margins in it end in the
+						 * room there is now */
+						margin_collapse = NULL;
+						in_margin = false;
+						max_pos_margin = 0;
+						max_neg_margin = 0;
+						above_pos = above_neg = 0;
+					}
 				}
 
 				cy += box->padding[BOTTOM] +
