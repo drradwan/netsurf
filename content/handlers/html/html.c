@@ -550,8 +550,10 @@ void html_finish_conversion(html_content *htmlc)
 	html_autofocus(htmlc);
 	html_box_convert_done(htmlc, true);
 
-	/* A frame may have no size, so that it is never painted */
-	if (htmlc->bw == NULL || htmlc->bw->parent != NULL)
+	/* A frame may have no size, so that it is never painted; of a page of
+	 * frames only they are */
+	if (htmlc->bw == NULL || htmlc->bw->parent != NULL ||
+			htmlc->bw->children != NULL)
 		html_script_start_deferred(htmlc);
 }
 

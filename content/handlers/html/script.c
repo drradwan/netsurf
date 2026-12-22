@@ -153,8 +153,11 @@ static bool html_script_is_left(const struct html_script *s)
 		return false;
 	if (s->module != HTML_MODULE_NONE)
 		return s->module != HTML_MODULE_FAILED;
-	return s->data.handle != NULL && content_get_status(s->data.handle) !=
-			CONTENT_STATUS_ERROR;
+	/* While its answer has not begun it has no content, whose status would
+	 * be that of an error */
+	return s->data.handle != NULL && (hlcache_handle_get_content(
+			s->data.handle) == NULL || content_get_status(
+			s->data.handle) != CONTENT_STATUS_ERROR);
 }
 
 /** Whether a script has all it needs to run: its text, or a module script
