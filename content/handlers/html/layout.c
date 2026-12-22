@@ -4068,6 +4068,44 @@ layout_line(struct box *first,
 
 
 /**
+ * Whether nothing in an inline container makes a line, once it is laid out
+ *
+ * Inline boxes without text, margins, padding or borders do not; what floats
+ * or is positioned is not in the line (CSS 2.1 9.4.2).
+ */
+static bool layout_has_no_line(const struct box *inline_container)
+{
+	const struct box *c;
+
+	if (inline_container->parent->gadget != NULL)
+		return false;
+	for (c = inline_container->children; c != NULL; c = c->next) {
+		if (lh__box_is_float_box(c) || (c->type == BOX_TEXT &&
+				c->length == 0))
+			continue;
+		if (c->type == BOX_INLINE_BLOCK && c->style != NULL &&
+				(css_computed_position(c->style) ==
+					CSS_POSITION_ABSOLUTE ||
+				css_computed_position(c->style) ==
+					CSS_POSITION_FIXED))
+			continue;
+		if ((c->type != BOX_INLINE && c->type != BOX_INLINE_END) ||
+				c->text != NULL || c->gadget != NULL ||
+				lh__box_is_replace(c))
+			return false;
+		/* the end has the right side of its inline box */
+		if ((c->type == BOX_INLINE && (c->margin[LEFT] != 0 ||
+				c->padding[LEFT] != 0 ||
+				c->border[LEFT].width != 0)) ||
+				c->margin[RIGHT] != 0 ||
+				c->padding[RIGHT] != 0 ||
+				c->border[RIGHT].width != 0)
+			return false;
+	}
+	return true;
+}
+
+/**
  * Layout lines of text or inline boxes with floats.
  *
  * \param box inline container box
@@ -4136,6 +4174,8 @@ static bool layout_inline_container(struct box *inline_container, int width,
 		first_line = false;
 	}
 
+	if (has_text_children == false && layout_has_no_line(inline_container))
+		y = 0;
 	inline_container->width = maxwidth;
 	inline_container->height = y;
 
