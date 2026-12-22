@@ -756,6 +756,10 @@ construct_element(struct box_construct_ctx *ctx,
 				     convert_children) == false) {
 		return false;
 	}
+	/* what is replaced has no rows */
+	if (box->type == BOX_TABLE && (box->object != NULL || (box->flags &
+			(IFRAME | IS_REPLACED | REPLACE_DIM)) != 0))
+		box->type = BOX_BLOCK;
 	/* Controls are inline blocks to these, whatever their display */
 	if (box__containing_block_is_flex(&props)) {
 		if (box->type == BOX_INLINE_BLOCK)

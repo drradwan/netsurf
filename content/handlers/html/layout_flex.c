@@ -510,6 +510,35 @@ static void layout_flex__resolve_line(struct flex_ctx *ctx,
 	}
 }
 
+/** Whether the height that an item is stretched to is known before its own:
+ * then it is laid out once, or items in items would be twice as often with
+ * each level */
+static bool layout_flex__fills_line(const struct flex_ctx *ctx,
+		const struct flex_item_data *item)
+{
+	return ctx->wrap == CSS_FLEX_WRAP_NOWRAP &&
+			ctx->available_cross != AUTO &&
+			item->box->type != BOX_TABLE &&
+			layout_flex__is_stretched(ctx, item->box);
+}
+
+static bool layout_flex__item_of_height(struct flex_ctx *ctx,
+		const struct flex_item_data *item)
+{
+	struct box *b = item->box;
+	int height = layout_flex__clamp(ctx->available_cross -
+			lh__delta_outer_height(b), item->min_height,
+			item->max_height);
+	bool done;
+
+	b->height = height;
+	b->flags |= HEIGHT_GIVEN;
+	done = layout_item_box(b, b->width, height, ctx->content);
+	b->flags &= ~HEIGHT_GIVEN;
+	b->height = height;
+	return done;
+}
+
 /** Give the items of a line their main size, and find its cross size */
 static bool layout_flex__size_line(struct flex_ctx *ctx,
 		struct flex_line_data *line)
@@ -524,7 +553,10 @@ static bool layout_flex__size_line(struct flex_ctx *ctx,
 		if (ctx->horizontal) {
 			b->width = max(item->target_main_size -
 					lh__delta_outer_width(b), 0);
-			if (layout_flex__item(ctx, item, b->height) == false)
+			if (layout_flex__fills_line(ctx, item) ?
+					layout_flex__item_of_height(ctx, item)
+					== false : layout_flex__item(ctx, item,
+					b->height) == false)
 				return false;
 			size = b->height + lh__delta_outer_height(b);
 		} else {

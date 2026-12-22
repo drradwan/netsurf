@@ -89,6 +89,20 @@ static void forget_answers(struct node_style *ns)
 	ns->answers = NULL;
 }
 
+/** Those of rules that went, which nothing asks for any more */
+static void forget_dead_answers(struct node_style *ns)
+{
+	unsigned int i, n = 0;
+
+	for (i = 0; i < ns->answer_count; i++) {
+		if (css_selector_list_is_last_ref(ns->answers[i].list))
+			css_selector_list_unref(ns->answers[i].list);
+		else
+			ns->answers[n++] = ns->answers[i];
+	}
+	ns->answer_count = n;
+}
+
 static void node_style_handler(dom_node_operation operation, dom_string *key,
 		void *data, struct dom_node *src, struct dom_node *dst)
 {
@@ -504,15 +518,18 @@ bool html_kept_answer(dom_node *n, const css_selector_list *list, bool *match)
 void html_note_answer(dom_node *n, css_selector_list *list, bool match)
 {
 	struct node_style *ns = node_style(n, true);
+	html_content *c = html_content_of_node(n);
 	struct has_answer *more;
 	unsigned int i;
 
-	if (ns == NULL)
+	if (ns == NULL || c == NULL)
 		return;
+	c->has_answers = true;
 	for (i = 0; i < ns->answer_count; i++) {
 		if (ns->answers[i].list == list)
 			return;	/* it is to be asked: then this is seen */
 	}
+	forget_dead_answers(ns);
 	more = realloc(ns->answers, (ns->answer_count + 1) * sizeof(*more));
 	if (more == NULL)
 		return;
@@ -595,6 +612,8 @@ static bool looked_at_by_has(html_content *c, dom_node *n, bool *beside)
 	bool any = false;
 
 	*beside = false;
+	if (c->has_answers == false)
+		return false;
 	css_select_ctx_relative(select_ctx_of(c, n, NULL), &any, beside);
 	return any;
 }
@@ -623,6 +642,19 @@ static void ask_above(html_content *c, dom_node *n)
 		}
 		n = step_up(n);
 	}
+}
+
+/** Ask those below a node too, and beside it and below these */
+static void ask_around(html_content *c, dom_node *n)
+{
+	dom_node *top = step_up(dom_node_ref(n)), *next;
+
+	if (top == NULL)
+		return;
+	for (next = top; next != NULL; next = dom_node_next_included(next,
+			top))
+		ask_again(c, next);
+	dom_node_unref(top);
 }
 
 /** A child came or went */
@@ -660,6 +692,8 @@ static uint32_t scope_of(html_content *c, dom_node *n,
 				CSS_SCOPE_SIBLINGS | CSS_SCOPE_RELATIVE;
 	if ((scope & CSS_SCOPE_RELATIVE) != 0)
 		ask_above(c, n);
+	if ((scope & CSS_SCOPE_RELATIVE_BELOW) != 0)
+		ask_around(c, n);
 	scope &= CSS_SCOPE_SELF | CSS_SCOPE_DESCENDANTS | CSS_SCOPE_SIBLINGS;
 
 	/* the rules of its shadow root, by :host() */
@@ -1220,6 +1254,7 @@ static void ask_has_again(html_content *c)
 		unsigned int i;
 
 		ns->to_ask = false;
+		forget_dead_answers(ns);
 		ctx.ctx = select_ctx_of(c, n, NULL);
 		for (i = 0; i < ns->answer_count; i++) {
 			struct has_answer *answer = &ns->answers[i];

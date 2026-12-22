@@ -1418,7 +1418,12 @@ static bool closed_below(const struct box *box)
 
 	return box->padding[BOTTOM] != 0 || box->border[BOTTOM].width != 0 ||
 			box->type != BOX_BLOCK ||
+			box_overflow_x(box) != CSS_OVERFLOW_VISIBLE ||
 			box_overflow_y(box) != CSS_OVERFLOW_VISIBLE ||
+			(box->children == NULL && box->style != NULL &&
+				css_computed_min_height(
+				box->style, &height, &unit) ==
+				CSS_MIN_HEIGHT_SET && height > 0) ||
 			(box->style != NULL && css_computed_height(box->style,
 				&height, &unit) == CSS_HEIGHT_SET &&
 				unit != CSS_UNIT_PCT && height > 0);
@@ -1483,9 +1488,10 @@ layout_next_margin_block(
 					box->type == BOX_FLEX ||
 					box->border[TOP].width ||
 					box->padding[TOP] ||
-					(box->style &&
+					box_overflow_x(box) !=
+					CSS_OVERFLOW_VISIBLE ||
 					box_overflow_y(box) !=
-					CSS_OVERFLOW_VISIBLE) ||
+					CSS_OVERFLOW_VISIBLE ||
 					(box->type == BOX_INLINE_CONTAINER &&
 					!layout_margins_go_through(unit_len_ctx,
 						box))) {
@@ -1498,6 +1504,8 @@ layout_next_margin_block(
 		/* Find next box: not one in what is positioned */
 		if (box->type == BOX_BLOCK && !box->object && box->children &&
 				box->style && !lh__box_is_absolute(box) &&
+				box_overflow_x(box) ==
+				CSS_OVERFLOW_VISIBLE &&
 				box_overflow_y(box) ==
 				CSS_OVERFLOW_VISIBLE) {
 			/* Down into children. */
@@ -4158,41 +4166,50 @@ struct shifts {
 		int down;	/**< From where the margins began */
 	} *shift;
 	size_t n, size;
+	const struct box *open;	/**< Of the last: we are in it, and no margin
+				 * was applied there */
 };
 
 /** \param down  The margins above, with that of the box */
 static void shifts_add(struct shifts *s, struct box *box, int down)
 {
-	if ((box->parent->flags & SHIFTED) != 0) {
+	if (s->open != NULL) {
 		/* It stays in the corner of the one it is in, down which its
 		 * margins go too */
 		s->shift[s->n - 1].down = down;
-	} else {
-		if (down == 0)
-			return;
-		if (s->n == s->size) {
-			size_t size = s->size * 2 + 8;
-			struct shift *more = realloc(s->shift,
-					size * sizeof(*more));
-
-			if (more == NULL)
-				return;
-			s->shift = more;
-			s->size = size;
-		}
-		s->shift[s->n].box = box;
-		s->shift[s->n++].down = down;
+		return;
 	}
-	box->flags |= SHIFTED;
+	if (down == 0 && box->children == NULL)
+		return;
+	if (s->n == s->size) {
+		size_t size = s->size * 2 + 8;
+		struct shift *more = realloc(s->shift, size * sizeof(*more));
+
+		if (more == NULL)
+			return;
+		s->shift = more;
+		s->size = size;
+	}
+	s->shift[s->n].box = box;
+	s->shift[s->n++].down = down;
+	s->open = box;
 }
 
-/** Margins are applied to a box */
-static void shifts_end(struct shifts *s, const struct box *box)
+/** A box ends, whose bottom margin goes on */
+static void shifts_leave(struct shifts *s, const struct box *box, int down)
 {
-	/** \todo The place and height of what it is in, which has no height
-	 * but margins: an empty flex container in a block */
-	if ((box->parent->flags & SHIFTED) != 0)
+	if (box == s->open)
+		s->open = NULL;
+	else if (s->open != NULL)
+		s->shift[s->n - 1].down = down;
+}
+
+/** A margin is applied to a box: what it is in moved by that */
+static void shifts_end(struct shifts *s)
+{
+	if (s->open != NULL)
 		s->shift[s->n - 1].down = 0;
+	s->open = NULL;
 }
 
 /** Move them, and free the list */
@@ -4200,25 +4217,20 @@ static void shifts_apply(struct shifts *s)
 {
 	size_t i;
 
-	for (i = 0; i < s->n; i++) {
-		struct box *top = s->shift[i].box, *box = top;
-
-		top->y += s->shift[i].down;
-		while (box != NULL) {
-			struct box *next = (box->flags & SHIFTED) != 0 ?
-					box->children : NULL;
-
-			box->flags &= ~SHIFTED;
-			while (next == NULL && box != top) {
-				next = box->next;
-				box = box->parent;
-			}
-			box = next;
-		}
-	}
+	for (i = 0; i < s->n; i++)
+		s->shift[i].box->y += s->shift[i].down;
 	free(s->shift);
 	s->shift = NULL;
 	s->n = s->size = 0;
+}
+
+/** Whether a box is below another, both in a block */
+static bool is_in(const struct box *box, const struct box *top,
+		const struct box *block)
+{
+	while (box != NULL && box != top && box != block)
+		box = box->parent;
+	return box == top;
 }
 
 /** Collapse a margin with others */
@@ -4325,7 +4337,7 @@ bool layout_block_context(
 	bool in_margin = false;
 	int above_pos = 0, above_neg = 0; /* of those not applied, the ones
 					   * above the current box */
-	struct shifts shifts = { NULL, 0, 0 };
+	struct shifts shifts = { NULL, 0, 0, NULL };
 	css_fixed gadget_size;
 	css_unit gadget_unit; /* Checkbox / radio buttons */
 
@@ -4549,7 +4561,9 @@ bool layout_block_context(
 		     (box->type == BOX_INLINE_CONTAINER &&
 		      !layout_margins_go_through(&content->unit_len_ctx,
 				box)) ||
-		     margin_collapse == box) &&
+		     margin_collapse == box ||
+		     (box->type == BOX_BLOCK &&
+		      is_in(margin_collapse, box, block))) &&
 		    in_margin == true) {
 			/* Margin goes above this box. */
 			cy += max_pos_margin - max_neg_margin;
@@ -4561,7 +4575,7 @@ bool layout_block_context(
 		}
 
 		if (in_margin == false) {
-			shifts_end(&shifts, box);
+			shifts_end(&shifts);
 			above_pos = above_neg = 0;
 		} else if (box->type == BOX_BLOCK) {
 			add_margin(box->margin[TOP], &above_pos, &above_neg);
@@ -4692,6 +4706,10 @@ bool layout_block_context(
 			box->height = 0;
 			layout_block_add_scrollbar(box, BOTTOM);
 		}
+		if (box->type == BOX_BLOCK && box->object == NULL &&
+				box->style != NULL && !lh__box_is_absolute(box))
+			layout_apply_minmax_height(&content->unit_len_ctx, box,
+					NULL);
 
 		cy += box->height + box->padding[BOTTOM] +
 				box->border[BOTTOM].width;
@@ -4712,13 +4730,16 @@ bool layout_block_context(
 					margin_collapse = NULL;
 				}
 
-				/* Apply bottom margin */
-				if (max_pos_margin < box->margin[BOTTOM])
-					max_pos_margin = box->margin[BOTTOM];
-				else if (max_neg_margin < -box->margin[BOTTOM])
-					max_neg_margin = -box->margin[BOTTOM];
+				/* Apply bottom margin, unless it is among those
+				 * that were applied to a box around it */
+				if (margin_collapse == NULL || in_margin)
+					add_margin(box->margin[BOTTOM],
+							&max_pos_margin,
+							&max_neg_margin);
 				add_margin(box->margin[BOTTOM], &above_pos,
 						&above_neg);
+				shifts_leave(&shifts, box,
+						above_pos - above_neg);
 
 				box = box->parent;
 				if (box == block)
@@ -4730,7 +4751,8 @@ bool layout_block_context(
 					 * margins in it: they make it higher,
 					 * if its height is not given */
 					if (box->height == AUTO &&
-							box != margin_collapse) {
+							(in_margin || box !=
+							margin_collapse)) {
 						y += max_pos_margin -
 								max_neg_margin;
 						cy += max_pos_margin -
@@ -4785,11 +4807,11 @@ bool layout_block_context(
 			margin_collapse = NULL;
 		}
 
-		if (max_pos_margin < box->margin[BOTTOM])
-			max_pos_margin = box->margin[BOTTOM];
-		else if (max_neg_margin < -box->margin[BOTTOM])
-			max_neg_margin = -box->margin[BOTTOM];
+		if (margin_collapse == NULL || in_margin)
+			add_margin(box->margin[BOTTOM], &max_pos_margin,
+					&max_neg_margin);
 		add_margin(box->margin[BOTTOM], &above_pos, &above_neg);
+		shifts_leave(&shifts, box, above_pos - above_neg);
 
 		box = box->next;
 		box->y = y;

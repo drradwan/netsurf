@@ -99,7 +99,6 @@ typedef enum {
 	TABLE_CAPTION = 1 << 18,	/* a block of display: table-caption; in a
 				 * table, after its row groups (box_normalise) */
 	IS_BODY     = 1 << 19,	/* of <body>: see box_overflow_x() */
-	SHIFTED     = 1 << 20,	/* in struct shifts, while laid out */
 	HEIGHT_GIVEN = 1 << 21	/* by a flex container, while laid out */
 } box_flags;
 

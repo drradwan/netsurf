@@ -239,6 +239,7 @@ typedef struct html_content {
 	/** Elements whose :has() may be another now, see html/rebuild.c */
 	dom_node **to_ask;
 	unsigned int to_ask_count, to_ask_size;
+	bool has_answers;	/**< Some element was asked */
 	/** Number of entries in stylesheet_content. */
 	unsigned int stylesheet_count;
 	/** Stylesheets. Each may be NULL. */
