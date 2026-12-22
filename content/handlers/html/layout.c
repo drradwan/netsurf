@@ -5489,6 +5489,7 @@ layout_absolute(struct box *box,
 	int top, right, bottom, left;
 	int width, height, max_width, min_width, max_height, min_height;
 	int given = AUTO;	/* the height by top and bottom */
+	bool limited = false;	/* that is by min-height or max-height */
 	int *margin = box->margin;
 	int *padding = box->padding;
 	struct box_border *border = box->border;
@@ -5549,9 +5550,17 @@ layout_absolute(struct box *box,
 				(margin[BOTTOM] == AUTO ? 0 : margin[BOTTOM]) -
 				border[TOP].width - padding[TOP] -
 				padding[BOTTOM] - border[BOTTOM].width;
+		space = given;
+		if (max_height >= 0)
+			layout_handle_box_sizing(&content->unit_len_ctx, box,
+					available_width, false, &max_height);
+		if (min_height > 0)
+			layout_handle_box_sizing(&content->unit_len_ctx, box,
+					available_width, false, &min_height);
 		if (max_height >= 0 && given > max_height)
 			given = max_height;
 		given = max(given, max(min_height, 0));
+		limited = given != space;
 	}
 
 	/* 10.3.7 */
@@ -5740,6 +5749,12 @@ layout_absolute(struct box *box,
 		/** \todo inline ancestors */
 	}
 	box->width = width;
+	if (given != AUTO && box->type == BOX_BLOCK) {
+		/* before the contents, whose height is by what it leaves */
+		space = padding[BOTTOM];
+		layout_block_add_scrollbar(box, BOTTOM);
+		given = max(given - (padding[BOTTOM] - space), 0);
+	}
 	box->height = given != AUTO ? given : height;
 
 	if (given != AUTO)
@@ -5767,6 +5782,9 @@ layout_absolute(struct box *box,
 		box->float_container = NULL;
 	}
 	box->flags &= ~HEIGHT_GIVEN;
+
+	if (limited)	/* then it counts as set, and auto margins as well */
+		height = given;
 
 	/* 10.6.4 */
 	NSLOG(layout, DEBUG,
@@ -5876,7 +5894,9 @@ layout_absolute(struct box *box,
 		/** \todo Inline ancestors */
 	}
 	box->height = height;
-	layout_apply_minmax_height(&content->unit_len_ctx, box, containing_block);
+	if (given == AUTO)
+		layout_apply_minmax_height(&content->unit_len_ctx, box,
+				containing_block);
 
 	return true;
 }
