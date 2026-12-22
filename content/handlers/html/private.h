@@ -88,6 +88,19 @@ union html_focus_owner {
 };
 
 /**
+ * When a page's load did what (Navigation Timing 4), monotonic ms; 0 for
+ * what has not happened
+ */
+struct html_timing {
+	uint64_t start;		/**< the navigation; only with a jsthread */
+	uint64_t response_start, response_end;
+	uint64_t interactive;
+	uint64_t content_loaded_start, content_loaded_end;
+	uint64_t complete;
+	uint64_t load_start, load_end;
+};
+
+/**
  * Data specific to CONTENT_HTML.
  */
 typedef struct html_content {
@@ -104,6 +117,7 @@ typedef struct html_content {
 	bool deferred_started; /**< They may run, as the page was shown */
 	bool content_loaded; /**< Whether DOMContentLoaded was fired */
 	bool load_fired; /**< Whether the load event was fired */
+	struct html_timing timing;
 
 	/** Document tree */
 	dom_document *document;

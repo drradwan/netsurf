@@ -3663,6 +3663,9 @@ navigate_internal_real(struct browser_window *bw,
 		fetch_flags |= HLCACHE_RETRIEVE_MAY_DOWNLOAD;
 	}
 
+	/* before: a frame's about:blank is done when this returns */
+	nsu_getmonotonic_ms(&bw->navigation_start);
+
 	res = hlcache_handle_retrieve(params->url,
 				      fetch_flags | HLCACHE_RETRIEVE_SNIFF_TYPE,
 				      params->referrer,

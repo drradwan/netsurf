@@ -40,6 +40,7 @@ typedef struct nscss_select_ctx
 	const css_computed_style *root_style;
 	const css_computed_style *parent_style;
 	dom_node *focus;	/**< The focused element, or NULL */
+	const dom_node *scope;	/**< What :scope is in a query */
 } nscss_select_ctx;
 
 css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
@@ -93,10 +94,12 @@ css_error nscss_query_create(const char *selectors, size_t len,
  *
  * \param query  the query
  * \param node   the element
+ * \param scope  the node :scope is, a document for its root element
  * \param match  updated with the answer on success
  * \return CSS_OK or an appropriate error.
  */
-css_error nscss_query_match(nscss_query *query, dom_node *node, bool *match);
+css_error nscss_query_match(nscss_query *query, dom_node *node,
+		const dom_node *scope, bool *match);
 
 void nscss_query_destroy(nscss_query *query);
 

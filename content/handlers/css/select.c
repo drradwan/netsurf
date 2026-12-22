@@ -412,8 +412,23 @@ static css_error query_node_is_visited(void *pw, void *node, bool *match)
 	return CSS_OK;
 }
 
+static css_error query_node_is_scope(void *pw, void *node, bool *match)
+{
+	const nscss_select_ctx *ctx = pw;
+	dom_node_type type;
+
+	*match = ctx->scope == node;
+	/* a document's :scope is its root element (Selectors 4, 3.3) */
+	if (*match == false && ctx->scope != NULL &&
+			dom_node_get_node_type(ctx->scope, &type) ==
+			DOM_NO_ERR && type == DOM_DOCUMENT_NODE)
+		return node_is_root(pw, node, match);
+	return CSS_OK;
+}
+
 /* exported interface documented in content/handlers/css/select.h */
-css_error nscss_query_match(nscss_query *query, dom_node *node, bool *match)
+css_error nscss_query_match(nscss_query *query, dom_node *node,
+		const dom_node *scope, bool *match)
 {
 	/* The sheet has no media query and no length in a media query, so
 	 * nothing of these is read beyond the media type. */
@@ -424,6 +439,8 @@ css_error nscss_query_match(nscss_query *query, dom_node *node, bool *match)
 	query_handler.node_is_visited = query_node_is_visited;
 	query_handler.node_count_siblings = node_count_siblings;
 	query_handler.node_is_empty = node_is_empty;
+	query_handler.node_is_scope = query_node_is_scope;
+	query->ctx.scope = scope;
 	query->ctx.focus = html_focus_in_document_of(node);
 
 	return css_select_matches(query->ctx.ctx, node, &unit_ctx, &media,

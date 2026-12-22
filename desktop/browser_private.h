@@ -270,6 +270,9 @@ struct browser_window {
 	/** Last time a link was followed in this window */
 	uint64_t last_action;
 
+	/** When the last navigation began to fetch, monotonic ms */
+	uint64_t navigation_start;
+
 	/** Current selection */
 	struct {
 		struct browser_window *bw;

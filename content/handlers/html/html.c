@@ -257,6 +257,7 @@ static void html_fire_content_loaded(html_content *htmlc)
 	if (htmlc->content_loaded)
 		return;
 	htmlc->content_loaded = true;
+	nsu_getmonotonic_ms(&htmlc->timing.content_loaded_start);
 	if (htmlc->jsthread != NULL && dom_string_create_interned(
 			(const uint8_t *) "DOMContentLoaded", 16,
 			&loaded) == DOM_NO_ERR) {
@@ -264,6 +265,7 @@ static void html_fire_content_loaded(html_content *htmlc)
 				true, false);
 		dom_string_unref(loaded);
 	}
+	nsu_getmonotonic_ms(&htmlc->timing.content_loaded_end);
 }
 
 /* exported function documented in html/private.h */
@@ -297,10 +299,13 @@ void html_fire_load(html_content *htmlc)
 	 * object, but with its target set to the Document object (and
 	 * the currentTarget set to the Window object)
 	 */
+	nsu_getmonotonic_ms(&htmlc->timing.complete);
 	if (htmlc->jsthread != NULL) {
 		fire_generic_dom_event(corestring_dom_readystatechange,
 				(dom_node *) htmlc->document, false, false);
+		nsu_getmonotonic_ms(&htmlc->timing.load_start);
 		js_fire_event(htmlc->jsthread, "load", htmlc->document, NULL);
+		nsu_getmonotonic_ms(&htmlc->timing.load_end);
 	}
 }
 
@@ -611,6 +616,8 @@ html_create_html_data(html_content *c, const http_parameter *params)
 	c->scripts_count = 0;
 	c->scripts = NULL;
 	c->jsthread = NULL;
+	/* made once the response's headers told what it is */
+	c->timing.response_start = c->base.time;
 
 	c->enable_scripting = nsoption_bool(enable_javascript);
 	c->base.active = 1; /* The html content itself is active */
@@ -951,6 +958,7 @@ static bool html_convert(struct content *c)
 		NSLOG(netsurf, INFO, "quirks set to %d", htmlc->quirks);
 	}
 
+	nsu_getmonotonic_ms(&htmlc->timing.response_end);
 	htmlc->base.active--; /* the html fetch is no longer active */
 	NSLOG(netsurf, INFO, "%d fetches active (%p)", htmlc->base.active, c);
 
@@ -1076,6 +1084,8 @@ html_begin_conversion(html_content *htmlc)
 	 * what the scripts below had fetched. */
 	first = htmlc->conversion_begun == false;
 	htmlc->conversion_begun = true;
+	if (first)
+		nsu_getmonotonic_ms(&htmlc->timing.interactive);
 
 	if (first && htmlc->jsthread != NULL) {
 		/* the document is now "interactive" */
