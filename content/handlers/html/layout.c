@@ -6143,6 +6143,18 @@ layout_position_relative(
 		if (box->type == BOX_TEXT)
 			continue;
 
+		/* Before the floats in it, which come below */
+		box->flags &= ~(FLOAT_WITHIN | PAINTS_FLOATS);
+		if (box->type == BOX_FLOAT_LEFT ||
+				box->type == BOX_FLOAT_RIGHT) {
+			struct box *painter = box_float_painter(box);
+
+			if (painter != NULL) {
+				box->flags |= FLOAT_WITHIN;
+				painter->flags |= PAINTS_FLOATS;
+			}
+		}
+
 		/* If relatively positioned, get offsets */
 		if (box->style && css_computed_position(box->style) ==
 				CSS_POSITION_RELATIVE)
@@ -6343,6 +6355,26 @@ layout_update_descendant_bbox(
 }
 
 
+/** Let the box that paints a float, and those it is in, reach as far as the
+ * float does, whose place is in box, its container */
+static void extend_to_float(const css_unit_ctx *unit_len_ctx, struct box *box,
+		struct box *flt)
+{
+	struct box *b, *painter = box_float_painter(flt);
+	int x = 0, y = 0;
+
+	for (b = painter; b != NULL && b != box; b = b->parent) {
+		x += b->x;
+		y += b->y;
+	}
+	for (b = painter; b != NULL && b != box; b = b->parent) {
+		layout_update_descendant_bbox(unit_len_ctx, b, flt, x, y);
+		x -= b->x;
+		y -= b->y;
+	}
+}
+
+
 /**
  * Recursively calculate the descendant_[xy][01] values for a laid-out box tree
  * and inform iframe browser windows of their size and position.
@@ -6438,6 +6470,8 @@ static void layout_calculate_descendant_bboxes(
 		layout_calculate_descendant_bboxes(unit_len_ctx, child);
 
 		layout_update_descendant_bbox(unit_len_ctx, box, child, 0, 0);
+		if (child->flags & FLOAT_WITHIN)
+			extend_to_float(unit_len_ctx, box, child);
 	}
 
 	if (box->list_marker) {

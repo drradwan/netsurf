@@ -101,8 +101,11 @@ typedef enum {
 	IS_BODY     = 1 << 19,	/* of <body>: see box_overflow_x() */
 	HEIGHT_GIVEN = 1 << 21,	/* by a flex container, or by top and
 				 * bottom, while laid out */
-	FIXED_WITHIN = 1 << 22	/* a fixed box that a transformed one
+	FIXED_WITHIN = 1 << 22,	/* a fixed box that a transformed one
 				 * contains, not the window */
+	FLOAT_WITHIN = 1 << 23,	/* a float that a box within its container
+				 * paints: see box_float_painter() */
+	PAINTS_FLOATS = 1 << 24	/* and that box */
 } box_flags;
 
 

@@ -271,6 +271,36 @@ static bool redraw_child(const html_content *html, struct box *box,
 	return ok;
 }
 
+/** Paint the floats of a container that is at (x, y): those that no other box
+ * paints, or, if painter is not NULL, those that this one does */
+static bool redraw_floats(const html_content *html, const struct box *container,
+		const struct box *painter, int x, int y,
+		const struct rect *clip, float scale,
+		colour current_background_color,
+		const struct redraw_context *ctx)
+{
+	struct box *c;
+
+	for (c = container->float_children; c; c = c->next_float) {
+		enum redraw_phase outer = redraw_phase;
+		bool ok;
+
+		if (((c->flags & FLOAT_WITHIN) != 0) != (painter != NULL) ||
+				(painter != NULL &&
+				box_float_painter(c) != painter))
+			continue;
+		if (redraw_later(c, x, y, clip, current_background_color))
+			continue;
+		redraw_phase = PHASE_ALL;
+		ok = html_redraw_box(html, c, x, y, clip, scale,
+				current_background_color, ctx);
+		redraw_phase = outer;
+		if (!ok)
+			return false;
+	}
+	return true;
+}
+
 bool html_redraw_box_children(const html_content *html, struct box *box,
 		int x_parent, int y_parent,
 		const struct rect *clip, float scale,
@@ -340,24 +370,26 @@ bool html_redraw_box_children(const html_content *html, struct box *box,
 						ctx, PHASE_BLOCKS))
 					return false;
 
-		for (c = box->float_children; c; c = c->next_float) {
-			enum redraw_phase outer = redraw_phase;
-			bool ok;
+		if (!redraw_floats(html, box, NULL,
+				x_parent + box->x - box_scrolled_x(box),
+				y_parent + box->y - box_scrolled_y(box),
+				clip, scale, current_background_color, ctx))
+			return false;
+		if (box->flags & PAINTS_FLOATS) {
+			/* They are placed in a box that this one is in, with
+			 * nothing between that scrolls */
+			const struct box *b;
+			int x = x_parent, y = y_parent;
 
-			if (redraw_later(c, x_parent + box->x -
-					box_scrolled_x(box),
-					y_parent + box->y -
-					box_scrolled_y(box),
-					clip, current_background_color))
-				continue;
-			redraw_phase = PHASE_ALL;
-			ok = html_redraw_box(html, c,
-					x_parent + box->x - box_scrolled_x(box),
-					y_parent + box->y - box_scrolled_y(box),
+			for (b = box->parent; b != NULL &&
+					b->float_children == NULL;
+					b = b->parent) {
+				x -= b->x;
+				y -= b->y;
+			}
+			if (b != NULL && !redraw_floats(html, b, box, x, y,
 					clip, scale, current_background_color,
-					ctx);
-			redraw_phase = outer;
-			if (!ok)
+					ctx))
 				return false;
 		}
 	}

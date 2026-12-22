@@ -990,3 +990,24 @@ bool box_can_be_contained(const struct box *box)
 		return true;
 	}
 }
+
+
+/* Exported function documented in html/box_inspect.h */
+struct box *box_float_painter(const struct box *flt)
+{
+	struct box *box;
+
+	for (box = flt->parent; box != NULL && box != flt->float_container;
+			box = box->parent) {
+		css_fixed opacity = 0;
+
+		if (box->type != BOX_BLOCK || box->style == NULL)
+			continue;
+		css_computed_opacity(box->style, &opacity);
+		if (css_computed_position(box->style) != CSS_POSITION_STATIC ||
+				box_is_transformed(box) ||
+				opacity < INTTOFIX(1))
+			return box;
+	}
+	return NULL;
+}

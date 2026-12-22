@@ -199,4 +199,12 @@ static inline unsigned box_count_children(const struct box *b)
 	return count;
 }
 
+/**
+ * The box that paints a float: the nearest one between it and its float
+ * container that is painted whole, as a layer or with an opacity of its own
+ *
+ * \return NULL if there is none, so that its container does
+ */
+struct box *box_float_painter(const struct box *flt);
+
 #endif

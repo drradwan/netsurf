@@ -13,6 +13,7 @@
  * CSS Transforms: what they do to a box, see transform.h
  */
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +43,12 @@ static void multiply(struct matrix *to, const struct matrix *by)
 			for (i = 0; i < 4; i++)
 				r.m[column][row] += to->m[i][row] *
 						by->m[column][i];
+			/* Safety limit; source: a float, far beyond any page,
+			 * whose square a double still holds; fails if larger:
+			 * infinite minus infinite is no number, if smaller:
+			 * a matrix is not what the page asked for */
+			r.m[column][row] = fmax(-FLT_MAX, fmin(FLT_MAX,
+					r.m[column][row]));
 		}
 	}
 	*to = r;
@@ -229,7 +236,7 @@ static bool style_matrix(const css_unit_ctx *unit_len_ctx,
 
 			if (css_transform_value(style, unit_len_ctx,
 					is_vertical(&f, i) ? height : width,
-					&f.argument[i], &n) != CSS_OK)
+					&f, i, &n) != CSS_OK)
 				n = INTTOFIX(-1);	/* perspective(none) */
 			v[i] = (double) n / (1 << CSS_RADIX_POINT);
 		}
@@ -258,7 +265,7 @@ static void style_origin(const css_unit_ctx *unit_len_ctx,
 	for (i = 0; i < 3; i++) {
 		css_fixed n;
 
-		if (css_transform_value(style, unit_len_ctx,
+		if (css_grid_size_px(style, unit_len_ctx,
 				i == 0 ? width : height, &size[i], &n) ==
 				CSS_OK)
 			at[i] = (double) n / (1 << CSS_RADIX_POINT);
