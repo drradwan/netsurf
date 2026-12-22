@@ -32,6 +32,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <dom/dom.h>
+#include <parserutils/charset/codec.h>
+#include <parserutils/charset/mibenum.h>
 
 #include "utils/corestrings.h"
 #include "utils/log.h"
@@ -92,71 +94,67 @@ static plot_font_style_t plot_fstyle_entry = {
 
 
 /**
- * Convert a string from UTF-8 to the specified charset
- * As a final fallback, this will attempt to convert to ISO-8859-1.
+ * Encode text for a form (Encoding 4.3, "encode or fail", with HTML's "&#N;"
+ * for what the encoding lacks)
  *
- * \todo Return charset used?
+ * With libparserutils and not iconv: that needs the C library's modules, which
+ * Android has not, so there no text could be sent.
  *
- * \param item String to convert
- * \param len Length of string to convert
- * \param charset Destination charset
- * \param fallback Fallback charset (may be NULL),
- *                 used iff converting to charset fails
- * \return Pointer to converted string (on heap, caller frees), or NULL
+ * \param item UTF-8 to encode
+ * \param len Its length
+ * \param charset Encoding, UTF-8 is used if it is not known
+ * \return Encoded string (on heap, caller frees), or NULL
  */
 static char *
 form_encode_item(const char *item,
 		 uint32_t len,
-		 const char *charset,
-		 const char *fallback)
+		 const char *charset)
 {
-	nserror err;
-	char *ret = NULL;
-	char cset[256];
+	parserutils_charset_codec *codec = NULL;
+	parserutils_charset_codec_optparams strict = {
+		.error_mode.mode = PARSERUTILS_CHARSET_CODEC_ERROR_STRICT
+	};
+	char *result, *out;
+	size_t at = 0;
 
-	if (!item || !charset)
+	if (item == NULL || charset == NULL)
 		return NULL;
 
-	snprintf(cset, sizeof cset, "%s//TRANSLIT", charset);
+	/* UTF-16 too is sent as UTF-8 (Encoding 4.2, "output encoding") */
+	if (parserutils_charset_mibenum_is_unicode(
+			parserutils_charset_mibenum_from_name(charset,
+			strlen(charset))) ||
+			parserutils_charset_codec_create(charset, &codec) !=
+			PARSERUTILS_OK)
+		return strndup(item, len);
+	parserutils_charset_codec_setopt(codec,
+			PARSERUTILS_CHARSET_CODEC_ERROR_MODE, &strict);
 
-	err = utf8_to_enc(item, cset, 0, &ret);
-	if (err == NSERROR_BAD_ENCODING) {
-		/* charset not understood, try without transliteration */
-		snprintf(cset, sizeof cset, "%s", charset);
-		err = utf8_to_enc(item, cset, len, &ret);
+	/* "&#1114111;" for a character is the longest */
+	result = out = malloc((size_t) len * 10 + 1);
+	while (result != NULL && at < len) {
+		uint32_t c = utf8_to_ucs4(item + at, len - at);
+		uint32_t big;	/* aligned, as the codec reads it */
+		uint8_t *bytes = (uint8_t *) &big;
+		const uint8_t *from = bytes;
+		uint8_t *to = (uint8_t *) out;
+		size_t left = sizeof(big), room = 10;
 
-		if (err == NSERROR_BAD_ENCODING) {
-			/* nope, try fallback charset (if any) */
-			if (fallback) {
-				snprintf(cset, sizeof cset,
-						"%s//TRANSLIT", fallback);
-				err = utf8_to_enc(item, cset, 0, &ret);
-
-				if (err == NSERROR_BAD_ENCODING) {
-					/* and without transliteration */
-					snprintf(cset, sizeof cset,
-							"%s", fallback);
-					err = utf8_to_enc(item, cset, 0, &ret);
-				}
-			}
-
-			if (err == NSERROR_BAD_ENCODING) {
-				/* that also failed, use 8859-1 */
-				err = utf8_to_enc(item, "ISO-8859-1//TRANSLIT",
-						0, &ret);
-				if (err == NSERROR_BAD_ENCODING) {
-					/* and without transliteration */
-					err = utf8_to_enc(item, "ISO-8859-1",
-							0, &ret);
-				}
-			}
-		}
+		bytes[0] = c >> 24;
+		bytes[1] = c >> 16;
+		bytes[2] = c >> 8;
+		bytes[3] = c;
+		at = utf8_next(item, len, at);
+		if (parserutils_charset_codec_encode(codec, &from, &left,
+				&to, &room) == PARSERUTILS_OK)
+			out = (char *) to;
+		else
+			out += sprintf(out, "&#%"PRIu32";", c);
 	}
-	if (err == NSERROR_NOMEM) {
-		return NULL;
-	}
-
-	return ret;
+	if (result != NULL)
+		*out = '\0';
+	parserutils_charset_codec_destroy(codec);
+	return result;
 }
 
 
@@ -225,7 +223,6 @@ fetch_data_list_add_sname(const char *name,
  * \param value the value to associate with the key
  * \param rawfile the raw file value to associate with the key.
  * \param form_charset The form character set
- * \param docu_charset The document character set for fallback
  * \param fetch_data_next_ptr The multipart data list being constructed.
  * \return NSERROR_OK on success or appropriate error code.
  */
@@ -234,7 +231,6 @@ fetch_data_list_add(dom_string *name,
 		    dom_string *value,
 		    const char *rawfile,
 		    const char *form_charset,
-		    const char *docu_charset,
 		    struct fetch_multipart_data ***fetch_data_next_ptr)
 {
 	struct fetch_multipart_data *fetch_data;
@@ -249,8 +245,7 @@ fetch_data_list_add(dom_string *name,
 
 	fetch_data->name = form_encode_item(dom_string_data(name),
 					    dom_string_byte_length(name),
-					    form_charset,
-					    docu_charset);
+					    form_charset);
 	if (fetch_data->name == NULL) {
 		NSLOG(netsurf, INFO, "Could not encode name for fetch data");
 		free(fetch_data);
@@ -262,8 +257,7 @@ fetch_data_list_add(dom_string *name,
 	} else {
 		fetch_data->value = form_encode_item(dom_string_data(value),
 						     dom_string_byte_length(value),
-						     form_charset,
-						     docu_charset);
+						     form_charset);
 	}
 	if (fetch_data->value == NULL) {
 		NSLOG(netsurf, INFO, "Could not encode value for fetch data");
@@ -299,14 +293,12 @@ fetch_data_list_add(dom_string *name,
  *
  * \param text_area_element The form select DOM element to convert.
  * \param form_charset The form character set
- * \param doc_charset The document character set for fallback
  * \param fetch_data_next_ptr The multipart data list being constructed.
  * \return NSERROR_OK on success or appropriate error code.
  */
 static nserror
 form_dom_to_data_textarea(dom_html_text_area_element *text_area_element,
 			  const char *form_charset,
-			  const char *doc_charset,
 			  struct fetch_multipart_data ***fetch_data_next_ptr)
 {
 	dom_exception exp; /* the result from DOM operations */
@@ -358,7 +350,6 @@ form_dom_to_data_textarea(dom_html_text_area_element *text_area_element,
 				  inputvalue,
 				  NULL,
 				  form_charset,
-				  doc_charset,
 				  fetch_data_next_ptr);
 
 	dom_string_unref(inputvalue);
@@ -372,7 +363,6 @@ static nserror
 form_dom_to_data_select_option(dom_html_option_element *option_element,
 			      dom_string *keyname,
 			      const char *form_charset,
-			      const char *docu_charset,
 			      struct fetch_multipart_data ***fetch_data_next_ptr)
 {
 	nserror res;
@@ -402,7 +392,6 @@ form_dom_to_data_select_option(dom_html_option_element *option_element,
 				  value,
 				  NULL,
 				  form_charset,
-				  docu_charset,
 				  fetch_data_next_ptr);
 
 	dom_string_unref(value);
@@ -416,14 +405,12 @@ form_dom_to_data_select_option(dom_html_option_element *option_element,
  *
  * \param select_element The form select DOM element to convert.
  * \param form_charset The form character set
- * \param doc_charset The document character set for fallback
  * \param fetch_data_next_ptr The multipart data list being constructed.
  * \return NSERROR_OK on success or appropriate error code.
  */
 static nserror
 form_dom_to_data_select(dom_html_select_element *select_element,
 			const char *form_charset,
-			const char *doc_charset,
 			struct fetch_multipart_data ***fetch_data_next_ptr)
 {
 	nserror res = NSERROR_OK;
@@ -495,7 +482,6 @@ form_dom_to_data_select(dom_html_select_element *select_element,
 				(dom_html_option_element *)option_element,
 				inputname,
 				form_charset,
-				doc_charset,
 				fetch_data_next_ptr);
 
 			dom_node_unref(option_element);
@@ -517,7 +503,6 @@ static nserror
 form_dom_to_data_input_submit(dom_html_input_element *input_element,
 			      dom_string *inputname,
 			      const char *charset,
-			      const char *document_charset,
 			      dom_html_element **submit_button,
 			      struct fetch_multipart_data ***fetch_data_next_ptr)
 {
@@ -544,7 +529,6 @@ form_dom_to_data_input_submit(dom_html_input_element *input_element,
 				  inputvalue,
 				  NULL,
 				  charset,
-				  document_charset,
 				  fetch_data_next_ptr);
 
 	dom_string_unref(inputvalue);
@@ -557,7 +541,6 @@ static nserror
 form_dom_to_data_input_image(dom_html_input_element *input_element,
 			     dom_string *inputname,
 			     const char *charset,
-			     const char *document_charset,
 			     dom_html_element **submit_button,
 			     struct fetch_multipart_data ***fetch_data_next_ptr)
 {
@@ -587,8 +570,7 @@ form_dom_to_data_input_image(dom_html_input_element *input_element,
 	/* encode input name once */
 	basename = form_encode_item(dom_string_data(inputname),
 				    dom_string_byte_length(inputname),
-				    charset,
-				    document_charset);
+				    charset);
 	if (basename == NULL) {
 		NSLOG(netsurf, INFO, "Could not encode basename");
 		return NSERROR_NOMEM;
@@ -614,7 +596,6 @@ static nserror
 form_dom_to_data_input_checkbox(dom_html_input_element *input_element,
 				dom_string *inputname,
 				const char *charset,
-				const char *document_charset,
 				struct fetch_multipart_data ***fetch_data_next_ptr)
 {
 	nserror res;
@@ -651,7 +632,6 @@ form_dom_to_data_input_checkbox(dom_html_input_element *input_element,
 				  inputvalue,
 				  NULL,
 				  charset,
-				  document_charset,
 				  fetch_data_next_ptr);
 
 	dom_string_unref(inputvalue);
@@ -664,7 +644,6 @@ static nserror
 form_dom_to_data_input_file(dom_html_input_element *input_element,
 			    dom_string *inputname,
 			    const char *charset,
-			    const char *document_charset,
 			    struct fetch_multipart_data ***fetch_data_next_ptr)
 {
 	nserror res;
@@ -695,7 +674,6 @@ form_dom_to_data_input_file(dom_html_input_element *input_element,
 				  inputvalue,
 				  rawfile,
 				  charset,
-				  document_charset,
 				  fetch_data_next_ptr);
 
 	dom_string_unref(inputvalue);
@@ -708,7 +686,6 @@ static nserror
 form_dom_to_data_input_text(dom_html_input_element *input_element,
 			    dom_string *inputname,
 			    const char *charset,
-			    const char *document_charset,
 			    struct fetch_multipart_data ***fetch_data_next_ptr)
 {
 	nserror res;
@@ -726,7 +703,6 @@ form_dom_to_data_input_text(dom_html_input_element *input_element,
 				  inputvalue,
 				  NULL,
 				  charset,
-				  document_charset,
 				  fetch_data_next_ptr);
 
 	dom_string_unref(inputvalue);
@@ -740,7 +716,6 @@ form_dom_to_data_input_text(dom_html_input_element *input_element,
  *
  * \param input_element The form input DOM element to convert.
  * \param charset The form character set
- * \param document_charset The document character set for fallback
  * \param submit_button The DOM element of the button submitting the form
  * \param had_submit A boolean value indicating if the submit button
  *                   has already been processed in the form element enumeration.
@@ -750,7 +725,6 @@ form_dom_to_data_input_text(dom_html_input_element *input_element,
 static nserror
 form_dom_to_data_input(dom_html_input_element *input_element,
 		       const char *charset,
-		       const char *document_charset,
 		       dom_html_element **submit_button,
 		       struct fetch_multipart_data ***fetch_data_next_ptr)
 {
@@ -801,7 +775,6 @@ form_dom_to_data_input(dom_html_input_element *input_element,
 		res = form_dom_to_data_input_submit(input_element,
 						    inputname,
 						    charset,
-						    document_charset,
 						    submit_button,
 						    fetch_data_next_ptr);
 
@@ -811,7 +784,6 @@ form_dom_to_data_input(dom_html_input_element *input_element,
 		res = form_dom_to_data_input_image(input_element,
 						   inputname,
 						   charset,
-						   document_charset,
 						   submit_button,
 						   fetch_data_next_ptr);
 
@@ -823,7 +795,6 @@ form_dom_to_data_input(dom_html_input_element *input_element,
 		res = form_dom_to_data_input_checkbox(input_element,
 						      inputname,
 						      charset,
-						      document_charset,
 						      fetch_data_next_ptr);
 
 	} else if (dom_string_caseless_isequal(inputtype,
@@ -832,7 +803,6 @@ form_dom_to_data_input(dom_html_input_element *input_element,
 		res = form_dom_to_data_input_file(input_element,
 						  inputname,
 						  charset,
-						  document_charset,
 						  fetch_data_next_ptr);
 
 	} else if (dom_string_caseless_isequal(inputtype,
@@ -848,7 +818,6 @@ form_dom_to_data_input(dom_html_input_element *input_element,
 		res = form_dom_to_data_input_text(input_element,
 						  inputname,
 						  charset,
-						  document_charset,
 						  fetch_data_next_ptr);
 
 	}
@@ -867,7 +836,6 @@ form_dom_to_data_input(dom_html_input_element *input_element,
  *
  * \param button_element The form button DOM element to convert.
  * \param form_charset The form character set
- * \param doc_charset The document character set for fallback
  * \param submit_button The DOM element of the button submitting the form
  * \param fetch_data_next_ptr The multipart data list being constructed.
  * \return NSERROR_OK on success or appropriate error code.
@@ -875,7 +843,6 @@ form_dom_to_data_input(dom_html_input_element *input_element,
 static nserror
 form_dom_to_data_button(dom_html_button_element *button_element,
 			const char *form_charset,
-			const char *doc_charset,
 			dom_html_element **submit_button,
 			struct fetch_multipart_data ***fetch_data_next_ptr)
 {
@@ -956,7 +923,6 @@ form_dom_to_data_button(dom_html_button_element *button_element,
 					  inputvalue,
 					  NULL,
 					  form_charset,
-					  doc_charset,
 					  fetch_data_next_ptr);
 
 		dom_string_unref(inputvalue);
@@ -1124,7 +1090,6 @@ form_dom_to_data(struct form *form,
 			res = form_dom_to_data_textarea(
 				(dom_html_text_area_element *)element,
 				charset,
-				form->document_charset,
 				&fetch_data_next);
 
 		} else if (dom_string_isequal(nodename, corestring_dom_SELECT)) {
@@ -1132,7 +1097,6 @@ form_dom_to_data(struct form *form,
 			res = form_dom_to_data_select(
 				(dom_html_select_element *)element,
 				charset,
-				form->document_charset,
 				&fetch_data_next);
 
 		} else if (dom_string_isequal(nodename, corestring_dom_INPUT)) {
@@ -1140,7 +1104,6 @@ form_dom_to_data(struct form *form,
 			res = form_dom_to_data_input(
 				(dom_html_input_element *)element,
 				charset,
-				form->document_charset,
 				&submit_button,
 				&fetch_data_next);
 
@@ -1149,7 +1112,6 @@ form_dom_to_data(struct form *form,
 			res = form_dom_to_data_button(
 				(dom_html_button_element *)element,
 				charset,
-				form->document_charset,
 				&submit_button,
 				&fetch_data_next);
 
