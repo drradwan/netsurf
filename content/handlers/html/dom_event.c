@@ -793,6 +793,7 @@ dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
 	m.name = name;
 	m.ns = ns;
 	m.old = prev;
+	m.value = next;
 	if (name != NULL)
 		tell_script(htmlc, &m);
 	html_attribute_changed(htmlc, (dom_node *) node, name, prev, next);

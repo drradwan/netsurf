@@ -192,6 +192,7 @@ struct js_mutation {
 	bool added;
 	struct dom_string *name, *ns;	/**< Of the attribute; ns may be NULL */
 	struct dom_string *old;		/**< Value before, or NULL for none */
+	struct dom_string *value;	/**< Of an attribute, after; NULL for none */
 };
 
 /** The document changed, which script may observe; this runs no script */
