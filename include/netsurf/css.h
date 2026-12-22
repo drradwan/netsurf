@@ -32,7 +32,10 @@
  * \param c The CSS color to convert
  * \return Corresponding NetSurf colour primitive
  */
+/* black of opacity 254 would be NS_TRANSPARENT */
 #define nscss_color_to_ns(c) \
+		((c) == 0xfe000000 ? 0 : nscss_color_to_ns_(c))
+#define nscss_color_to_ns_(c) \
 		( ((~c) & 0xff000000)        | \
 		 ((( c) & 0xff0000  ) >> 16) | \
 		  (( c) & 0xff00    )        | \

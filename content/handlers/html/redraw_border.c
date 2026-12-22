@@ -105,6 +105,7 @@ html_redraw_border_plot(const int side,
 	plot_style_t *plot_style_bdr_out;
 	nserror res = NSERROR_OK;
 	struct rect rect;
+	const colour opacity = c & 0xff000000;
 
 	if (c == NS_TRANSPARENT) {
 		return res;
@@ -114,10 +115,14 @@ html_redraw_border_plot(const int side,
 	plot_style_bdr.stroke_colour = c;
 	plot_style_bdr.stroke_width = (thickness << PLOT_STYLE_RADIX);
 	plot_style_fillbdr.fill_colour = c;
-	plot_style_fillbdr_dark.fill_colour = darken_colour(c);
-	plot_style_fillbdr_light.fill_colour = lighten_colour(c);
-	plot_style_fillbdr_ddark.fill_colour = double_darken_colour(c);
-	plot_style_fillbdr_dlight.fill_colour = double_lighten_colour(c);
+	plot_style_fillbdr_dark.fill_colour = darken_colour(c) |
+			opacity;
+	plot_style_fillbdr_light.fill_colour = lighten_colour(c) |
+			opacity;
+	plot_style_fillbdr_ddark.fill_colour = double_darken_colour(c) |
+			opacity;
+	plot_style_fillbdr_dlight.fill_colour = double_lighten_colour(c) |
+			opacity;
 
 	switch (style) {
 	case CSS_BORDER_STYLE_DOTTED:

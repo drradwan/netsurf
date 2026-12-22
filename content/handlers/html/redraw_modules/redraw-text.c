@@ -214,7 +214,9 @@ text_redraw(const char *utf8_text,
 					     start_idx) != NSERROR_OK))
 				return false;
 
-			pstyle_fill_hback.fill_colour = fstyle->foreground;
+			/* opaque, or the text on it could not be read */
+			pstyle_fill_hback.fill_colour = fstyle->foreground &
+					0xffffff;
 
 			/* highlighted portion */
 			r.x0 = x + startx;
@@ -439,7 +441,8 @@ bool html_redraw_text_decoration(struct box *box,
 
 	/* antialias colour for under/overline */
 	if (html_redraw_printing == false)
-		fgcol = blend_colour(background_colour, fgcol);
+		fgcol = blend_colour(background_colour, fgcol) |
+				(fgcol & 0xff000000);
 
 	if (box->type == BOX_INLINE) {
 		if (!box->inline_end)

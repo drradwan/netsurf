@@ -99,6 +99,25 @@ bool html_redraw_debug = false;
 
 
 
+/** The colour behind a page: its root element's, else that of <body> (CSS
+ * Backgrounds 3, 2.11.2), or NS_TRANSPARENT */
+static colour page_colour(const html_content *html)
+{
+	const css_computed_style *style = html->layout->style;
+	lwc_string *image = NULL;
+	css_color c;
+
+	if (style == NULL)
+		return html->background_colour;
+	css_computed_background_color(style, &c);
+	if (nscss_color_is_transparent(c) == false)
+		return nscss_color_to_ns(c);
+	if (css_computed_background_image(style, &image) ==
+			CSS_BACKGROUND_IMAGE_IMAGE && image != NULL)
+		return NS_TRANSPARENT;	/* that is all there is of the root's */
+	return html->background_colour;
+}
+
 /** The colour of a page whose background may not be opaque: it is on white */
 static colour over_white(colour c)
 {
@@ -161,11 +180,15 @@ bool html_redraw(struct content *c, struct content_redraw_data *data,
 		/* clear to background colour */
 		result = (ctx->plot->clip(ctx, clip) == NSERROR_OK);
 
-		if (html->background_colour != NS_TRANSPARENT)
+		if (page_colour(html) != NS_TRANSPARENT)
 			pstyle_fill_bg.fill_colour = over_white(
-					html->background_colour);
+					page_colour(html));
 
-		result &= (ctx->plot->rectangle(ctx, &pstyle_fill_bg, clip) == NSERROR_OK);
+		/* What a page in an element is on may not be opaque, and is
+		 * painted */
+		if (colour_opacity(pstyle_fill_bg.fill_colour) == 255)
+			result &= ctx->plot->rectangle(ctx, &pstyle_fill_bg,
+					clip) == NSERROR_OK;
 
 		result &= html_redraw_box(html, box, data->x, data->y, clip,
 				data->scale, pstyle_fill_bg.fill_colour, ctx);

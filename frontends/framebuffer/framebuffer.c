@@ -685,7 +685,33 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 			loc.y1 = loc.y0 + bglyph->bitmap.rows;
 
 			/* now, draw to our target surface */
-			if (bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
+			if (bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO &&
+					opacity < 255) {
+			    const FT_Bitmap *bits = &bglyph->bitmap;
+			    size_t size = (size_t) bits->width * bits->rows, i;
+
+			    if (size > faded_size) {
+				    uint8_t *more = realloc(faded, size);
+
+				    if (more == NULL)
+					    break;
+				    faded = more;
+				    faded_size = size;
+			    }
+			    for (i = 0; i < size; i++) {
+				    size_t col = i % bits->width;
+				    const uint8_t *row = bits->buffer +
+						    (int) (i / bits->width) *
+						    bits->pitch;
+
+				    faded[i] = (row[col >> 3] & (0x80 >>
+						    (col & 7))) != 0 ?
+						    opacity : 0;
+			    }
+			    nsfb_plot_glyph8(nsfb, &loc, faded, bits->width,
+					     fstyle->foreground & 0xffffff);
+			} else if (bglyph->bitmap.pixel_mode ==
+					FT_PIXEL_MODE_MONO) {
 			    nsfb_plot_glyph1(nsfb,
 					     &loc,
 					     bglyph->bitmap.buffer,

@@ -6320,6 +6320,16 @@ static void layout_calculate_descendant_bboxes(
 
 
 /* exported function documented in html/layout.h */
+/** Whether the style of a box gives it a height that holds */
+static bool has_height(const struct box *box)
+{
+	css_fixed height = 0;
+	css_unit unit = CSS_UNIT_PX;
+
+	return box->style != NULL && css_computed_height(box->style, &height,
+			&unit) == CSS_HEIGHT_SET;
+}
+
 bool layout_document(html_content *content, int width, int height)
 {
 	STAGE(LAYOUT);
@@ -6348,15 +6358,17 @@ bool layout_document(html_content *content, int width, int height)
 
 	ret = layout_block_context(doc, height, content);
 
-	/* make <html> and <body> fill available height */
-	if (doc->y + doc->padding[TOP] + doc->height + doc->padding[BOTTOM] +
+	/* make <html> and <body> fill available height, unless they have one
+	 * \todo only in quirks mode (HTML 15.3.2), once what is placed by the
+	 * initial containing block is not placed by <html> */
+	if (has_height(doc) == false && doc->y + doc->padding[TOP] + doc->height + doc->padding[BOTTOM] +
 			doc->border[BOTTOM].width + doc->margin[BOTTOM] <
 			height) {
 		doc->height = height - (doc->y + doc->padding[TOP] +
 				doc->padding[BOTTOM] +
 				doc->border[BOTTOM].width +
 				doc->margin[BOTTOM]);
-		if (doc->children)
+		if (doc->children && has_height(doc->children) == false)
 			doc->children->height = doc->height -
 					(doc->children->margin[TOP] +
 					 doc->children->border[TOP].width +
