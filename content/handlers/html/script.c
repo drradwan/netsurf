@@ -167,6 +167,24 @@ static bool html_script_is_fetched(const struct html_script *s)
 			CONTENT_STATUS_DONE;
 }
 
+/** Whether an async script has something to do now: it runs, or, if others
+ * wait for it, tells that it failed */
+static bool html_script_async_is_due(const html_content *c)
+{
+	unsigned int i;
+
+	for (i = 0; i != c->scripts_count; i++) {
+		const struct html_script *s = &c->scripts[i];
+
+		if (s->type != HTML_SCRIPT_ASYNC || s->already_started)
+			continue;
+		if (html_script_is_left(s) ? html_script_is_fetched(s) :
+				s->ordered)
+			return true;
+	}
+	return false;
+}
+
 /* exported internal interface documented in html/private.h */
 nserror html_script_exec(html_content *c)
 {
@@ -176,6 +194,13 @@ nserror html_script_exec(html_content *c)
 
 	if (c->jsthread == NULL) {
 		return NSERROR_BAD_PARAMETER;
+	}
+
+	/* One that is there at once, as on a second visit, could keep the page
+	 * blank for as long as it runs */
+	if (c->deferred_started == false) {
+		c->async_held = html_script_async_is_due(c);
+		return NSERROR_OK;
 	}
 
 	for (i = 0; i != c->scripts_count; i++) {
@@ -245,13 +270,29 @@ static void html_script_run_deferred(void *pw)
 	html_script_run_fetched(c, s - c->scripts);
 }
 
+/** Run the async scripts that waited for the page (scheduled callback) */
+static void html_script_run_held(void *pw)
+{
+	html_content *c = pw;
+
+	c->async_held = false;
+	if (c->aborted)
+		return;
+	html_script_exec(c);
+	html_proceed_to_done(c);
+	html_fire_load_soon(c);
+}
+
 /* exported internal interface documented in html/private.h */
 void html_script_start_deferred(html_content *c)
 {
-	if (c->has_deferred == false || c->deferred_started)
+	if (c->deferred_started)
 		return;
 	c->deferred_started = true;
-	guit->misc->schedule(0, html_script_run_deferred, c);
+	if (c->async_held)
+		guit->misc->schedule(0, html_script_run_held, c);
+	if (c->has_deferred)
+		guit->misc->schedule(0, html_script_run_deferred, c);
 }
 
 /* exported internal interface documented in html/private.h */
@@ -1103,6 +1144,7 @@ nserror html_script_free(html_content *html)
 
 	guit->misc->schedule(-1, html_script_run_inserted_cb, html);
 	guit->misc->schedule(-1, html_script_run_deferred, html);
+	guit->misc->schedule(-1, html_script_run_held, html);
 	for (i = 0; i != html->inserted_scripts_count; i++)
 		dom_node_unref(html->inserted_scripts[i]);
 	free(html->inserted_scripts);

@@ -316,6 +316,7 @@ void html_fire_load(html_content *htmlc)
 	 * event") */
 	if (htmlc->converting == false || htmlc->load_fired ||
 			htmlc->content_loaded == false || htmlc->aborted ||
+			htmlc->async_held ||
 			htmlc->base.active != 0 || html_images_awaited(htmlc) ||
 			html_css_links_awaited(htmlc))
 		return;
@@ -427,7 +428,8 @@ html_proceed_to_done(html_content *html)
 {
 	switch (content__get_status(&html->base)) {
 	case CONTENT_STATUS_READY:
-		if (html->base.active == 0 && html->has_deferred == false) {
+		if (html->base.active == 0 && html->has_deferred == false &&
+				html->async_held == false) {
 			content_set_done(&html->base);
 			html_fire_load_soon(html);
 			return NSERROR_OK;
@@ -616,6 +618,7 @@ html_create_html_data(html_content *c, const http_parameter *params)
 	c->parser = NULL;
 	c->parse_completed = false;
 	c->conversion_begun = false;
+	c->async_held = false;
 	c->document = NULL;
 	c->quirks = DOM_DOCUMENT_QUIRKS_MODE_NONE;
 	c->encoding = NULL;

@@ -115,6 +115,7 @@ typedef struct html_content {
 	bool conversion_begun; /**< Whether or not the conversion has begun */
 	bool has_deferred; /**< The page shows before its deferred scripts run */
 	bool deferred_started; /**< They may run, as the page was shown */
+	bool async_held; /**< Async scripts are there, but wait for that too */
 	bool content_loaded; /**< Whether DOMContentLoaded was fired */
 	bool load_fired; /**< Whether the load event was fired */
 	struct html_timing timing;
@@ -375,7 +376,8 @@ nserror html_script_exec(html_content *htmlc);
 bool html_script_has_deferred(const html_content *htmlc);
 
 /**
- * Run the deferred scripts, one for each callback, in their order
+ * Run the async scripts that are there, and then the deferred scripts, one for
+ * each callback, in their order
  *
  * They wait until the page was painted; what is not seen does not wait.
  * html_deferred_done() is called after the last.
