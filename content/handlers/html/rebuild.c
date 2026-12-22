@@ -265,6 +265,17 @@ static css_select_ctx *select_ctx_of(html_content *c, dom_node *n,
 /* ── Styles ───────────────────────────────────────────────────────────── */
 
 /** Interned styles are the same if they are at the same place */
+/* exported interface documented in html/rebuild.h */
+css_select_ctx *html_shadow_select_ctx(dom_node *host)
+{
+	struct dom_shadow_root *root = dom_node_shadow_root(host);
+	html_content *c = root != NULL ? html_content_of_node(host) : NULL;
+	css_select_ctx *ctx = c != NULL ? select_ctx_of(c, (dom_node *) root,
+			NULL) : NULL;
+
+	return c == NULL || ctx == c->select_ctx ? NULL : ctx;
+}
+
 static bool same_styles(const css_select_results *a,
 		const css_select_results *b)
 {
@@ -637,17 +648,35 @@ static uint32_t scope_of(html_content *c, dom_node *n,
 		css_select_name_type type, const char *name, size_t len)
 {
 	uint32_t scope = 0;
+	css_select_ctx *inner;
 	lwc_string *str;
 
-	if (lwc_intern_string(name, len, &str) != lwc_error_ok ||
-			css_select_ctx_name_scope(select_ctx_of(c, n, NULL),
+	if (lwc_intern_string(name, len, &str) != lwc_error_ok)
+		return CSS_SCOPE_SELF | CSS_SCOPE_DESCENDANTS |
+				CSS_SCOPE_SIBLINGS;
+	if (css_select_ctx_name_scope(select_ctx_of(c, n, NULL),
 					type, str, &scope) != CSS_OK)
 		scope = CSS_SCOPE_SELF | CSS_SCOPE_DESCENDANTS |
 				CSS_SCOPE_SIBLINGS | CSS_SCOPE_RELATIVE;
-	lwc_string_unref(str);
 	if ((scope & CSS_SCOPE_RELATIVE) != 0)
 		ask_above(c, n);
-	return scope & ~CSS_SCOPE_RELATIVE;
+	scope &= CSS_SCOPE_SELF | CSS_SCOPE_DESCENDANTS | CSS_SCOPE_SIBLINGS;
+
+	/* the rules of its shadow root, by :host() */
+	inner = html_shadow_select_ctx(n);
+	if (inner != NULL) {
+		uint32_t within = 0;
+
+		css_select_ctx_name_scope(inner, type, str, &within);
+		if ((within & CSS_SCOPE_HOST) != 0)
+			scope |= CSS_SCOPE_SELF;
+		if ((within & CSS_SCOPE_HOST_TREE) != 0) {
+			outdate_children((dom_node *) dom_node_shadow_root(n));
+			note_change(c, n, CHANGED_CONTENTS);
+		}
+	}
+	lwc_string_unref(str);
+	return scope;
 }
 
 /** Note that the boxes in a node are to be made again; those in a shadow root
@@ -688,6 +717,9 @@ static void outdate_tree(html_content *c, struct dom_shadow_root *root)
 	if (is_followed(c)) {
 		outdate_children((dom_node *) root);
 		note_contents(c, (dom_node *) root);
+		/* :host, which has gone or come */
+		outdate(dom_shadow_root_host(root), false);
+		note_change(c, dom_shadow_root_host(root), CHANGED_STYLE);
 	}
 }
 

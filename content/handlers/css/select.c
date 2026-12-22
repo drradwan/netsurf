@@ -86,6 +86,9 @@ static css_error node_is_focus(void *pw, void *node, bool *match);
 static css_error node_is_defined(void *pw, void *node, bool *match);
 static css_error first_child_node(void *pw, void *node, void **child);
 static css_error next_sibling_node(void *pw, void *node, void **sibling);
+static css_error node_shadow_host(void *pw, void *node, void **host);
+static css_error node_shadow_sheets(void *pw, void *node,
+		css_select_ctx **sheets);
 static css_error style_kept_answer(void *pw, void *node,
 		const css_selector_list *list, bool *kept, bool *match);
 static css_error style_has_answer(void *pw, void *node,
@@ -149,6 +152,8 @@ static css_select_handler selection_handler = {
 	node_is_defined,
 	first_child_node,
 	next_sibling_node,
+	node_shadow_host,
+	node_shadow_sheets,
 	style_kept_answer,
 	style_has_answer,
 };
@@ -453,6 +458,7 @@ css_error nscss_query_match(nscss_query *query, dom_node *node,
 	query_handler.node_count_siblings = node_count_siblings;
 	query_handler.node_is_empty = node_is_empty;
 	query_handler.node_is_scope = query_node_is_scope;
+	query_handler.node_shadow_host = NULL;
 	query_handler.node_kept_answer = NULL;
 	query_handler.node_has_answer = NULL;
 	query->ctx.scope = scope;
@@ -1640,6 +1646,29 @@ static css_error next_sibling_node(void *pw, void *node, void **sibling)
 
 	dom_node_get_next_sibling(node, &n);
 	*sibling = element_from(n);
+	return CSS_OK;
+}
+
+static css_error node_shadow_host(void *pw, void *node, void **host)
+{
+	dom_node *parent = NULL;
+	struct dom_shadow_root *root;
+
+	*host = NULL;
+	dom_node_get_parent_node(node, &parent);
+	if (parent == NULL)
+		return CSS_OK;
+	root = dom_node_as_shadow_root(parent);
+	if (root != NULL)
+		*host = dom_shadow_root_host(root);
+	dom_node_unref(parent);
+	return CSS_OK;
+}
+
+static css_error node_shadow_sheets(void *pw, void *node,
+		css_select_ctx **sheets)
+{
+	*sheets = html_shadow_select_ctx(node);
 	return CSS_OK;
 }
 
