@@ -25,6 +25,7 @@
 #include <sys/types.h>
 #include <stdbool.h>
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 #include <libnsfb.h>
 #include <libnsfb_plot.h>
@@ -39,6 +40,132 @@
 #include "framebuffer/fbtk.h"
 #include "framebuffer/framebuffer.h"
 #include "framebuffer/bitmap.h"
+#include "framebuffer/scale.h"
+
+/* Memory limit: screenfuls of scaled copies that are kept. One is what a page
+ * shows at once, the other what a scroll brings back. Fails if larger: memory
+ * for what nobody sees; if smaller: a page is scaled anew at each repaint. */
+#define KEPT_SCREENS 2
+
+/** A bitmap at another size */
+struct scaled {
+	struct scaled *next;
+	nsfb_t *of;
+	nsfb_t *copy;
+	int width;
+	int height;
+};
+
+/** Those that are kept, the last used first */
+static struct scaled *kept;
+
+static void scaled_free(struct scaled *s)
+{
+	nsfb_free(s->copy);
+	free(s);
+}
+
+/** A bitmap changed or goes: so do its copies */
+static void forget_scaled(nsfb_t *of)
+{
+	struct scaled **link = &kept;
+
+	while (*link != NULL) {
+		struct scaled *s = *link;
+
+		if (s->of == of) {
+			*link = s->next;
+			scaled_free(s);
+		} else {
+			link = &s->next;
+		}
+	}
+}
+
+/* exported interface documented in framebuffer/bitmap.h */
+nsfb_t *framebuffer_bitmap_scaled_part(nsfb_t *bitmap, int width, int height,
+		const nsfb_bbox_t *part)
+{
+	unsigned char *from, *to;
+	int from_width, from_height, from_line, to_line;
+	enum nsfb_format_e format;
+	nsfb_t *copy = nsfb_new(NSFB_SURFACE_RAM);
+
+	if (copy == NULL)
+		return NULL;
+	nsfb_get_geometry(bitmap, &from_width, &from_height, &format);
+	nsfb_get_buffer(bitmap, &from, &from_line);
+	nsfb_set_geometry(copy, part->x1 - part->x0, part->y1 - part->y0,
+			format);
+	if (nsfb_init(copy) == -1) {
+		nsfb_free(copy);
+		return NULL;
+	}
+	nsfb_get_buffer(copy, &to, &to_line);
+	if (from == NULL || to == NULL || fb_scale(
+			(const nsfb_colour_t *) (void *) from, from_width,
+			from_height, from_line / 4,
+			format == NSFB_FMT_ABGR8888, width, height, part,
+			(nsfb_colour_t *) (void *) to, to_line / 4) == false) {
+		nsfb_free(copy);
+		return NULL;
+	}
+	return copy;
+}
+
+/* exported interface documented in framebuffer/bitmap.h */
+nsfb_t *framebuffer_bitmap_scaled(nsfb_t *bitmap, int width, int height,
+		size_t screen_pixels)
+{
+	const nsfb_bbox_t whole = { 0, 0, width, height };
+	static size_t largest;
+	struct scaled **link, *s;
+	size_t pixels = 0;
+
+	/* what is half clear is drawn on a surface of its own, a smaller one */
+	if (screen_pixels > largest)
+		largest = screen_pixels;
+	screen_pixels = largest;
+
+	for (link = &kept; *link != NULL; link = &(*link)->next) {
+		s = *link;
+		if (s->of == bitmap && s->width == width &&
+				s->height == height) {
+			*link = s->next;
+			s->next = kept;
+			kept = s;
+			return s->copy;
+		}
+	}
+	if ((size_t) width * height > screen_pixels)
+		return NULL;
+
+	s = malloc(sizeof(*s));
+	if (s == NULL)
+		return NULL;
+	s->copy = framebuffer_bitmap_scaled_part(bitmap, width, height, &whole);
+	if (s->copy == NULL) {
+		free(s);
+		return NULL;
+	}
+	s->of = bitmap;
+	s->width = width;
+	s->height = height;
+	s->next = kept;
+	kept = s;
+
+	for (link = &kept; *link != NULL; ) {
+		s = *link;
+		pixels += (size_t) s->width * s->height;
+		if (pixels > KEPT_SCREENS * screen_pixels) {
+			*link = s->next;
+			scaled_free(s);
+		} else {
+			link = &s->next;
+		}
+	}
+	return kept->copy;
+}
 
 /**
  * Create a bitmap.
@@ -132,6 +259,7 @@ static void bitmap_destroy(void *bitmap)
 
 	assert(bm != NULL);
 
+	forget_scaled(bm);
 	nsfb_free(bm);
 }
 
@@ -141,7 +269,9 @@ static void bitmap_destroy(void *bitmap)
  *
  * \param  bitmap  a bitmap, as returned by bitmap_create()
  */
-static void bitmap_modified(void *bitmap) {
+static void bitmap_modified(void *bitmap)
+{
+	forget_scaled(bitmap);
 }
 
 /**
@@ -156,6 +286,8 @@ static void bitmap_set_opaque(void *bitmap, bool opaque)
 
 	assert(bm != NULL);
 
+	if (framebuffer_bitmap_get_opaque(bm) != opaque)
+		forget_scaled(bm);
 	if (opaque) {
 		nsfb_set_geometry(bm, 0, 0, NSFB_FMT_XBGR8888);
 	} else {
@@ -272,6 +404,7 @@ bitmap_render(struct bitmap *bitmap,
 	loc.y1 = height;
 
 	nsfb_plot_copy(bm, NULL, tbm, &loc);
+	forget_scaled(tbm);
 
 	nsfb_free(bm);
 

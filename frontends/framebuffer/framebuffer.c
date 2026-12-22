@@ -494,6 +494,45 @@ framebuffer_plot_path(const struct redraw_context *ctx,
 
 
 /**
+ * Plot what the clip shows of a bitmap that is larger than the screen at the
+ * size it is to have
+ */
+static nserror framebuffer_plot_part(nsfb_t *bm, int x, int y, int width,
+		int height, const nsfb_bbox_t *clip)
+{
+	nsfb_bbox_t loc = { x, y, x + width, y + height };
+	nsfb_bbox_t part;
+	nsfb_t *copy;
+	bool ok;
+
+	if (loc.x0 < clip->x0)
+		loc.x0 = clip->x0;
+	if (loc.y0 < clip->y0)
+		loc.y0 = clip->y0;
+	if (loc.x1 > clip->x1)
+		loc.x1 = clip->x1;
+	if (loc.y1 > clip->y1)
+		loc.y1 = clip->y1;
+	if (loc.x0 >= loc.x1 || loc.y0 >= loc.y1)
+		return NSERROR_OK;
+
+	part.x0 = loc.x0 - x;
+	part.y0 = loc.y0 - y;
+	part.x1 = loc.x1 - x;
+	part.y1 = loc.y1 - y;
+	copy = framebuffer_bitmap_scaled_part(bm, width, height, &part);
+	if (copy == NULL) {
+		/* without memory for it, the pixels that are nearest */
+		loc = (nsfb_bbox_t) { x, y, x + width, y + height };
+		ok = nsfb_plot_copy(bm, NULL, nsfb, &loc);
+	} else {
+		ok = nsfb_plot_copy(copy, NULL, nsfb, &loc);
+		nsfb_free(copy);
+	}
+	return ok ? NSERROR_OK : NSERROR_INVALID;
+}
+
+/**
  * Plot a bitmap
  *
  * Tiled plot of a bitmap image. (x,y) gives the top left
@@ -545,6 +584,28 @@ framebuffer_plot_bitmap(const struct redraw_context *ctx,
 	 * four directions from the initial tile).
 	 */
 
+	nsfb_plot_get_clip(nsfb, &clipbox);
+	nsfb_get_geometry(bm, &bmwidth, &bmheight, &bmformat);
+
+	/* At another size there is a smooth copy, if it is not too large. One
+	 * pixel is the same at any size. */
+	if (width > 0 && height > 0 && (width != bmwidth ||
+			height != bmheight) && bmwidth * bmheight > 1) {
+		int screen_width, screen_height;
+		nsfb_t *copy;
+
+		nsfb_get_geometry(nsfb, &screen_width, &screen_height, NULL);
+		copy = framebuffer_bitmap_scaled(bm, width, height,
+				(size_t) screen_width * screen_height);
+		if (copy != NULL) {
+			bm = copy;
+			nsfb_get_geometry(bm, &bmwidth, &bmheight, &bmformat);
+		} else if (!(repeat_x || repeat_y)) {
+			return framebuffer_plot_part(bm, x, y, width, height,
+					&clipbox);
+		}
+	}
+
 	if (!(repeat_x || repeat_y)) {
 		/* Not repeating at all, so just plot it */
 		loc.x0 = x;
@@ -558,8 +619,6 @@ framebuffer_plot_bitmap(const struct redraw_context *ctx,
 		return NSERROR_OK;
 	}
 
-	nsfb_plot_get_clip(nsfb, &clipbox);
-	nsfb_get_geometry(bm, &bmwidth, &bmheight, &bmformat);
 	nsfb_get_buffer(bm, &bmptr, &bmstride);
 
 	/* Optimise tiled plots of 1x1 bitmaps by replacing with a flat fill

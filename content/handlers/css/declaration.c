@@ -312,7 +312,7 @@ bool nscss_block_set(struct nscss_block *block, const char *name,
 	memcpy(text + name_len + 1, value, len);
 	free(escaped);
 	sheet = nscss_create_inline_style((const uint8_t *) text,
-			name_len + 1 + len, "UTF-8", "about:blank", false);
+			name_len + 1 + len, "UTF-8", NULL, false);
 	free(text);
 	if (sheet == NULL)
 		return false;

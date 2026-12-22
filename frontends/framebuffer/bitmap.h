@@ -21,6 +21,31 @@
 
 extern struct gui_bitmap_table *framebuffer_bitmap_table;
 
+struct nsfb_s;
+struct nsfb_bbox_s;
+
 bool framebuffer_bitmap_get_opaque(void *bitmap);
+
+/**
+ * A bitmap at another size, which is kept until the bitmap changes or goes
+ *
+ * \param bitmap         the bitmap
+ * \param width          the size to have it at
+ * \param height
+ * \param screen_pixels  how many the screen has, for how much is kept
+ * \return it, which stays the callee's, or NULL if it is larger than the screen
+ *         or memory ran out
+ */
+struct nsfb_s *framebuffer_bitmap_scaled(struct nsfb_s *bitmap, int width,
+		int height, size_t screen_pixels);
+
+/**
+ * A part of a bitmap at another size
+ *
+ * \param part  what is wanted of the bitmap at that size
+ * \return it, for the caller to free with nsfb_free(), or NULL
+ */
+struct nsfb_s *framebuffer_bitmap_scaled_part(struct nsfb_s *bitmap, int width,
+		int height, const struct nsfb_bbox_s *part);
 
 #endif /* NS_FB_BITMAP_H */

@@ -107,6 +107,81 @@ struct box *html_redraw_find_bg_box(struct box *box)
 	return NULL;
 }
 
+/** One side of a background-size: a share of the area's, or a length */
+static int background_side(const css_computed_style *style,
+		const css_unit_ctx *unit_len_ctx, css_fixed size, css_unit unit,
+		int area)
+{
+	if (unit == CSS_UNIT_PCT)
+		return lroundf(area * FIXTOFLT(size) / 100);
+	return lroundf(FIXTOFLT(css_unit_len2device_px(style, unit_len_ctx,
+			size, unit)));
+}
+
+/**
+ * The size a background image has by background-size (CSS Backgrounds 3, 2.9)
+ *
+ * \param background   the box whose background it is
+ * \param area_width   the size of what it is placed in
+ * \param area_height
+ * \param width        updated with that of the image
+ * \param height
+ */
+static void background_size(const struct box *background,
+		const css_unit_ctx *unit_len_ctx,
+		int area_width, int area_height, int *width, int *height)
+{
+	const int own_width = html_object_width(unit_len_ctx,
+			background->background);
+	const int own_height = html_object_height(unit_len_ctx,
+			background->background);
+	css_fixed w = 0, h = 0;
+	css_unit w_unit = CSS_UNIT_PX, h_unit = CSS_UNIT_PX;
+	const uint8_t type = css_computed_background_size(background->style,
+			&w, &w_unit, &h, &h_unit);
+	float across, down;
+
+	*width = own_width;
+	*height = own_height;
+	if (own_width <= 0 || own_height <= 0)
+		return;
+
+	switch (type) {
+	case CSS_BACKGROUND_SIZE_COVER:
+	case CSS_BACKGROUND_SIZE_CONTAIN:
+		across = (float) area_width / own_width;
+		down = (float) area_height / own_height;
+		/* the side that decides is the area's to the pixel */
+		if ((across > down) == (type == CSS_BACKGROUND_SIZE_COVER)) {
+			*width = area_width;
+			*height = lroundf(own_height * across);
+		} else {
+			*width = lroundf(own_width * down);
+			*height = area_height;
+		}
+		break;
+
+	case CSS_BACKGROUND_SIZE_SET:
+		/* below 0 is auto */
+		if (w >= 0)
+			*width = background_side(background->style,
+					unit_len_ctx, w, w_unit, area_width);
+		if (h >= 0)
+			*height = background_side(background->style,
+					unit_len_ctx, h, h_unit, area_height);
+		if (w < 0 && h >= 0)
+			*width = lroundf((float) own_width * *height /
+					own_height);
+		else if (h < 0 && w >= 0)
+			*height = lroundf((float) own_height * *width /
+					own_width);
+		break;
+
+	default:
+		break;
+	}
+}
+
 /**
  * Plot background images.
  *
@@ -213,11 +288,14 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 		}
 
 		/* handle background-position */
+		int bg_width, bg_height;
+
+		background_size(background, unit_len_ctx, width, height,
+				&bg_width, &bg_height);
 		css_computed_background_position(background->style,
 				&hpos, &hunit, &vpos, &vunit);
 		if (hunit == CSS_UNIT_PCT) {
-			x += (width -
-				html_object_width(unit_len_ctx, background->background)) *
+			x += (width - bg_width) *
 				scale * FIXTOFLT(hpos) / 100.;
 		} else {
 			x += (int) (FIXTOFLT(css_unit_len2device_px(
@@ -225,14 +303,19 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 					hpos, hunit)) * scale);
 		}
 		if (vunit == CSS_UNIT_PCT) {
-			y += (height -
-				html_object_height(unit_len_ctx, background->background)) *
+			y += (height - bg_height) *
 				scale * FIXTOFLT(vpos) / 100.;
 		} else {
 			y += (int) (FIXTOFLT(css_unit_len2device_px(
 					background->style, unit_len_ctx,
 					vpos, vunit)) * scale);
 		}
+
+		/* from here on those of the image */
+		width = bg_width;
+		height = bg_height;
+		if (width <= 0 || height <= 0)
+			plot_content = false;
 	}
 
 	/* special case for table rows as their background needs
@@ -306,89 +389,6 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 		}
 		/* and plot the image */
 		if (plot_content) {
-			int bg_iw = html_object_width(unit_len_ctx, background->background);
-			int bg_ih = html_object_height(unit_len_ctx, background->background);
-			int bg_w = bg_iw;
-			int bg_h = bg_ih;
-
-			/* Apply background-size */
-			{
-				css_fixed size_w = 0, size_h = 0;
-				css_unit unit_w = CSS_UNIT_PX;
-				css_unit unit_h = CSS_UNIT_PX;
-				uint8_t bg_size_type;
-
-				bg_size_type = css_computed_background_size(
-						background->style,
-						&size_w, &unit_w,
-						&size_h, &unit_h);
-
-				switch (bg_size_type) {
-				case CSS_BACKGROUND_SIZE_COVER:
-					if (bg_iw > 0 && bg_ih > 0) {
-						float sx = (float)width / bg_iw;
-						float sy = (float)height / bg_ih;
-						float s = (sx > sy) ? sx : sy;
-						bg_w = (int)(bg_iw * s);
-						bg_h = (int)(bg_ih * s);
-					}
-					break;
-				case CSS_BACKGROUND_SIZE_CONTAIN:
-					if (bg_iw > 0 && bg_ih > 0) {
-						float sx = (float)width / bg_iw;
-						float sy = (float)height / bg_ih;
-						float s = (sx < sy) ? sx : sy;
-						bg_w = (int)(bg_iw * s);
-						bg_h = (int)(bg_ih * s);
-					}
-					break;
-				case CSS_BACKGROUND_SIZE_SET:
-				{
-					bool w_auto = (unit_w == 0);
-					bool h_auto = (unit_h == 0);
-
-					if (!w_auto) {
-						if (unit_w == CSS_UNIT_PCT) {
-							bg_w = width *
-								FIXTOFLT(size_w) / 100.;
-						} else {
-							bg_w = (int)FIXTOFLT(
-								css_unit_len2device_px(
-								background->style,
-								unit_len_ctx,
-								size_w, unit_w));
-						}
-					}
-
-					if (!h_auto) {
-						if (unit_h == CSS_UNIT_PCT) {
-							bg_h = height *
-								FIXTOFLT(size_h) / 100.;
-						} else {
-							bg_h = (int)FIXTOFLT(
-								css_unit_len2device_px(
-								background->style,
-								unit_len_ctx,
-								size_h, unit_h));
-						}
-					}
-
-					if (w_auto && !h_auto && bg_ih > 0) {
-						bg_w = bg_iw * bg_h / bg_ih;
-					} else if (h_auto && !w_auto && bg_iw > 0) {
-						bg_h = bg_ih * bg_w / bg_iw;
-					}
-					break;
-				}
-				case CSS_BACKGROUND_SIZE_AUTO:
-				default:
-					break;
-				}
-			}
-
-			width = bg_w;
-			height = bg_h;
-
 			/* ensure clip area only as large as required */
 			if (!repeat_x) {
 				if (r.x0 < x)
@@ -458,6 +458,7 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 		const struct redraw_context *ctx)
 {
 	struct rect r = *clip;
+	int width = 0, height = 0;	/* those of the image */
 	bool repeat_x = false;
 	bool repeat_y = false;
 	bool plot_colour = true;
@@ -513,12 +514,13 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 		}
 
 		/* handle background-position */
+		background_size(box, unit_len_ctx, (b.x1 - b.x0) / scale,
+				(b.y1 - b.y0) / scale, &width, &height);
 		css_computed_background_position(box->style,
 				&hpos, &hunit, &vpos, &vunit);
 		if (hunit == CSS_UNIT_PCT) {
-			x += (b.x1 - b.x0 -
-					html_object_width(unit_len_ctx, box->background) *
-					scale) * FIXTOFLT(hpos) / 100.;
+			x += (b.x1 - b.x0 - width * scale) *
+					FIXTOFLT(hpos) / 100.;
 
 			if (!repeat_x && ((hpos < 2 && !first) ||
 					(hpos > 98 && !last))){
@@ -531,9 +533,8 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 		}
 
 		if (vunit == CSS_UNIT_PCT) {
-			y += (b.y1 - b.y0 -
-					html_object_height(unit_len_ctx, box->background) *
-					scale) * FIXTOFLT(vpos) / 100.;
+			y += (b.y1 - b.y0 - height * scale) *
+					FIXTOFLT(vpos) / 100.;
 		} else {
 			y += (int) (FIXTOFLT(css_unit_len2device_px(
 					box->style, unit_len_ctx,
@@ -557,91 +558,7 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 		}
 	}
 	/* and plot the image */
-	if (plot_content) {
-		int bg_iw = html_object_width(unit_len_ctx, box->background);
-		int bg_ih = html_object_height(unit_len_ctx, box->background);
-		int width = bg_iw;
-		int height = bg_ih;
-		int box_w = b.x1 - b.x0;
-		int box_h = b.y1 - b.y0;
-
-		/* Apply background-size */
-		{
-			css_fixed size_w = 0, size_h = 0;
-			css_unit unit_w = CSS_UNIT_PX;
-			css_unit unit_h = CSS_UNIT_PX;
-			uint8_t bg_size_type;
-
-			bg_size_type = css_computed_background_size(
-					box->style,
-					&size_w, &unit_w,
-					&size_h, &unit_h);
-
-			switch (bg_size_type) {
-			case CSS_BACKGROUND_SIZE_COVER:
-				if (bg_iw > 0 && bg_ih > 0) {
-					float sx = (float)box_w / (bg_iw * scale);
-					float sy = (float)box_h / (bg_ih * scale);
-					float s = (sx > sy) ? sx : sy;
-					width = (int)(bg_iw * s);
-					height = (int)(bg_ih * s);
-				}
-				break;
-			case CSS_BACKGROUND_SIZE_CONTAIN:
-				if (bg_iw > 0 && bg_ih > 0) {
-					float sx = (float)box_w / (bg_iw * scale);
-					float sy = (float)box_h / (bg_ih * scale);
-					float s = (sx < sy) ? sx : sy;
-					width = (int)(bg_iw * s);
-					height = (int)(bg_ih * s);
-				}
-				break;
-			case CSS_BACKGROUND_SIZE_SET:
-			{
-				bool w_auto = (unit_w == 0);
-				bool h_auto = (unit_h == 0);
-
-				if (!w_auto) {
-					if (unit_w == CSS_UNIT_PCT) {
-						width = box_w *
-							FIXTOFLT(size_w) /
-							(100. * scale);
-					} else {
-						width = (int)FIXTOFLT(
-							css_unit_len2device_px(
-							box->style,
-							unit_len_ctx,
-							size_w, unit_w));
-					}
-				}
-
-				if (!h_auto) {
-					if (unit_h == CSS_UNIT_PCT) {
-						height = box_h *
-							FIXTOFLT(size_h) /
-							(100. * scale);
-					} else {
-						height = (int)FIXTOFLT(
-							css_unit_len2device_px(
-							box->style,
-							unit_len_ctx,
-							size_h, unit_h));
-					}
-				}
-
-				if (w_auto && !h_auto && bg_ih > 0) {
-					width = bg_iw * height / bg_ih;
-				} else if (h_auto && !w_auto && bg_iw > 0) {
-					height = bg_ih * width / bg_iw;
-				}
-				break;
-			}
-			case CSS_BACKGROUND_SIZE_AUTO:
-			default:
-				break;
-			}
-		}
-
+	if (plot_content && width > 0 && height > 0) {
 		if (!repeat_x) {
 			if (r.x0 < x)
 				r.x0 = x;

@@ -162,13 +162,23 @@ static css_select_handler selection_handler = {
 	style_container,
 };
 
+/** Leave an address as it is written: a declaration is kept as text, to be read
+ * again where its base is known */
+static css_error leave_url(void *pw, const char *base, lwc_string *rel,
+		lwc_string **abs)
+{
+	*abs = lwc_string_ref(rel);
+	return CSS_OK;
+}
+
 /**
  * Create an inline style
  *
  * \param data          Source data
  * \param len           Length of data in bytes
  * \param charset       Charset of data, or NULL if unknown
- * \param url           Base URL of document containing data
+ * \param url           Base URL of document containing data, or NULL to leave
+ *                      its addresses as they are
  * \param allow_quirks  True to permit CSS parsing quirks
  * \return Pointer to stylesheet, or NULL on failure.
  */
@@ -182,11 +192,11 @@ css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
 	params.params_version = CSS_STYLESHEET_PARAMS_VERSION_1;
 	params.level = CSS_LEVEL_DEFAULT;
 	params.charset = charset;
-	params.url = url;
+	params.url = url != NULL ? url : "about:blank";
 	params.title = NULL;
 	params.allow_quirks = allow_quirks;
 	params.inline_style = true;
-	params.resolve = nscss_resolve_url;
+	params.resolve = url != NULL ? nscss_resolve_url : leave_url;
 	params.resolve_pw = NULL;
 	params.import = NULL;
 	params.import_pw = NULL;
