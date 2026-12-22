@@ -50,6 +50,7 @@
 #include "html/html.h"
 #include "html/private.h"
 #include "html/object.h"
+#include "html/rebuild.h"
 #include "html/box.h"
 #include "html/box_manipulate.h"
 #include "html/box_construct.h"
@@ -1386,7 +1387,8 @@ static void svg_put_node(struct svg_writer *w, dom_node *node, bool root,
 	svg_puts(w, "<");
 	svg_put(w, dom_string_data(name), dom_string_byte_length(name));
 	if (root)
-		svg_puts(w, " xmlns=\"http://www.w3.org/2000/svg\""
+		/* lunasvg_c.cpp reads the last: not stretched without viewBox */
+		svg_puts(w, " data-inline=\"\" xmlns=\"http://www.w3.org/2000/svg\""
 				" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
 	if (dom_node_get_attributes(node, &attrs) == DOM_NO_ERR &&
 			attrs != NULL)
@@ -1500,6 +1502,57 @@ static bool is_svg_root(dom_node *n)
 
 
 /**
+ * Write the fill or stroke that the page's styles give an svg element
+ *
+ * \return the number of characters, none if its own attribute decides
+ */
+static int svg_paint(char *text, size_t size, const char *name, dom_node *n,
+		const css_computed_style *style,
+		uint8_t (*get)(const css_computed_style *, css_color *))
+{
+	css_color color = 0, above_color = 0;
+	uint8_t type, above = CSS_PAINT_INHERIT;
+	css_select_results *styles;
+	dom_string *attr = NULL;
+	dom_node *parent;
+	bool has = false;
+	int len = 0;
+
+	if (style == NULL || dom_string_create((const uint8_t *) name,
+			strlen(name), &attr) != DOM_NO_ERR)
+		return 0;
+	dom_element_has_attribute(n, attr, &has);
+	dom_string_unref(attr);
+	type = get(style, &color);
+	if (has) {
+		/* It is the weakest rule of all, but wins over what is
+		 * inherited (SVG 2, 6.6) */
+		parent = dom_node_flat_parent(n);
+		styles = parent != NULL ? html_kept_style(parent) : NULL;
+		if (styles != NULL)
+			above = get(styles->styles[CSS_PSEUDO_ELEMENT_NONE],
+					&above_color);
+		if (parent != NULL)
+			dom_node_unref(parent);
+		if (styles == NULL || (above == type && above_color == color))
+			return 0;
+	}
+	if (type == CSS_PAINT_NONE)
+		len = snprintf(text, size, "%s:none;", name);
+	if (type == CSS_PAINT_CURRENT_COLOR) {
+		/* LunaSVG does not know its own color yet when it reads this */
+		color = 0xff000000;
+		css_computed_color(style, &color);
+		type = CSS_PAINT_COLOR;
+	}
+	if (type == CSS_PAINT_COLOR)
+		len = snprintf(text, size, "%s:#%06x;%s-opacity:%.3f;", name,
+				(unsigned) (color & 0xffffff), name,
+				(color >> 24) / 255.0);
+	return len;
+}
+
+/**
  * An svg element in HTML: a replaced box showing its drawing
  *
  * Its elements are written as an SVG document, with what it refers to
@@ -1514,7 +1567,7 @@ box_svg(dom_node *n, html_content *content, struct box *box,
 		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 	static const char prefix[] = "data:image/svg+xml;base64,";
 	struct svg_writer w = { .root = n };
-	char color[32], *url_text;
+	char color[128], *url_text;
 	css_color c = 0xff000000;
 	nsurl *url = NULL;
 	size_t i, o;
@@ -1529,7 +1582,12 @@ box_svg(dom_node *n, html_content *content, struct box *box,
 
 	if (box->style != NULL)
 		css_computed_color(box->style, &c);
-	snprintf(color, sizeof color, "color:#%06x;", (unsigned) (c & 0xffffff));
+	o = snprintf(color, sizeof color, "color:#%06x;",
+			(unsigned) (c & 0xffffff));
+	o += svg_paint(color + o, sizeof color - o, "fill", n, box->style,
+			css_computed_fill);
+	svg_paint(color + o, sizeof color - o, "stroke", n, box->style,
+			css_computed_stroke);
 	svg_put_node(&w, n, true, color);
 	for (i = 0; i != w.n_ids; i++)
 		dom_string_unref(w.ids[i]);
