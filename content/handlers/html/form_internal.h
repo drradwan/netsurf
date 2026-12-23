@@ -297,7 +297,8 @@ const char *form_select_mouse_action(struct form_control *control,
  * \param x X coordinate of drag end
  * \param y Y coordinate of drag end
  */
-void form_select_mouse_drag_end(struct form_control *control,
+void form_select_mouse_drag_end(struct html_content *html,
+		struct form_control *control,
 		enum browser_mouse_state mouse, int x, int y);
 
 

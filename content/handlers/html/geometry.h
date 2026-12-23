@@ -126,4 +126,18 @@ void html_contents_end(const css_unit_ctx *unit_len_ctx,
 void html_scroll_size(const css_unit_ctx *unit_len_ctx,
 		const struct box *box, int *width, int *height);
 
+/**
+ * How far from its place in the layout a box shows on the page
+ *
+ * That is as far as the page is scrolled for what is fixed, else nothing.
+ */
+void html_fixed_shift(struct html_content *c, const struct box *box, int *x,
+		int *y);
+
+/** box_coords(), where the box shows */
+void html_box_coords(struct html_content *c, struct box *box, int *x, int *y);
+
+/** box_transform_into() of a point of the page */
+void html_point_into(struct html_content *c, struct box *box, int *x, int *y);
+
 #endif

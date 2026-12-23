@@ -31,6 +31,7 @@
 #include "netsurf/misc.h"
 #include "desktop/textarea.h"
 
+#include "html/geometry.h"
 #include "html/private.h"
 #include "html/transform.h"
 #include "html/interaction.h"
@@ -202,7 +203,9 @@ static void box_textarea_callback(void *data, struct textarea_msg *msg)
 		r.x1 += x;
 		r.y1 += y;
 		box_transform_to_page(&html->unit_len_ctx, box, NULL, 1, &r);
-		content__request_redraw((struct content *)html, r.x0, r.y0,
+		html_fixed_shift(html, box, &x, &y);
+		content__request_redraw((struct content *)html, r.x0 + x,
+				r.y0 + y,
 				r.x1 - r.x0, r.y1 - r.y0);
 	}
 		break;

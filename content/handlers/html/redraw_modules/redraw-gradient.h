@@ -14,8 +14,8 @@
 /** The gradients that a style has for a background, or NULL */
 lwc_string *html_background_gradients(const css_computed_style *style);
 
-/** The address below those gradients, as a string to free(), or NULL */
-char *html_address_below_gradients(const lwc_string *gradients);
+/** The address among those gradients, as a string to free(), or NULL */
+char *html_address_among_gradients(const lwc_string *gradients);
 
 /**
  * Plot the gradients of a style, the last of them first
@@ -24,11 +24,12 @@ char *html_address_below_gradients(const lwc_string *gradients);
  *               for background-size
  * \param clip   Nothing outside is plotted
  * \param scale  Of lengths
+ * \param above  Those above the address among them, or all; else those below
  */
 bool html_redraw_gradients(const lwc_string *gradients,
 		const css_computed_style *style,
 		const css_unit_ctx *unit_len_ctx, const struct rect *area,
-		const struct rect *clip, float scale,
+		const struct rect *clip, float scale, bool above,
 		const struct redraw_context *ctx);
 
 #endif

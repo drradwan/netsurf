@@ -36,6 +36,7 @@
 #include "html/html.h"
 #include "html/private.h"
 #include "html/box_inspect.h"
+#include "html/form_internal.h"
 #include "html/layout_internal.h"
 
 /** Sizes of tracks are in 1/64 of a pixel, so that thirds add up */

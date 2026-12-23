@@ -840,7 +840,7 @@ construct_element(struct box_construct_ctx *ctx,
 		nsurl *url;
 		nserror error;
 		char *below = css_is_gradient(bgimage_uri) ?
-				html_address_below_gradients(bgimage_uri) :
+				html_address_among_gradients(bgimage_uri) :
 				NULL;
 
 		/* TODO: we get a url out of libcss as a lwc string, but

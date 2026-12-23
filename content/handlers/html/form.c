@@ -60,6 +60,7 @@
 #include "html/activation.h"
 #include "html/box.h"
 #include "html/box_inspect.h"
+#include "html/geometry.h"
 #include "html/font.h"
 #include "html/form_internal.h"
 
@@ -1892,7 +1893,8 @@ form_select_mouse_action(struct form_control *control,
 
 /* private interface described in html/form_internal.h */
 void
-form_select_mouse_drag_end(struct form_control *control,
+form_select_mouse_drag_end(struct html_content *html,
+			   struct form_control *control,
 			   browser_mouse_state mouse,
 			   int x, int y)
 {
@@ -1904,7 +1906,7 @@ form_select_mouse_drag_end(struct form_control *control,
 	box = control->box;
 
 	/* Get global coords of scrollbar */
-	box_coords(box, &box_x, &box_y);
+	html_box_coords(html, box, &box_x, &box_y);
 	box_x -= box->border[LEFT].width;
 	box_y += box->height + box->border[BOTTOM].width +
 			box->padding[BOTTOM] + box->padding[TOP];
@@ -1950,7 +1952,7 @@ void form_select_menu_callback(void *client_data,
 	struct box *box;
 
 	box = html->visible_select_menu->box;
-	box_coords(box, &menu_x, &menu_y);
+	html_box_coords(html, box, &menu_x, &menu_y);
 
 	menu_x -= box->border[LEFT].width;
 	menu_y += box->height + box->border[BOTTOM].width +

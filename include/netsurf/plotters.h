@@ -394,6 +394,21 @@ struct plotter_table {
 			const struct rect *edge);
 
 	/**
+	 * Plot a row of pixels, each in a colour of its own
+	 *
+	 * optional, may be NULL
+	 *
+	 * \param ctx The current redraw context.
+	 * \param x, y Where the first one is; the others are right of it
+	 * \param c Their colours, which may not be opaque
+	 * \param n Their number
+	 * \return NSERROR_OK on success, else nothing was plotted
+	 */
+	nserror (*pixels)(
+			const struct redraw_context *ctx,
+			int x, int y, const colour *c, int n);
+
+	/**
 	 * Start of what is seen only within a shape with rounded corners
 	 *
 	 * optional, may be NULL. All that is plotted until round_end() has to be

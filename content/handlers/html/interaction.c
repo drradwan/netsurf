@@ -184,7 +184,7 @@ static void html_box_drag_start(html_content *html, struct box *box,
 {
 	int scroll_mouse_x, scroll_mouse_y;
 
-	box_transform_into(&html->unit_len_ctx, box, &x, &y);
+	html_point_into(html, box, &x, &y);
 
 	if (box->scroll_x != NULL) {
 		scroll_mouse_x = x;
@@ -316,7 +316,7 @@ html_overflow_scroll_drag_end(html_content *html,
 	struct box *box;
 
 	box = data->box;
-	box_transform_into(&html->unit_len_ctx, box, &x, &y);
+	html_point_into(html, box, &x, &y);
 
 	if (scrollbar_is_horizontal(scrollbar)) {
 		scroll_mouse_x = x;
@@ -359,11 +359,11 @@ mouse_action_select_menu(html_content *html,
 	bw_drag_type = browser_window_get_drag_type(bw);
 	if (bw_drag_type != DRAGGING_NONE && !mouse) {
 		/* drag end: select menu */
-		form_select_mouse_drag_end(html->visible_select_menu, mouse, x, y);
+		form_select_mouse_drag_end(html, html->visible_select_menu, mouse, x, y);
 	}
 
 	box = html->visible_select_menu->box;
-	box_coords(box, &box_x, &box_y);
+	html_box_coords(html, box, &box_x, &box_y);
 
 	box_x -= box->border[LEFT].width;
 	box_y += box->height + box->border[BOTTOM].width +
@@ -483,7 +483,7 @@ mouse_action_drag_scrollbar(html_content *html,
 
 	box = data->box;
 
-	box_transform_into(&html->unit_len_ctx, box, &x, &y);
+	html_point_into(html, box, &x, &y);
 
 	if (scrollbar_is_horizontal(scr)) {
 		scroll_mouse_x = x;
@@ -538,7 +538,7 @@ mouse_action_drag_textarea(html_content *html,
 	       box->gadget->type == GADGET_PASSWORD ||
 	       box->gadget->type == GADGET_TEXTBOX);
 
-	box_transform_into(&html->unit_len_ctx, box, &x, &y);
+	html_point_into(html, box, &x, &y);
 	textarea_mouse_action(box->gadget->data.text.ta,
 			      mouse,
 			      x,
@@ -563,7 +563,7 @@ mouse_action_drag_content(html_content *html,
 	box = html->drag_owner.content;
 	assert(box->object != NULL);
 
-	box_transform_into(&html->unit_len_ctx, box, &x, &y);
+	html_point_into(html, box, &x, &y);
 	content_mouse_track(box->object,
 			    bw, mouse,
 			    x,
@@ -2027,6 +2027,17 @@ void html_set_focus(html_content *html, html_focus_type focus_type,
 			if (clip != NULL)
 				box_transform_to_page(&html->unit_len_ctx, in,
 						NULL, 0, &cr);
+			html_fixed_shift(html, in, &x_off, &y_off);
+			line.x0 += x_off;
+			line.x1 += x_off;
+			line.y0 += y_off;
+			line.y1 += y_off;
+			if (clip != NULL) {
+				cr.x0 += x_off;
+				cr.x1 += x_off;
+				cr.y0 += y_off;
+				cr.y1 += y_off;
+			}
 		}
 
 		msg_data.caret.type = CONTENT_CARET_SET_POS;

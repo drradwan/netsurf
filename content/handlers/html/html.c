@@ -1543,10 +1543,12 @@ void html_redraw_a_box(hlcache_handle *h, struct box *box)
 void html__redraw_a_box(struct html_content *html, struct box *box)
 {
 	struct rect r;
+	int sx, sy;
 
 	box_bounds(box, &r);
 	box_transform_to_page(&html->unit_len_ctx, box, NULL, 1, &r);
-	content__request_redraw((struct content *)html, r.x0, r.y0,
+	html_fixed_shift(html, box, &sx, &sy);
+	content__request_redraw((struct content *)html, r.x0 + sx, r.y0 + sy,
 			r.x1 - r.x0, r.y1 - r.y0);
 }
 
@@ -2238,7 +2240,7 @@ static bool html_drop_file_at_point(struct content *c, int x, int y, char *file)
 		size = strlen(utf8_buff);
 
 		/* Simulate a click over the input box, to place caret */
-		box_transform_into(&html->unit_len_ctx, text_box, &x, &y);
+		html_point_into(html, text_box, &x, &y);
 		textarea_mouse_action(text_box->gadget->data.text.ta,
 				BROWSER_MOUSE_PRESS_1, x, y);
 

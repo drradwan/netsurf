@@ -401,6 +401,10 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 			}
 		}
 		shown = r;
+		if (gradients != NULL && html_redraw_gradients(gradients,
+				background->style, unit_len_ctx, &area, &shown,
+				scale, false, ctx) == false)
+			return false;
 		/* and plot the image */
 		if (plot_content) {
 			/* ensure clip area only as large as required */
@@ -444,7 +448,7 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 			if (ctx->plot->clip(ctx, &shown) != NSERROR_OK ||
 					html_redraw_gradients(gradients,
 					background->style, unit_len_ctx, &area,
-					&shown, scale, ctx) == false)
+					&shown, scale, true, ctx) == false)
 				return false;
 		}
 
@@ -584,6 +588,9 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 			}
 		}
 	}
+	if (gradients != NULL && html_redraw_gradients(gradients, box->style,
+			unit_len_ctx, &b, clip, scale, false, ctx) == false)
+		return false;
 	/* and plot the image */
 	if (plot_content) {
 		if (!repeat_x) {
@@ -622,7 +629,7 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 	}
 	if (gradients != NULL && (ctx->plot->clip(ctx, clip) != NSERROR_OK ||
 			html_redraw_gradients(gradients, box->style,
-			unit_len_ctx, &b, clip, scale, ctx) == false))
+			unit_len_ctx, &b, clip, scale, true, ctx) == false))
 		return false;
 
 	return true;

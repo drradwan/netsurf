@@ -681,8 +681,7 @@ int32_t box_layer_z(const struct box *box)
 	return z;
 }
 
-/** The box that is painted in, as html_redraw_box() has it: one with a negative
- * z-index is not painted later than what it is in, and makes none of its own */
+/** The box whose layer a box is painted in, as html_redraw_box() has it */
 static const struct box *layer_around(const struct box *box)
 {
 	const struct box *b;
@@ -696,7 +695,7 @@ static const struct box *layer_around(const struct box *box)
 		return b;
 	}
 	for (b = box->parent; b != NULL && b->parent != NULL; b = b->parent)
-		if (box_makes_layer(b) && box_layer_z(b) >= 0)
+		if (box_makes_layer(b))
 			return b;
 	return b;
 }
@@ -704,8 +703,7 @@ static const struct box *layer_around(const struct box *box)
 /** The layer that a box is painted in, or that it makes */
 static const struct box *layer_of(const struct box *box)
 {
-	if (box->parent == NULL ||
-			(box_makes_layer(box) && box_layer_z(box) >= 0))
+	if (box->parent == NULL || box_makes_layer(box))
 		return box;
 	return layer_around(box);
 }
@@ -719,8 +717,24 @@ static unsigned int layer_depth(const struct box *layer)
 	return depth;
 }
 
-/** Whether a layer is painted over another that comes before it in the tree */
-static bool is_over(const struct box *layer, const struct box *before)
+static bool is_around(const struct box *box, const struct box *b)
+{
+	for (; b != NULL; b = b->parent)
+		if (b == box)
+			return true;
+	return false;
+}
+
+/**
+ * Whether a layer is over another that comes before it in the tree
+ *
+ * One with a negative z-index is below what is in the layer it is in, but over
+ * the background of the boxes around it (CSS 2.1 Appendix E, 3).
+ *
+ * \param last  What was hit in the other one
+ */
+static bool is_over(const struct box *layer, const struct box *before,
+		const struct box *last)
 {
 	unsigned int a = layer_depth(layer), b = layer_depth(before);
 	unsigned int common = min(a, b);
@@ -735,8 +749,12 @@ static bool is_over(const struct box *layer, const struct box *before)
 		lower = before;
 		before = layer_around(before);
 	}
-	if (layer == before)	/* one in the other */
-		return upper != layer || lower == before;
+	if (layer == before) {	/* one in the other */
+		if (upper != layer)
+			return box_layer_z(upper) >= 0 ||
+					is_around(last, upper);
+		return lower == before || box_layer_z(lower) < 0;
+	}
 	while (layer != before) {
 		upper = layer;
 		lower = before;
@@ -764,7 +782,7 @@ bool box_can_be_hit(const struct box *box)
 const struct box *box_layer_at_point(const css_unit_ctx *unit_len_ctx,
 		struct box *root, int sx, int sy, int *x, int *y)
 {
-	const struct box *top = root;
+	const struct box *top = root, *last = root;
 	int pass;
 
 	/* what is fixed is laid out where it is when the page is not scrolled */
@@ -789,8 +807,10 @@ const struct box *box_layer_at_point(const css_unit_ctx *unit_len_ctx,
 				continue;
 			layer = layer_of(box);
 			if (layer != had && layer != top &&
-					is_over(layer, top))
+					is_over(layer, top, last))
 				top = layer;
+			if (layer == top)
+				last = box;
 			had = layer;
 		}
 	}

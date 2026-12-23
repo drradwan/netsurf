@@ -59,6 +59,7 @@
 
 #include "html/box.h"
 #include "html/box_inspect.h"
+#include "html/geometry.h"
 #include "html/box_manipulate.h"
 #include "html/font.h"
 #include "html/form_internal.h"
@@ -197,7 +198,7 @@ bool html_redraw(struct content *c, struct content_redraw_data *data,
 	if (select) {
 		int menu_x, menu_y;
 		box = html->visible_select_menu->box;
-		box_coords(box, &menu_x, &menu_y);
+		html_box_coords(html, box, &menu_x, &menu_y);
 
 		menu_x -= box->border[LEFT].width;
 		menu_y += box->height + box->border[BOTTOM].width +

@@ -1049,6 +1049,16 @@ knockout_plot_group_transform_start(const struct redraw_context *ctx,
 }
 
 static nserror
+knockout_plot_pixels(const struct redraw_context *ctx,
+		int x, int y, const colour *c, int n)
+{
+	if (real_plot.pixels == NULL)
+		return NSERROR_NOT_IMPLEMENTED;
+	knockout_plot_flush(ctx);
+	return real_plot.pixels(ctx, x, y, c, n);
+}
+
+static nserror
 knockout_plot_round_start(const struct redraw_context *ctx,
 		const struct round_rect *shape)
 {
@@ -1139,6 +1149,7 @@ const struct plotter_table knockout_plotters = {
 	.group_transform_start = knockout_plot_group_transform_start,
 	.group_transform_again = knockout_plot_group_transform_again,
 	.group_transform_end = knockout_plot_group_transform_end,
+	.pixels = knockout_plot_pixels,
 	.round_start = knockout_plot_round_start,
 	.round_end = knockout_plot_round_end,
 	.flush = knockout_plot_flush,

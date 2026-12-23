@@ -45,6 +45,8 @@ struct reader {
 	const css_computed_style *style;
 	const css_unit_ctx *unit_len_ctx;
 	float scale;
+	bool above;	/**< wanted: those above an address, else below it */
+	bool past;	/**< the address was before this */
 };
 
 /* exported interface documented in redraw-gradient.h */
@@ -63,9 +65,14 @@ lwc_string *html_background_gradients(const css_computed_style *style)
 static const char *item_end(const char *s, const char *end)
 {
 	int depth = 0;
+	bool quoted = false;
 
 	for (; s < end; s++) {
-		if (*s == '(')
+		if (*s == '"')
+			quoted = !quoted;
+		else if (quoted)
+			continue;
+		else if (*s == '(')
 			depth++;
 		else if (*s == ')')
 			depth--;
@@ -76,7 +83,7 @@ static const char *item_end(const char *s, const char *end)
 }
 
 /* exported interface documented in redraw-gradient.h */
-char *html_address_below_gradients(const lwc_string *gradients)
+char *html_address_among_gradients(const lwc_string *gradients)
 {
 	const char *s = lwc_string_data(gradients);
 	const char *end = s + lwc_string_length(gradients);
@@ -84,18 +91,17 @@ char *html_address_below_gradients(const lwc_string *gradients)
 	while (s < end) {
 		const char *stop;
 
-		if (strncmp(s, "url(", 4) == 0) {
-			/* the last, which may have brackets and commas */
-			size_t len = end - s - 5;
+		stop = item_end(s, end);
+		if (strncmp(s, "url(\"", 5) == 0 && stop - s > 7) {
+			size_t len = stop - s - 7;
 			char *url = malloc(len + 1);
 
 			if (url != NULL) {
-				memcpy(url, s + 4, len);
+				memcpy(url, s + 5, len);
 				url[len] = '\0';
 			}
 			return url;
 		}
-		stop = item_end(s, end);
 		s = stop < end ? stop + 2 : end;
 	}
 	return NULL;
@@ -458,6 +464,55 @@ static colour colour_at(const struct gradient *g, int px, int py)
 			g->steps - 1 : (unsigned int) i];
 }
 
+/** The colours of n pixels of a row of tiles w wide, from one of its pixels on */
+static void colours_of_row(const struct gradient *g, int px, int py, int w,
+		colour *row, int n)
+{
+	const float range = g->last - g->first;
+	const float by_range = range > 0 ? g->steps / range : 0;
+	const bool wraps = g->repeating && range > 0;
+	const float down = (py + 0.5f - g->cy) * g->dy;
+	int i;
+
+	for (i = 0; i < n; ) {
+		float across = (px + 0.5f - g->cx) * g->dx;
+		float at = across + down - g->first;
+		int left = min(n - i, w - px);
+
+		px = 0;
+		if (wraps && g->radial == false)
+			at -= floorf(at / range) * range;
+		for (; left-- > 0; i++, across += g->dx, at += g->dx) {
+			int step;
+
+			if (g->radial) {
+				at = sqrtf(across * across + down * down) -
+						g->first;
+				if (wraps)
+					at -= floorf(at / range) * range;
+			} else if (wraps) {
+				if (at >= range)
+					at -= range;
+				else if (at < 0)
+					at += range;
+				/* steps as long as all of it */
+				if (at >= range || at < 0)
+					at -= floorf(at / range) * range;
+			}
+			if (at < 0) {
+				row[i] = g->before;
+			} else if (at >= range) {
+				row[i] = g->after;
+			} else {
+				step = at * by_range;
+				row[i] = g->step[(unsigned int) step >=
+						g->steps ? g->steps - 1 :
+						(unsigned int) step];
+			}
+		}
+	}
+}
+
 static bool plot(const struct redraw_context *ctx, colour c, int x0, int y0,
 		int x1, int y1)
 {
@@ -484,6 +539,8 @@ static bool plot_gradient(const struct gradient *g, int x, int y, int w, int h,
 	const bool rows = g->radial == false && g->dx == 0;
 	const bool columns = g->radial == false && g->dy == 0;
 	int px, py, from;
+	colour *row;
+	bool ok = true;
 
 	if (rows || columns) {
 		const int start = rows ? r->y0 : r->x0;
@@ -507,27 +564,26 @@ static bool plot_gradient(const struct gradient *g, int x, int y, int w, int h,
 		}
 		return true;
 	}
-	for (py = r->y0; py < r->y1; py++) {
-		int ty = in_tile(py - y, h), tx = in_tile(r->x0 - x, w);
-		colour had = colour_at(g, tx, ty);
+	row = malloc((r->x1 - r->x0) * sizeof(*row));
+	if (row == NULL)
+		return true;
+	for (py = r->y0; ok && py < r->y1; py++) {
+		colours_of_row(g, in_tile(r->x0 - x, w), in_tile(py - y, h), w,
+				row, r->x1 - r->x0);
+		if (ctx->plot->pixels != NULL && ctx->plot->pixels(ctx, r->x0,
+				py, row, r->x1 - r->x0) == NSERROR_OK)
+			continue;
+		for (px = from = r->x0; ok && px < r->x1; ) {
+			const colour had = row[px - r->x0];
 
-		for (px = from = r->x0; px < r->x1; ) {
-			colour c = had;
-
-			if (++px < r->x1) {
-				if (++tx == w)
-					tx = 0;
-				c = colour_at(g, tx, ty);
-				if (c == had)
-					continue;
-			}
-			if (plot(ctx, had, from, py, px, py + 1) == false)
-				return false;
+			if (++px < r->x1 && row[px - r->x0] == had)
+				continue;
+			ok = plot(ctx, had, from, py, px, py + 1);
 			from = px;
-			had = c;
 		}
 	}
-	return true;
+	free(row);
+	return ok;
 }
 
 /** One side of a background-size, or all of the area */
@@ -552,23 +608,29 @@ static int tile_place(const struct reader *r, css_fixed place, css_unit unit,
 			r->unit_len_ctx, place, unit)) * r->scale);
 }
 
-/** Plot those of a list from its last to its first */
+/** Plot the wanted ones of a list from its last to its first */
 static bool plot_list(struct reader r, int x, int y, int w, int h,
 		const struct rect *clip, const struct redraw_context *ctx)
 {
 	const char *end = item_end(r.s, r.end);
+	const bool is_address = strncmp(r.s, "url(\"", 5) == 0;
 	struct gradient g = { .step = NULL };
 	struct stop stop[MAX_STOPS + 1];
 	unsigned int n;
 	bool ok = true;
 
+	if (is_address && r.above)
+		return true;
 	if (end < r.end) {
 		struct reader rest = r;
 
 		rest.s = end + 2;
+		rest.past = r.past || is_address;
 		if (plot_list(rest, x, y, w, h, clip, ctx) == false)
 			return false;
 	}
+	if (is_address || (r.above == false && r.past == false))
+		return true;
 	r.end = end;
 	g.repeating = take(&r, "repeating-");
 	if (take(&r, "linear-gradient("))
@@ -588,13 +650,13 @@ static bool plot_list(struct reader r, int x, int y, int w, int h,
 bool html_redraw_gradients(const lwc_string *gradients,
 		const css_computed_style *style,
 		const css_unit_ctx *unit_len_ctx, const struct rect *area,
-		const struct rect *clip, float scale,
+		const struct rect *clip, float scale, bool above,
 		const struct redraw_context *ctx)
 {
 	struct reader r = { lwc_string_data(gradients),
 			lwc_string_data(gradients) +
 			lwc_string_length(gradients), style, unit_len_ctx,
-			scale };
+			scale, above, false };
 	css_fixed a = 0, b = 0;
 	css_unit au = CSS_UNIT_PX, bu = CSS_UNIT_PX;
 	uint8_t repeat = css_computed_background_repeat(style);

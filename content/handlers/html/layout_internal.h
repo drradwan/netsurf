@@ -539,6 +539,16 @@ static inline bool lh__is_width_of_contents(uint8_t type)
 			type == CSS_WIDTH_MIN_CONTENT;
 }
 
+/** Whether a box is a control that is as wide as it likes, not as something in
+ * it: layout gives it a width where that is auto */
+static inline bool lh__is_field(const struct box *box)
+{
+	return box->gadget != NULL && (box->gadget->type == GADGET_TEXTBOX ||
+			box->gadget->type == GADGET_PASSWORD ||
+			box->gadget->type == GADGET_FILE ||
+			box->gadget->type == GADGET_TEXTAREA);
+}
+
 /** The content width of such a box (CSS Sizing 3, 5.1) */
 static inline int lh__width_of_contents(const css_unit_ctx *unit_len_ctx,
 		const struct box *box, uint8_t type, int available_width)
@@ -603,6 +613,7 @@ static inline void layout_find_dimensions(
 			layout_handle_box_sizing(unit_len_ctx, box,
 					available_width, true, width);
 		} else if (lh__is_width_of_contents(type) &&
+				lh__is_field(box) == false &&
 				box->max_width != UNKNOWN_MAX_WIDTH) {
 			*width = lh__width_of_contents(unit_len_ctx, box,
 					type, available_width);

@@ -1059,3 +1059,33 @@ void html_scroll_events_free(html_content *c)
 	free(c->scrolled);
 	c->scrolled = NULL;
 }
+
+/* exported interface documented in html/geometry.h */
+void html_fixed_shift(html_content *c, const struct box *box, int *x, int *y)
+{
+	*x = *y = 0;
+	if (box_in_fixed(box))
+		html_window_scrolled(c, x, y);
+}
+
+/* exported interface documented in html/geometry.h */
+void html_box_coords(html_content *c, struct box *box, int *x, int *y)
+{
+	int sx, sy;
+
+	html_fixed_shift(c, box, &sx, &sy);
+	box_coords(box, x, y);
+	*x += sx;
+	*y += sy;
+}
+
+/* exported interface documented in html/geometry.h */
+void html_point_into(html_content *c, struct box *box, int *x, int *y)
+{
+	int sx, sy;
+
+	html_fixed_shift(c, box, &sx, &sy);
+	*x -= sx;
+	*y -= sy;
+	box_transform_into(&c->unit_len_ctx, box, x, y);
+}

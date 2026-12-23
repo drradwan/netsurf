@@ -1488,6 +1488,53 @@ static uint32_t *surface_row(uint8_t *ptr, int linelen, int y)
 	return (uint32_t *) (void *) (ptr + y * linelen);
 }
 
+/** Plot a row of pixels, each in a colour of its own */
+static nserror framebuffer_plot_pixels(const struct redraw_context *ctx,
+		int x, int y, const colour *c, int n)
+{
+	enum nsfb_format_e format;
+	nsfb_bbox_t clip;
+	uint8_t *ptr;
+	uint32_t *row;
+	int linelen, i, end;
+
+	nsfb_get_geometry(nsfb, NULL, NULL, &format);
+	if (format != NSFB_FMT_XRGB8888)
+		return NSERROR_NOT_IMPLEMENTED;
+	if (fb_group_depth > 0) {
+		x -= fb_groups[fb_group_depth - 1].tx0;
+		y -= fb_groups[fb_group_depth - 1].ty0;
+	}
+	nsfb_plot_get_clip(nsfb, &clip);
+	if (y < clip.y0 || y >= clip.y1)
+		return NSERROR_OK;
+	i = x < clip.x0 ? clip.x0 - x : 0;
+	end = x + n > clip.x1 ? clip.x1 - x : n;
+	nsfb_get_buffer(nsfb, &ptr, &linelen);
+	row = surface_row(ptr, linelen, y);
+	for (; i < end; i++) {
+		const uint32_t opacity = colour_opacity(c[i]);
+		const uint32_t in = opacity + (opacity >> 7);
+		const uint8_t bytes[4] = { c[i] >> 16, c[i] >> 8, c[i], 0 };
+		uint32_t source, had;
+
+		if (c[i] == NS_TRANSPARENT)
+			continue;
+		memcpy(&source, bytes, sizeof(source));
+		if (in < 256) {		/* as fill_blended() */
+			had = row[x + i];
+			source = ((((source & 0xff00ff) * in + (had &
+					0xff00ff) * (256 - in)) >> 8) &
+					0xff00ff) |
+				((((source >> 8) & 0xff00ff) * in + ((had >>
+					8) & 0xff00ff) * (256 - in)) &
+					0xff00ff00);
+		}
+		row[x + i] = source;
+	}
+	return NSERROR_OK;
+}
+
 /**
  * Start of what is seen only within a shape with rounded corners
  *
@@ -1601,6 +1648,7 @@ const struct plotter_table fb_plotters = {
 	.group_transform_start = framebuffer_plot_group_transform_start,
 	.group_transform_again = framebuffer_plot_group_transform_again,
 	.group_transform_end = framebuffer_plot_group_transform_end,
+	.pixels = framebuffer_plot_pixels,
 	.round_start = framebuffer_plot_round_start,
 	.round_end = framebuffer_plot_round_end,
 	.option_knockout = true,
