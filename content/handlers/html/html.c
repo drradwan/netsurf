@@ -1522,7 +1522,7 @@ void html__redraw_a_box(struct html_content *html, struct box *box)
 	struct rect r;
 
 	box_bounds(box, &r);
-	box_transform_to_page(&html->unit_len_ctx, box, &r);
+	box_transform_to_page(&html->unit_len_ctx, box, NULL, 1, &r);
 	content__request_redraw((struct content *)html, r.x0, r.y0,
 			r.x1 - r.x0, r.y1 - r.y0);
 }

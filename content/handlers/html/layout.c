@@ -6384,11 +6384,12 @@ static void extend_to_float(const css_unit_ctx *unit_len_ctx, struct box *box,
 		x += b->x;
 		y += b->y;
 	}
-	for (b = painter; b != NULL && b != box; b = b->parent) {
-		layout_update_descendant_bbox(unit_len_ctx, b, flt, x, y);
-		x -= b->x;
-		y -= b->y;
-	}
+	if (painter == NULL)
+		return;
+	layout_update_descendant_bbox(unit_len_ctx, painter, flt, x, y);
+	/* those around it by where that shows: it can be transformed */
+	for (b = painter; b != box && b->parent != NULL; b = b->parent)
+		layout_update_descendant_bbox(unit_len_ctx, b->parent, b, 0, 0);
 }
 
 
@@ -6570,8 +6571,11 @@ bool layout_document(html_content *content, int width, int height)
 		viewport.width = viewport_width;
 		viewport.height = height;
 		content->layout_has_fixed = false;
-		layout_position_absolute(doc, doc, 0, 0, &viewport,
-				doc->x, doc->y, content);
+		if (box_is_transformed(doc))
+			position_in(doc, &viewport, 0, 0, content);
+		else
+			layout_position_absolute(doc, doc, 0, 0, &viewport,
+					doc->x, doc->y, content);
 	}
 	layout_position_relative(&content->unit_len_ctx, doc, doc, 0, 0, 0, 0);
 

@@ -297,6 +297,8 @@ void box_transform_shift(const css_unit_ctx *unit_len_ctx,
 	int width, height, i;
 
 	*x = *y = 0;
+	if (box->parent == NULL)
+		return;		/* layout leaves the root where it is */
 	if (style_matrix(unit_len_ctx, box->style, box, &m) == false)
 		return;
 	style_origin(unit_len_ctx, box->style, box, o);
@@ -442,6 +444,8 @@ bool box_transform_rest(const css_unit_ctx *unit_len_ctx,
 		for (column = 0; column < 2; column++)
 			any |= fabs(t->m[column][row] - (column == row) *
 					t->m[2][2]) > 1e-4;
+	if (box->parent == NULL)
+		any |= fabs(t->m[2][0]) >= 0.5 || fabs(t->m[2][1]) >= 0.5;
 	if (any == false)
 		return false;	/* of no whole pixels, at most: that is lost */
 
@@ -488,31 +492,67 @@ static int outwards(double n, bool up)
 	return to_pixels(up ? ceil(n - 1e-3) : floor(n + 1e-3));
 }
 
+/** What is around where a rectangle goes, but for what of it is behind who looks
+ * at it; false if all is */
+static bool around(const struct box_transform *t, const struct rect *r,
+		double to[4])
+{
+	/* confidence: next to where all goes to infinity, as in
+	 * box_transform_point() */
+	const double least = 1e-6;
+	double at[4][3];
+	bool any = false;
+	int i, k;
+
+	for (i = 0; i < 4; i++) {
+		double x = i == 1 || i == 2 ? r->x1 : r->x0;
+		double y = i >= 2 ? r->y1 : r->y0;
+
+		for (k = 0; k < 3; k++)
+			at[i][k] = t->m[0][k] * x + t->m[1][k] * y + t->m[2][k];
+	}
+	to[0] = to[1] = INFINITY;
+	to[2] = to[3] = -INFINITY;
+	for (i = 0; i < 4; i++) {
+		const double *a = at[i], *b = at[(i + 1) % 4];
+		double p[2][3];
+		int n = 0;
+
+		if (a[2] > least)
+			memcpy(p[n++], a, sizeof(p[0]));
+		if ((a[2] > least) != (b[2] > least)) {
+			/* where the side goes behind */
+			double part = (least - a[2]) / (b[2] - a[2]);
+
+			for (k = 0; k < 3; k++)
+				p[n][k] = a[k] + (b[k] - a[k]) * part;
+			p[n++][2] = least;
+		}
+		while (n-- > 0) {
+			any = true;
+			for (k = 0; k < 2; k++) {
+				to[k] = fmin(to[k], p[n][k] / p[n][2]);
+				to[k + 2] = fmax(to[k + 2], p[n][k] / p[n][2]);
+			}
+		}
+	}
+	return any;
+}
+
 /* exported function documented in html/transform.h */
 void box_transform_rect(const struct box_transform *t, struct rect *r)
 {
-	double x0 = INFINITY, y0 = INFINITY, x1 = -INFINITY, y1 = -INFINITY;
-	int corner;
+	double to[4];
 
-	for (corner = 0; corner < 4; corner++) {
-		double x, y;
-
-		if (box_transform_point(t, corner & 1 ? r->x1 : r->x0,
-				corner & 2 ? r->y1 : r->y0, &x, &y) == false) {
-			/* a corner is behind: it can reach anywhere */
-			x0 = y0 = -INFINITY;
-			x1 = y1 = INFINITY;
-			break;
-		}
-		x0 = fmin(x0, x);
-		y0 = fmin(y0, y);
-		x1 = fmax(x1, x);
-		y1 = fmax(y1, y);
+	if (around(t, r, to) == false) {
+		r->x1 = r->x0;
+		r->y1 = r->y0;
+		return;
 	}
-	r->x0 = outwards(x0, false);
-	r->y0 = outwards(y0, false);
-	r->x1 = outwards(x1, true);
-	r->y1 = outwards(y1, true);
+	r->x0 = outwards(to[0], false);
+	r->y0 = outwards(to[1], false);
+	r->x1 = outwards(to[2], true);
+	r->y1 = outwards(to[3], true);
 }
 
 /* exported function documented in html/transform.h */
@@ -541,26 +581,26 @@ bool box_transform_invert(const struct box_transform *t,
 	return true;
 }
 
-/** The box around a box */
-static struct box *box_around(struct box *box)
-{
-	return box->type == BOX_FLOAT_LEFT || box->type == BOX_FLOAT_RIGHT ?
-			box->float_container : box->parent;
-}
-
 /* exported function documented in html/transform.h */
 void box_transform_to_page(const css_unit_ctx *unit_len_ctx, struct box *box,
-		struct rect *r)
+		const struct box *within, int more, struct rect *r)
 {
-	for (; box != NULL; box = box_around(box)) {
+	/* A float too goes through those that it is in, and not only through
+	 * those of its container: they paint it (box_float_painter()) */
+	for (; box != within; box = box->parent) {
 		struct box_transform t;
 		int x, y;
 
 		if (box_is_transformed(box) == false)
 			continue;
 		box_coords(box, &x, &y);
-		if (box_transform_rest(unit_len_ctx, box, x, y, 1, &t))
+		if (box_transform_rest(unit_len_ctx, box, x, y, 1, &t)) {
+			r->x0 -= more;
+			r->y0 -= more;
+			r->x1 += more;
+			r->y1 += more;
 			box_transform_rect(&t, r);
+		}
 	}
 }
 
@@ -574,7 +614,7 @@ static bool from_page(const css_unit_ctx *unit_len_ctx, struct box *box,
 	if (box == NULL)
 		return true;
 	/* the outermost first */
-	if (from_page(unit_len_ctx, box_around(box), x, y) == false)
+	if (from_page(unit_len_ctx, box->parent, x, y) == false)
 		return false;
 	if (box_is_transformed(box) == false)
 		return true;
@@ -593,7 +633,7 @@ bool box_transform_from_page(const css_unit_ctx *unit_len_ctx,
 	double at_x = *x + 0.5, at_y = *y + 0.5;	/* of the pixel */
 
 	for (b = box; b != NULL && box_is_transformed(b) == false;
-			b = box_around(b))
+			b = b->parent)
 		;
 	if (b == NULL)
 		return true;	/* as nearly always */

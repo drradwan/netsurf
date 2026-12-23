@@ -1341,8 +1341,9 @@ framebuffer_plot_group_transform_end(const struct redraw_context *ctx,
 			int c, clear = 255;
 
 			/* What shows through brings white in, alike in all of
-			 * its colours; the byte that is none can be anything */
-			for (c = 0; c < 4; c++) {
+			 * its colours; the last byte is none (libnsfb), and
+			 * blending leaves 0 there */
+			for (c = 0; c < 3; c++) {
 				if (white[c] - black[c] < clear)
 					clear = white[c] - black[c];
 			}

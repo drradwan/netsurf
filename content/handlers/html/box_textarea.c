@@ -201,7 +201,7 @@ static void box_textarea_callback(void *data, struct textarea_msg *msg)
 		r.y0 += y;
 		r.x1 += x;
 		r.y1 += y;
-		box_transform_to_page(&html->unit_len_ctx, box, &r);
+		box_transform_to_page(&html->unit_len_ctx, box, NULL, 1, &r);
 		content__request_redraw((struct content *)html, r.x0, r.y0,
 				r.x1 - r.x0, r.y1 - r.y0);
 	}

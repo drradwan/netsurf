@@ -273,7 +273,8 @@ static unsigned int element_rects(html_content *c, dom_node *element,
 	}
 
 	for (i = 0; transformed && i < list.n; i++)
-		box_transform_to_page(&c->unit_len_ctx, box, &list.r[i]);
+		box_transform_to_page(&c->unit_len_ctx, box, NULL, 0,
+				&list.r[i]);
 
 	/* the window's, not the page's (CSS 2.1 9.6.1) */
 	if (box_in_fixed(box))
@@ -351,10 +352,141 @@ static void scrollbar_room(const struct box *box, int *right, int *bottom)
 		*bottom = SCROLLBAR_WIDTH;
 }
 
-/** The right and bottom ends of what is in a box, from its padding edge */
-static void contents_end(const struct box *box, int *x1, int *y1)
+static bool float_extent(const css_unit_ctx *unit_len_ctx,
+		struct box *container, struct box *flt, int x, int y,
+		struct rect *r);
+
+static void add_to(struct rect *r, const struct rect *more)
 {
-	const struct box *child;
+	r->x0 = min(r->x0, more->x0);
+	r->y0 = min(r->y0, more->y0);
+	r->x1 = max(r->x1, more->x1);
+	r->y1 = max(r->y1, more->y1);
+}
+
+/** Whether the window has a box, and not what it is in */
+static bool is_in_window(const struct box *box)
+{
+	return box->style != NULL && css_computed_position(box->style) ==
+			CSS_POSITION_FIXED && (box->flags & FIXED_WITHIN) == 0;
+}
+
+/**
+ * What of the page a box and all in it cover, where they show
+ *
+ * \param x, y  The place of the box, in what r is to be of
+ * \return false if that is nothing
+ */
+static bool extent(const css_unit_ctx *unit_len_ctx, struct box *box,
+		int x, int y, struct rect *r)
+{
+	struct box_transform t;
+	struct box *child;
+	struct rect in, of;
+
+	if (is_in_window(box) || (box_is_transformed(box) &&
+			box_transform_is_flat(unit_len_ctx, box)))
+		return false;
+	r->x0 = x - box->border[LEFT].width;
+	r->y0 = y - box->border[TOP].width;
+	r->x1 = x + box->padding[LEFT] + box->width + box->padding[RIGHT] +
+			box->border[RIGHT].width;
+	r->y1 = y + box->padding[TOP] + box->height + box->padding[BOTTOM] +
+			box->border[BOTTOM].width;
+	in = *r;
+	if (box->object != NULL) {
+		in.x1 = max(in.x1, x + box->descendant_x1);
+		in.y1 = max(in.y1, y + box->descendant_y1);
+	}
+	for (child = box->object != NULL ? NULL : box->children; child != NULL;
+	     child = child->next) {
+		if (is_float(child) == false && child->width != UNKNOWN_WIDTH &&
+				extent(unit_len_ctx, child, x + child->x,
+					y + child->y, &of))
+			add_to(&in, &of);
+	}
+	for (child = box->object != NULL ? NULL : box->float_children;
+	     child != NULL; child = child->next_float) {
+		if (float_extent(unit_len_ctx, box, child, x, y, &of))
+			add_to(&in, &of);
+	}
+	if (box_overflow_x(box) == CSS_OVERFLOW_VISIBLE) {
+		r->x0 = in.x0;
+		r->x1 = in.x1;
+	}
+	if (box_overflow_y(box) == CSS_OVERFLOW_VISIBLE) {
+		r->y0 = in.y0;
+		r->y1 = in.y1;
+	}
+	if (box_transform_rest(unit_len_ctx, box, x, y, 1, &t)) {
+		struct rect flat = *r;
+		bool any = false;
+		int i;
+
+		/* A corner that is behind who looks counts for nothing: what
+		 * leads there goes on without end, and nobody scrolls that far
+		 * (as Chrome has it) */
+		for (i = 0; i < 4; i++) {
+			struct rect at;
+			double to_x, to_y;
+
+			if (box_transform_point(&t, i & 1 ? flat.x1 : flat.x0,
+					i & 2 ? flat.y1 : flat.y0, &to_x,
+					&to_y) == false)
+				continue;
+			at.x0 = at.x1 = i & 1 ? flat.x1 : flat.x0;
+			at.y0 = at.y1 = i & 2 ? flat.y1 : flat.y0;
+			box_transform_rect(&t, &at);
+			if (any)
+				add_to(r, &at);
+			else
+				*r = at;
+			any = true;
+		}
+		return any && r->x0 < r->x1 && r->y0 < r->y1;
+	}
+	return true;
+}
+
+/** That of a float, which a box between it and its container can paint */
+static bool float_extent(const css_unit_ctx *unit_len_ctx,
+		struct box *container, struct box *flt, int x, int y,
+		struct rect *r)
+{
+	int page_x, page_y;
+
+	if (extent(unit_len_ctx, flt, x + flt->x, y + flt->y, r) == false)
+		return false;
+	if ((flt->flags & FLOAT_WITHIN) == 0)
+		return true;
+	/* by where the container is in the page */
+	box_coords(container, &page_x, &page_y);
+	page_x -= x;
+	page_y -= y;
+	r->x0 += page_x;
+	r->x1 += page_x;
+	r->y0 += page_y;
+	r->y1 += page_y;
+	box_transform_to_page(unit_len_ctx, flt->parent, container, 0, r);
+	r->x0 -= page_x;
+	r->x1 -= page_x;
+	r->y0 -= page_y;
+	r->y1 -= page_y;
+	return r->x0 < r->x1 && r->y0 < r->y1;
+}
+
+/** Whether a box or one within it shows elsewhere than it was laid out */
+static bool any_transformed(const struct box *box)
+{
+	return box_is_transformed(box) || (box->flags & FLOAT_WITHIN) != 0;
+}
+
+/** The right and bottom ends of what is in a box, from its padding edge */
+static void contents_end(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, int *x1, int *y1)
+{
+	struct box *child;
+	struct rect r;
 
 	for (child = box->children; child != NULL; child = child->next) {
 		int x = child->x, y = child->y;
@@ -364,14 +496,19 @@ static void contents_end(const struct box *box, int *x1, int *y1)
 		if (child->type == BOX_INLINE_CONTAINER) {
 			int cx = 0, cy = 0;
 
-			contents_end(child, &cx, &cy);
+			contents_end(unit_len_ctx, child, &cx, &cy);
 			*x1 = max(*x1, x + cx);
 			*y1 = max(*y1, y + max(cy, child->height));
 			continue;
 		}
 		if (child->width == UNKNOWN_WIDTH)
 			continue;
-		if (box_overflow_x(child) == CSS_OVERFLOW_VISIBLE &&
+		if (any_transformed(child)) {
+			if (extent(unit_len_ctx, child, x, y, &r)) {
+				*x1 = max(*x1, r.x1);
+				*y1 = max(*y1, r.y1);
+			}
+		} else if (box_overflow_x(child) == CSS_OVERFLOW_VISIBLE &&
 				child->type != BOX_INLINE &&
 				child->type != BOX_TEXT) {
 			*x1 = max(*x1, x + child->descendant_x1);
@@ -388,51 +525,38 @@ static void contents_end(const struct box *box, int *x1, int *y1)
 	}
 	for (child = box->float_children; child != NULL;
 	     child = child->next_float) {
+		if (any_transformed(child)) {
+			if (float_extent(unit_len_ctx, (struct box *) box,
+					child, 0, 0, &r)) {
+				*x1 = max(*x1, r.x1);
+				*y1 = max(*y1, r.y1);
+			}
+			continue;
+		}
 		*x1 = max(*x1, child->x + child->descendant_x1);
 		*y1 = max(*y1, child->y + child->descendant_y1);
 	}
 }
 
-static void page_end_in(const css_unit_ctx *unit_len_ctx,
-		const struct box *box, int x, int y, int *x1, int *y1);
-
 /* exported interface documented in html/geometry.h */
-void html_page_end(const css_unit_ctx *unit_len_ctx, const struct box *box,
+void html_page_end(const css_unit_ctx *unit_len_ctx, struct box *box,
 		int x, int y, int *x1, int *y1)
 {
-	if ((box_is_transformed(box) == false &&
-			x + box->descendant_x1 <= *x1 &&
-			y + box->descendant_y1 <= *y1) ||
-			(box->style != NULL && css_computed_position(box->style)
-					== CSS_POSITION_FIXED &&
-			(box->flags & FIXED_WITHIN) == 0))
-		return;
-	if (box_is_transformed(box)) {
-		/* its place in the page, wherever it hangs out of that */
-		struct box_transform t;
-		struct rect r;
-
-		if (box_transform_rest(unit_len_ctx, box, x, y, 1, &t)) {
-			r.x0 = x - box->border[LEFT].width;
-			r.y0 = y - box->border[TOP].width;
-			r.x1 = r.y1 = 0;
-			page_end_in(unit_len_ctx, box, x, y, &r.x1, &r.y1);
-			box_transform_rect(&t, &r);
-			*x1 = max(*x1, r.x1);
-			*y1 = max(*y1, r.y1);
-			return;
-		}
-	}
-	page_end_in(unit_len_ctx, box, x, y, x1, y1);
-}
-
-/** Of a box and what is in it, all flat */
-static void page_end_in(const css_unit_ctx *unit_len_ctx,
-		const struct box *box, int x, int y, int *x1, int *y1)
-{
-	const struct box *child;
+	struct box *child;
+	struct rect r;
 	int in_x1, in_y1;
 
+	if (is_in_window(box) || (box_is_transformed(box) == false &&
+			x + box->descendant_x1 <= *x1 &&
+			y + box->descendant_y1 <= *y1))
+		return;
+	if (box_is_transformed(box)) {
+		if (extent(unit_len_ctx, box, x, y, &r)) {
+			*x1 = max(*x1, r.x1);
+			*y1 = max(*y1, r.y1);
+		}
+		return;
+	}
 	if (box->object != NULL) {
 		*x1 = max(*x1, x + box->descendant_x1);
 		*y1 = max(*y1, y + box->descendant_y1);
@@ -448,14 +572,18 @@ static void page_end_in(const css_unit_ctx *unit_len_ctx,
 	for (child = box->children; child != NULL; child = child->next) {
 		if (is_float(child) == false && child->width != UNKNOWN_WIDTH)
 			html_page_end(unit_len_ctx, child, x + child->x,
-					y + child->y,
-					&in_x1, &in_y1);
+					y + child->y, &in_x1, &in_y1);
 	}
 	for (child = box->float_children; child != NULL;
-	     child = child->next_float)
-		html_page_end(unit_len_ctx, child, x + child->x,
-					y + child->y,
-				&in_x1, &in_y1);
+	     child = child->next_float) {
+		if ((child->flags & FLOAT_WITHIN) == 0) {
+			html_page_end(unit_len_ctx, child, x + child->x,
+					y + child->y, &in_x1, &in_y1);
+		} else if (float_extent(unit_len_ctx, box, child, x, y, &r)) {
+			in_x1 = max(in_x1, r.x1);
+			in_y1 = max(in_y1, r.y1);
+		}
+	}
 	if (box_overflow_x(box) == CSS_OVERFLOW_VISIBLE)
 		*x1 = in_x1;
 	if (box_overflow_y(box) == CSS_OVERFLOW_VISIBLE)
@@ -463,7 +591,8 @@ static void page_end_in(const css_unit_ctx *unit_len_ctx,
 }
 
 /** Width and height of all that can be scrolled to in a box */
-static void scroll_size(const struct box *box, int *width, int *height)
+static void scroll_size(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, int *width, int *height)
 {
 	int right, bottom, x1 = 0, y1 = 0;
 	int w = box->padding[LEFT] + box->width + box->padding[RIGHT];
@@ -472,7 +601,7 @@ static void scroll_size(const struct box *box, int *width, int *height)
 	scrollbar_room(box, &right, &bottom);
 	w -= right;
 	h -= bottom;
-	contents_end(box, &x1, &y1);
+	contents_end(unit_len_ctx, box, &x1, &y1);
 	*width = max(w, x1);
 	*height = max(h, y1);
 }
@@ -593,7 +722,7 @@ void html_element_metrics(html_content *c, dom_node *element,
 			box->padding[RIGHT] - right;
 	m->client_height = box->padding[TOP] + box->height +
 			box->padding[BOTTOM] - bottom;
-	scroll_size(box, &m->scroll_width, &m->scroll_height);
+	scroll_size(&c->unit_len_ctx, box, &m->scroll_width, &m->scroll_height);
 }
 
 /* exported interface documented in html/geometry.h */
@@ -630,7 +759,7 @@ static void scroll_box_to(html_content *c, struct box *box, int x, int y)
 	if (can_scroll(box) == false)
 		return;
 	scrollbar_room(box, &right, &bottom);
-	scroll_size(box, &width, &height);
+	scroll_size(&c->unit_len_ctx, box, &width, &height);
 	width -= box->padding[LEFT] + box->width + box->padding[RIGHT] - right;
 	height -= box->padding[TOP] + box->height + box->padding[BOTTOM] -
 			bottom;

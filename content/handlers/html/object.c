@@ -334,7 +334,7 @@ static void as_it_shows(const html_content *c, struct box *box,
 			data->redraw.x + data->redraw.width,
 			data->redraw.y + data->redraw.height };
 
-	box_transform_to_page(&c->unit_len_ctx, box, &r);
+	box_transform_to_page(&c->unit_len_ctx, box, NULL, 1, &r);
 	data->redraw.x = r.x0;
 	data->redraw.y = r.y0;
 	data->redraw.width = r.x1 - r.x0;

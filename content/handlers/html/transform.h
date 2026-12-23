@@ -75,16 +75,22 @@ bool box_transform_rest(const css_unit_ctx *unit_len_ctx,
 bool box_transform_point(const struct box_transform *t, double x, double y,
 		double *to_x, double *to_y);
 
-/** The rectangle around where one goes */
+/** The rectangle around where one goes, an empty one if that is not seen */
 void box_transform_rect(const struct box_transform *t, struct rect *r);
 
 /** What takes the points back; false if nothing does */
 bool box_transform_invert(const struct box_transform *t,
 		struct box_transform *back);
 
-/** Take a rectangle of the page, where a box was laid out, to where it shows */
+/**
+ * Take a rectangle of the page, where a box was laid out, to where it shows
+ *
+ * \param within  Go no further than to what is in this, NULL for all the way
+ * \param more    How many pixels to take more of on each side: 1 for what is to
+ *                be painted again, as a pixel is mixed from those beside it
+ */
 void box_transform_to_page(const css_unit_ctx *unit_len_ctx, struct box *box,
-		struct rect *r);
+		const struct box *within, int more, struct rect *r);
 
 /** Take a point of the page to where a box that shows there was laid out;
  * false if none can show there */
