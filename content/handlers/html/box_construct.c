@@ -962,9 +962,12 @@ static void box_construct_element_after(dom_node *n, html_content *content)
 		if (child != NULL)
 			dom_node_unref(child);
 
-		if (child == NULL ||
+		if (child == NULL ? box->type != BOX_INLINE ||
+				box->next == NULL ||
+				(box->next->flags & GENERATED) == 0 :
 				(box->flags & CONVERT_CHILDREN) == 0) {
-			/* No children, or didn't want children converted */
+			/* No children, nor anything generated on its line,
+			 * or didn't want children converted */
 			return;
 		}
 

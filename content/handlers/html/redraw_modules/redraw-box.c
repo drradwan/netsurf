@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 #include <math.h>
 #include <dom/dom.h>
 
@@ -388,6 +389,46 @@ static bool redraw_line(const html_content *html, struct box *first,
 	return true;
 }
 
+/**
+ * The part of the clip that an inline, up to its end, can paint in
+ *
+ * \return false if there is none
+ */
+static bool line_area(const html_content *html, const struct box *box,
+		int x, int y,
+		const struct rect *clip, float scale, struct rect *area)
+{
+	const struct box *c, *end = line_end(box);
+	struct rect r = { INT_MAX, INT_MAX, INT_MIN, INT_MIN };
+
+	for (c = box; c != NULL; c = c == end ? NULL : c->next) {
+		int beyond = 0;
+
+		if (c->type == BOX_TEXT && c->style != NULL) {
+			plot_font_style_t fstyle;
+
+			/* Glyphs and shadows reach out of their box: by less
+			 * than two sizes, which are in points */
+			font_plot_style_from_css(&html->unit_len_ctx, c->style,
+					&fstyle);
+			beyond = 2 * max(c->height, fstyle.size /
+					PLOT_STYLE_SCALE) +
+					max(abs(fstyle.shadow_x),
+					abs(fstyle.shadow_y)) /
+					PLOT_STYLE_SCALE;
+		}
+		r.x0 = min(r.x0, c->x + c->descendant_x0 - beyond);
+		r.y0 = min(r.y0, c->y + c->descendant_y0 - beyond);
+		r.x1 = max(r.x1, c->x + c->descendant_x1 + beyond);
+		r.y1 = max(r.y1, c->y + c->descendant_y1 + beyond);
+	}
+	area->x0 = max(clip->x0, (int) floorf(x + r.x0 * scale));
+	area->y0 = max(clip->y0, (int) floorf(y + r.y0 * scale));
+	area->x1 = min(clip->x1, (int) ceilf(x + r.x1 * scale) + 1);
+	area->y1 = min(clip->y1, (int) ceilf(y + r.y1 * scale) + 1);
+	return area->x0 < area->x1 && area->y0 < area->y1;
+}
+
 /** Paint an inline, up to its end, as a whole with an opacity below 1 */
 static bool redraw_inline_group(const html_content *html, struct box *box,
 		css_fixed opacity, int x, int y,
@@ -396,9 +437,11 @@ static bool redraw_inline_group(const html_content *html, struct box *box,
 		const struct redraw_context *ctx)
 {
 	struct box *enclosing_group = opacity_group_box;
+	struct rect area;
 	bool ok, group;
 
-	if (opacity <= 0)
+	if (opacity <= 0 || line_area(html, box, x, y, clip,
+			scale, &area) == false)
 		return true;
 
 	/* the box before this one left its own */
@@ -407,7 +450,7 @@ static bool redraw_inline_group(const html_content *html, struct box *box,
 	/* a plotter that cannot do it paints it opaque */
 	group = ctx->plot->group_opacity_start != NULL &&
 			ctx->plot->group_opacity_end != NULL &&
-			ctx->plot->group_opacity_start(ctx, clip,
+			ctx->plot->group_opacity_start(ctx, &area,
 				FIXTOINT(opacity * 255 + INTTOFIX(1) / 2)) ==
 				NSERROR_OK;
 	opacity_group_box = box;
