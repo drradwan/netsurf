@@ -672,8 +672,12 @@ box_at_point(const css_unit_ctx *unit_len_ctx,
 
 	skip_children = false;
 	while ((box = box_next_xy(box, box_x, box_y, skip_children))) {
-		if (box_contains_point(unit_len_ctx, box, x - *box_x, y - *box_y,
-				       &physically)) {
+		int at_x = x, at_y = y;
+
+		if (box_transform_from_page(unit_len_ctx, box, &at_x, &at_y) &&
+				box_contains_point(unit_len_ctx, box,
+						at_x - *box_x, at_y - *box_y,
+						&physically)) {
 			*box_x -= box_scrolled_x(box);
 			*box_y -= box_scrolled_y(box);
 

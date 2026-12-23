@@ -12,9 +12,12 @@
  * \file
  * CSS Transforms: what they do to a box
  *
- * Layout moves a transformed box to where its middle goes, so that painting,
- * clicks and script all find it there. Boxes are not painted scaled, turned or
- * skewed: only what a transform leaves nothing of is not painted at all.
+ * Layout moves a transformed box to where its middle goes, in whole pixels.
+ * What is left to do then, to scale, turn or skew it about its middle, is a
+ * struct box_transform. Boxes keep the places and sizes they were laid out
+ * with: painting puts the picture of the box through it, and what goes between
+ * a box and the page (clicks, rectangles for script or to be painted again)
+ * goes through those of all boxes around it.
  */
 
 #ifndef NETSURF_HTML_TRANSFORM_H
@@ -24,6 +27,8 @@
 #include <libcss/libcss.h>
 
 #include "html/box.h"
+
+struct rect;
 
 /** Whether the element of a box has a transform, and its box can have one
  *
@@ -48,6 +53,43 @@ static inline bool box_is_transformed(const struct box *box)
 			  (box->flags & (IS_REPLACED | REPLACE_DIM | IFRAME)) !=
 					0)));
 }
+
+/** What scales, turns or skews: takes points to points, by column and row, the
+ * third coordinate being what the others are divided by */
+struct box_transform {
+	double m[3][3];
+};
+
+/**
+ * What is left of the transform of a box once layout has moved it
+ *
+ * \param x, y   Where the box is, as box_coords() says, in what t is to be of
+ * \param scale  Of what t is to be of
+ * \return false if nothing is, t is not set then
+ */
+bool box_transform_rest(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, double x, double y, double scale,
+		struct box_transform *t);
+
+/** Where a point goes; false if that is behind who looks at it */
+bool box_transform_point(const struct box_transform *t, double x, double y,
+		double *to_x, double *to_y);
+
+/** The rectangle around where one goes */
+void box_transform_rect(const struct box_transform *t, struct rect *r);
+
+/** What takes the points back; false if nothing does */
+bool box_transform_invert(const struct box_transform *t,
+		struct box_transform *back);
+
+/** Take a rectangle of the page, where a box was laid out, to where it shows */
+void box_transform_to_page(const css_unit_ctx *unit_len_ctx, struct box *box,
+		struct rect *r);
+
+/** Take a point of the page to where a box that shows there was laid out;
+ * false if none can show there */
+bool box_transform_from_page(const css_unit_ctx *unit_len_ctx,
+		struct box *box, int *x, int *y);
 
 /** How far layout moves a transformed box */
 void box_transform_shift(const css_unit_ctx *unit_len_ctx,

@@ -19,6 +19,7 @@
  */
 
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -70,6 +71,9 @@ struct fb_group {
 	int tx0;		/* layer origin in the framebuffer's coordinates:
 				 * the target's own tx0, ty0 plus x0, y0 */
 	int ty0;
+	uint8_t *alpha;		/* of a transform, once it is plotted again:
+				 * how opaque each pixel is */
+	uint32_t *black;	/* what it was over black */
 };
 
 /* Safety limit; nesting depth of opacity groups, a layer is allocated
@@ -1049,6 +1053,8 @@ framebuffer_plot_group_opacity_start(const struct redraw_context *ctx,
 	group->width = x1 - x0;
 	group->height = y1 - y0;
 	group->opacity = opacity;
+	group->alpha = NULL;
+	group->black = NULL;
 	if (fb_group_depth > 0) {
 		group->tx0 = fb_groups[fb_group_depth - 1].tx0 + x0;
 		group->ty0 = fb_groups[fb_group_depth - 1].ty0 + y0;
@@ -1106,6 +1112,339 @@ framebuffer_plot_group_opacity_end(const struct redraw_context *ctx)
 }
 
 
+/* Safety limit; the pixels of the layer of a transform; source: two viewports
+ * of 1920x1080, as something half as large needs four times what shows of it at
+ * most; larger: a page that shows a huge box small takes the TV's memory (9
+ * bytes a pixel), smaller: such a box is painted at its own size.
+ * fb_transforms_refused counts those it bound. */
+#define FB_TRANSFORM_PIXELS (4 * 1920 * 1080)
+
+/* Confidence; how many samples in a row make a pixel of something smaller;
+ * larger: small things take long, smaller: thin lines come and go in them */
+#define FB_TRANSFORM_SAMPLES 8
+
+/* Confidence; how many samples in a row a pixel at the edge takes; larger:
+ * large boxes take longer, smaller: steps show in the edges of turned ones */
+#define FB_TRANSFORM_EDGE 4
+
+static unsigned int fb_transforms_refused = 0;
+
+
+/** Start a group that is painted scaled, turned or skewed: over black */
+static nserror
+framebuffer_plot_group_transform_start(const struct redraw_context *ctx,
+		const struct rect *area)
+{
+	enum nsfb_format_e format;
+	struct fb_group *group;
+	nsfb_bbox_t clip;
+	nsfb_t *layer;
+	uint8_t *pixels;
+	int linelen;
+	int64_t width = (int64_t)area->x1 - area->x0;
+	int64_t height = (int64_t)area->y1 - area->y0;
+
+	nsfb_get_geometry(nsfb, NULL, NULL, &format);
+	if (format != NSFB_FMT_XRGB8888) {
+		return NSERROR_NOT_IMPLEMENTED;
+	}
+	if (width <= 0 || height <= 0) {
+		return NSERROR_INVALID;
+	}
+	if (fb_group_depth >= FB_GROUPS_MAX ||
+			width * height > FB_TRANSFORM_PIXELS) {
+		if (fb_transforms_refused++ == 0) {
+			NSLOG(netsurf, WARNING, "a transform of %d by %d pixels, %d deep, is painted flat",
+			      (int)width, (int)height, fb_group_depth);
+		}
+		return NSERROR_NOMEM;
+	}
+
+	layer = nsfb_new(NSFB_SURFACE_RAM);
+	if (layer == NULL) {
+		return NSERROR_NOMEM;
+	}
+	if ((nsfb_set_geometry(layer, width, height, NSFB_FMT_XRGB8888) == -1) ||
+	    (nsfb_init(layer) == -1)) {
+		nsfb_free(layer);
+		return NSERROR_NOMEM;
+	}
+
+	group = &fb_groups[fb_group_depth];
+	group->target = nsfb;
+	group->layer = layer;
+	group->x0 = group->y0 = 0;
+	group->width = width;
+	group->height = height;
+	group->opacity = 255;
+	/* wherever the target is: it is plotted by the page's coordinates */
+	group->tx0 = area->x0;
+	group->ty0 = area->y0;
+	group->alpha = malloc(width * height);
+	group->black = malloc(width * height * sizeof(uint32_t));
+	if (group->alpha == NULL || group->black == NULL) {
+		free(group->alpha);
+		free(group->black);
+		nsfb_free(layer);
+		return NSERROR_NOMEM;
+	}
+	nsfb_get_buffer(layer, &pixels, &linelen);
+	memset(pixels, 0, (size_t)linelen * height);
+
+	nsfb = layer;
+	fb_group_depth++;
+
+	clip.x0 = clip.y0 = 0;
+	clip.x1 = width;
+	clip.y1 = height;
+	nsfb_plot_set_clip(nsfb, &clip);
+
+	return NSERROR_OK;
+}
+
+
+/** It is all there over black, and now comes over white */
+static nserror
+framebuffer_plot_group_transform_again(const struct redraw_context *ctx)
+{
+	struct fb_group *group = &fb_groups[fb_group_depth - 1];
+	nsfb_bbox_t clip = { 0, 0, group->width, group->height };
+	uint8_t *pixels;
+	int linelen;
+	int y;
+
+	nsfb_get_buffer(group->layer, &pixels, &linelen);
+	for (y = 0; y < group->height; y++) {
+		memcpy(group->black + (size_t)y * group->width,
+				pixels + (size_t)y * linelen,
+				group->width * sizeof(uint32_t));
+	}
+	memset(pixels, 0xff, (size_t)linelen * group->height);
+	nsfb_plot_set_clip(nsfb, &clip);
+
+	return NSERROR_OK;
+}
+
+
+/** The colour of a point of the flat group times how opaque it is, and that:
+ * mixed from the four pixels around it, but not across the edge of the box,
+ * which is no pixel that fades out. The edge is in the group's own pixels. */
+static inline void
+fb_transform_sample(const struct fb_group *group, const struct rect *edge,
+		double x, double y, uint32_t sum[5])
+{
+	int fx, fy, px, py, i, c;
+	int x0 = 0, y0 = 0, x1 = group->width, y1 = group->height;
+
+	x -= group->tx0;
+	y -= group->ty0;
+	if (!(x >= 0 && y >= 0 && x < x1 && y < y1)) {
+		return;
+	}
+	if (x >= edge->x0 && x < edge->x1 && y >= edge->y0 && y < edge->y1) {
+		x0 = edge->x0;
+		y0 = edge->y0;
+		x1 = edge->x1;
+		y1 = edge->y1;
+	} else if (x > edge->x0 - 1 && x < edge->x1 + 1 &&
+			y > edge->y0 - 1 && y < edge->y1 + 1) {
+		/* next to it: this pixel alone */
+		x0 = (int)x;
+		y0 = (int)y;
+		x1 = x0 + 1;
+		y1 = y0 + 1;
+	}
+	/* the middle of a pixel is half a pixel from its corner */
+	fx = (int)((x + 0.5) * 256);
+	fy = (int)((y + 0.5) * 256);
+	px = (fx >> 8) - 1;
+	py = (fy >> 8) - 1;
+	fx &= 0xff;
+	fy &= 0xff;
+	for (i = 0; i < 4; i++) {
+		int ix = px + (i & 1), iy = py + (i >> 1);
+		uint32_t weight = ((i & 1) ? fx : 256 - fx) *
+				((i >> 1) ? fy : 256 - fy);
+		const uint8_t *pixel;
+		size_t at;
+
+		if (weight == 0) {
+			continue;
+		}
+		ix = ix < x0 ? x0 : ix >= x1 ? x1 - 1 : ix;
+		iy = iy < y0 ? y0 : iy >= y1 ? y1 - 1 : iy;
+		at = (size_t)iy * group->width + ix;
+		if (group->alpha[at] == 0) {
+			continue;
+		}
+		pixel = (const uint8_t *)&group->black[at];
+		for (c = 0; c < 4; c++) {
+			sum[c] += (pixel[c] * weight) >> 8;
+		}
+		sum[4] += (group->alpha[at] * weight) >> 8;
+	}
+}
+
+
+/** Whether an edge of the box goes through a pixel, or near it */
+static bool fb_transform_at_edge(const struct fb_group *group,
+		const struct rect *edge, double u, double v, double reach_u, double reach_v)
+{
+	u -= group->tx0;
+	v -= group->ty0;
+	return fabs(u - edge->x0) < reach_u || fabs(u - edge->x1) < reach_u ||
+			fabs(v - edge->y0) < reach_v ||
+			fabs(v - edge->y1) < reach_v;
+}
+
+
+/** How many samples a pixel takes one way: as many as pixels it covers */
+static int fb_transform_samples(double x, double y)
+{
+	double covers = ceil(sqrt(x * x + y * y) - 0.01);
+
+	return covers > FB_TRANSFORM_SAMPLES ? FB_TRANSFORM_SAMPLES :
+			covers > 1 ? (int)covers : 1;
+}
+
+
+/** End the group: paint it, scaled, turned or skewed */
+static nserror
+framebuffer_plot_group_transform_end(const struct redraw_context *ctx,
+		const struct rect *to, const double from[3][3],
+		const struct rect *box)
+{
+	struct fb_group *group;
+	struct rect edge;
+	nsfb_bbox_t clip;
+	uint8_t *pixels;
+	int linelen;
+	int tx0 = 0, ty0 = 0;	/* of the target, in the page's coordinates */
+	int x0, y0, x1, y1, x, y;
+
+	if (fb_group_depth == 0) {
+		return NSERROR_INVALID;
+	}
+	group = &fb_groups[fb_group_depth - 1];
+	/* the part of it that is there */
+	edge.x0 = clamp(box->x0 - group->tx0, 0, group->width);
+	edge.y0 = clamp(box->y0 - group->ty0, 0, group->height);
+	edge.x1 = clamp(box->x1 - group->tx0, 0, group->width);
+	edge.y1 = clamp(box->y1 - group->ty0, 0, group->height);
+	nsfb_get_buffer(group->layer, &pixels, &linelen);
+	for (y = 0; y < group->height; y++) {
+		for (x = 0; x < group->width; x++) {
+			size_t at = (size_t)y * group->width + x;
+			const uint8_t *black = (uint8_t *)&group->black[at];
+			const uint8_t *white = pixels + (size_t)y * linelen +
+					x * sizeof(uint32_t);
+			int c, clear = 255;
+
+			/* What shows through brings white in, alike in all of
+			 * its colours; the byte that is none can be anything */
+			for (c = 0; c < 4; c++) {
+				if (white[c] - black[c] < clear)
+					clear = white[c] - black[c];
+			}
+			group->alpha[at] = 255 - (clear > 0 ? clear : 0);
+		}
+	}
+
+	fb_group_depth--;
+	nsfb = group->target;
+	if (fb_group_depth > 0) {
+		tx0 = fb_groups[fb_group_depth - 1].tx0;
+		ty0 = fb_groups[fb_group_depth - 1].ty0;
+	}
+	nsfb_plot_get_clip(nsfb, &clip);
+	x0 = to->x0 - tx0 > clip.x0 ? to->x0 - tx0 : clip.x0;
+	y0 = to->y0 - ty0 > clip.y0 ? to->y0 - ty0 : clip.y0;
+	x1 = to->x1 - tx0 < clip.x1 ? to->x1 - tx0 : clip.x1;
+	y1 = to->y1 - ty0 < clip.y1 ? to->y1 - ty0 : clip.y1;
+
+	nsfb_get_buffer(nsfb, &pixels, &linelen);
+	for (y = y0; y < y1; y++) {
+		uint8_t *target = pixels + (size_t)y * linelen +
+				x0 * sizeof(uint32_t);
+
+		for (x = x0; x < x1; x++, target += sizeof(uint32_t)) {
+			uint32_t sum[5] = { 0, 0, 0, 0, 0 };
+			double px = x + tx0, py = y + ty0;
+			/* in the middle, and how that changes */
+			double w = from[0][2] * (px + 0.5) +
+					from[1][2] * (py + 0.5) + from[2][2];
+			double u, v;
+			int across, down, i, j, n, c;
+
+			if (!(w > 0)) {
+				continue;
+			}
+			u = (from[0][0] * (px + 0.5) + from[1][0] * (py + 0.5) +
+					from[2][0]) / w;
+			v = (from[0][1] * (px + 0.5) + from[1][1] * (py + 0.5) +
+					from[2][1]) / w;
+			across = fb_transform_samples(
+					(from[0][0] - u * from[0][2]) / w,
+					(from[0][1] - v * from[0][2]) / w);
+			down = fb_transform_samples(
+					(from[1][0] - u * from[1][2]) / w,
+					(from[1][1] - v * from[1][2]) / w);
+			if (fb_transform_at_edge(group, &edge, u, v,
+					fabs(from[0][0] - u * from[0][2]) / w +
+					fabs(from[1][0] - u * from[1][2]) / w,
+					fabs(from[0][1] - v * from[0][2]) / w +
+					fabs(from[1][1] - v * from[1][2]) / w)) {
+				/* how much of the pixel is within it */
+				if (across < FB_TRANSFORM_EDGE)
+					across = FB_TRANSFORM_EDGE;
+				if (down < FB_TRANSFORM_EDGE)
+					down = FB_TRANSFORM_EDGE;
+			}
+			n = across * down;
+			for (j = 0; j < down; j++) {
+				double sy = py + (j + 0.5) / down;
+
+				for (i = 0; i < across; i++) {
+					double sx = px + (i + 0.5) / across;
+
+					w = from[0][2] * sx + from[1][2] * sy +
+							from[2][2];
+					if (!(w > 0)) {
+						continue;
+					}
+					fb_transform_sample(group, &edge,
+						(from[0][0] * sx +
+						from[1][0] * sy +
+						from[2][0]) / w,
+						(from[0][1] * sx +
+						from[1][1] * sy +
+						from[2][1]) / w, sum);
+				}
+			}
+			if (sum[4] == 0) {
+				continue;
+			}
+			for (c = 0; c < 4; c++) {
+				uint32_t was = target[c];
+				uint32_t opaque = sum[4] / n;	/* of 65280 */
+				uint32_t is = (sum[c] / n + was *
+						(65280 - opaque) / 255 + 128) >>
+						8;
+
+				target[c] = is > 255 ? 255 : is;
+			}
+		}
+	}
+	free(group->alpha);
+	free(group->black);
+	group->alpha = NULL;
+	group->black = NULL;
+	nsfb_free(group->layer);
+
+	return NSERROR_OK;
+}
+
+
 /** framebuffer plot operation table */
 const struct plotter_table fb_plotters = {
 	.clip = framebuffer_plot_clip,
@@ -1119,6 +1458,9 @@ const struct plotter_table fb_plotters = {
 	.text = framebuffer_plot_text,
 	.group_opacity_start = framebuffer_plot_group_opacity_start,
 	.group_opacity_end = framebuffer_plot_group_opacity_end,
+	.group_transform_start = framebuffer_plot_group_transform_start,
+	.group_transform_again = framebuffer_plot_group_transform_again,
+	.group_transform_end = framebuffer_plot_group_transform_end,
 	.option_knockout = true,
 };
 

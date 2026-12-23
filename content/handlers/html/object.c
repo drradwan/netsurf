@@ -46,6 +46,7 @@
 
 #include "html/html.h"
 #include "html/private.h"
+#include "html/transform.h"
 #include "html/interaction.h"
 #include "html/box.h"
 #include "html/box_inspect.h"
@@ -325,6 +326,21 @@ static void html_object_arrived(html_content *c, struct content_html_object *o)
 }
 
 
+/** Have the area of a box that is to be drawn again be where that shows */
+static void as_it_shows(const html_content *c, struct box *box,
+		union content_msg_data *data)
+{
+	struct rect r = { data->redraw.x, data->redraw.y,
+			data->redraw.x + data->redraw.width,
+			data->redraw.y + data->redraw.height };
+
+	box_transform_to_page(&c->unit_len_ctx, box, &r);
+	data->redraw.x = r.x0;
+	data->redraw.y = r.y0;
+	data->redraw.width = r.x1 - r.x0;
+	data->redraw.height = r.y1 - r.y0;
+}
+
 /** Have all of a box's background drawn again */
 static void redraw_background(html_content *c, struct box *box)
 {
@@ -351,6 +367,7 @@ static void redraw_background(html_content *c, struct box *box)
 				box->padding[TOP] + box->height +
 				box->padding[BOTTOM] +
 				box->border[BOTTOM].width;
+		as_it_shows(c, box, &data);
 	}
 	content_broadcast(&c->base, CONTENT_MSG_REDRAW, &data);
 }
@@ -512,6 +529,7 @@ html_object_callback(hlcache_handle *object,
 			data.redraw.y = y + box->padding[TOP];
 			data.redraw.width = box->width;
 			data.redraw.height = box->height;
+			as_it_shows(c, box, &data);
 
 			content_broadcast(&c->base, CONTENT_MSG_REDRAW, &data);
 		} else if (c->base.status != CONTENT_STATUS_LOADING &&
@@ -682,6 +700,7 @@ redraw:
 				data.redraw.x += x + box->padding[LEFT];
 				data.redraw.y += y + box->padding[TOP];
 			}
+			as_it_shows(c, box, &data);
 
 			content_broadcast(&c->base, CONTENT_MSG_REDRAW, &data);
 		}

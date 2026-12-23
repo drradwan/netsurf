@@ -48,6 +48,8 @@
 /* the box whose opacity group is being plotted: the box is plotted a
  * second time, into its group, and that pass must not open one again */
 static struct box *opacity_group_box = NULL;
+/* the one that is painted flat now, to be put through its transform */
+static struct box *transformed_box = NULL;
 
 /* CSS 2.1 Appendix E: a positioned box paints after the in-flow content of
  * the box whose layer it is in (step 8), in tree order, those of a higher
@@ -405,6 +407,78 @@ bool html_redraw_box_children(const html_content *html, struct box *box,
 }
 
 /**
+ * Draw a box that is scaled, turned or skewed, if it is: flat, and then that
+ *
+ * \param x, y    Where the box is, in target coordinates
+ * \param extent  What it and all in it covers when flat, in those
+ * \param ok      Updated with what html_redraw_box() returns, if this does it
+ * \return false if the box is to be drawn as it is
+ */
+static bool redraw_transformed(const html_content *html, struct box *box,
+		int x, int y, const struct rect *extent,
+		int x_parent, int y_parent, const struct rect *clip,
+		float scale, colour current_background_color,
+		const struct redraw_context *ctx, bool *ok)
+{
+	struct box_transform there, back;
+	struct rect to = *extent, edge, area;
+	struct box *outer = transformed_box;
+
+	if (ctx->plot->group_transform_start == NULL ||
+			box_transform_rest(&html->unit_len_ctx, box, x, y,
+					scale, &there) == false)
+		return false;
+	*ok = true;
+	if (box_transform_invert(&there, &back) == false)
+		return true;
+	box_transform_rect(&there, &to);
+	if (to.x0 < clip->x0) to.x0 = clip->x0;
+	if (to.y0 < clip->y0) to.y0 = clip->y0;
+	if (clip->x1 < to.x1) to.x1 = clip->x1;
+	if (clip->y1 < to.y1) to.y1 = clip->y1;
+	if (to.x0 >= to.x1 || to.y0 >= to.y1)
+		return true;
+
+	/* What of it that shows, and the pixels next to it, which mix in */
+	area = to;
+	box_transform_rect(&back, &area);
+	area.x0 = max(area.x0 - 1, extent->x0);
+	area.y0 = max(area.y0 - 1, extent->y0);
+	area.x1 = min(area.x1 + 1, extent->x1);
+	area.y1 = min(area.y1 + 1, extent->y1);
+	if (area.x0 >= area.x1 || area.y0 >= area.y1)
+		return true;
+
+	/* the clip is still what the box before this one left */
+	if (ctx->plot->clip(ctx, clip) != NSERROR_OK ||
+			ctx->plot->group_transform_start(ctx, &area) !=
+			NSERROR_OK)
+		return false;
+	transformed_box = box;
+	*ok = html_redraw_box(html, box, x_parent, y_parent, &area, scale,
+			current_background_color, ctx);
+	if (ctx->plot->group_transform_again(ctx) != NSERROR_OK)
+		*ok = false;
+	if (html_redraw_box(html, box, x_parent, y_parent, &area, scale,
+			current_background_color, ctx) == false)
+		*ok = false;
+	transformed_box = outer;
+	edge.x0 = x - box->border[LEFT].width * scale;
+	edge.y0 = y - box->border[TOP].width * scale;
+	edge.x1 = x + (box->padding[LEFT] + box->width + box->padding[RIGHT] +
+			box->border[RIGHT].width) * scale;
+	edge.y1 = y + (box->padding[TOP] + box->height + box->padding[BOTTOM] +
+			box->border[BOTTOM].width) * scale;
+	if (ctx->plot->group_transform_end(ctx, &to,
+			(const double (*)[3]) back.m, &edge) != NSERROR_OK)
+		*ok = false;
+	if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+		*ok = false;
+	return true;
+}
+
+
+/**
  * Recursively draw a box.
  *
  * \param  html	     html content
@@ -439,6 +513,7 @@ static bool redraw_box(const html_content *html, struct box *box,
 	css_computed_clip_rect css_rect;
 	enum css_overflow_e overflow_x = CSS_OVERFLOW_VISIBLE;
 	enum css_overflow_e overflow_y = CSS_OVERFLOW_VISIBLE;
+	bool plotted;
 	dom_exception exc;
 	dom_html_element_type tag_type;
 
@@ -561,6 +636,15 @@ static bool redraw_box(const html_content *html, struct box *box,
 		}
 	}
 
+	if (box != transformed_box && box_is_transformed(box)) {
+		if (box_transform_is_flat(&html->unit_len_ctx, box))
+			return true;
+		if (redraw_transformed(html, box, x, y, &r, x_parent, y_parent,
+				clip, scale, current_background_color, ctx,
+				&plotted))
+			return plotted;
+	}
+
 	/* return if the rectangle is completely outside the clip rectangle */
 	if (clip->y1 < r.y0 || r.y1 < clip->y0 ||
 			clip->x1 < r.x0 || r.x1 < clip->x0)
@@ -584,10 +668,6 @@ static bool redraw_box(const html_content *html, struct box *box,
 		else box->flags |= PRINTED; /*it won't be printed anymore*/
 	}
 
-	if (box_is_transformed(box) && box_transform_is_flat(
-			&html->unit_len_ctx, box))
-		return true;
-
 	/* CSS opacity: the box and everything in it is painted as a whole
 	 * with the computed opacity. Opacity 0 paints nothing, not even
 	 * borders. A plotter that cannot paint such a group (printing,
@@ -598,7 +678,6 @@ static bool redraw_box(const html_content *html, struct box *box,
 		css_fixed opacity;
 		struct rect area;
 		struct box *enclosing_group;
-		bool plotted;
 
 		css_computed_opacity(box->style, &opacity);
 		if (opacity <= 0) {
@@ -624,6 +703,9 @@ static bool redraw_box(const html_content *html, struct box *box,
 				area = *clip;
 			}
 
+			/* the box before this one left its own */
+			if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+				return false;
 			if (ctx->plot->group_opacity_start(ctx, &area,
 					FIXTOINT(opacity * 255 +
 						INTTOFIX(1) / 2)) ==

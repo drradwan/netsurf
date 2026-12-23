@@ -22,6 +22,7 @@
 
 #include <stdbool.h>
 #include <dom/dom.h>
+#include <libcss/libcss.h>
 
 struct box;
 struct html_content;
@@ -107,6 +108,7 @@ void html_scroll_events_free(struct html_content *c);
  * \param x, y    The place of the box in the page
  * \param x1, y1  Updated
  */
-void html_page_end(const struct box *box, int x, int y, int *x1, int *y1);
+void html_page_end(const css_unit_ctx *unit_len_ctx, const struct box *box,
+		int x, int y, int *x1, int *y1);
 
 #endif

@@ -67,6 +67,7 @@
 
 #include "html/html.h"
 #include "html/private.h"
+#include "html/transform.h"
 #include "html/activation.h"
 #include "html/image_events.h"
 #include "html/dom_event.h"
@@ -1342,7 +1343,8 @@ void html_lay_out(html_content *htmlc, int width, int height)
 		layout->margin[BOTTOM];
 
 	/* if boxes overflow right or bottom edge, expand to contain it */
-	html_page_end(layout, layout->x, layout->y, &c->width, &c->height);
+	html_page_end(&htmlc->unit_len_ctx, layout, layout->x, layout->y,
+			&c->width, &c->height);
 
 	selection_reinit(htmlc->sel);
 
@@ -1502,13 +1504,9 @@ static void html_reformat(struct content *c, int width, int height)
 
 void html_redraw_a_box(hlcache_handle *h, struct box *box)
 {
-	int x, y;
+	html_content *html = (html_content *) hlcache_handle_get_content(h);
 
-	box_coords(box, &x, &y);
-
-	content_request_redraw(h, x, y,
-			box->padding[LEFT] + box->width + box->padding[RIGHT],
-			box->padding[TOP] + box->height + box->padding[BOTTOM]);
+	html__redraw_a_box(html, box);
 }
 
 
@@ -1521,13 +1519,12 @@ void html_redraw_a_box(hlcache_handle *h, struct box *box)
 
 void html__redraw_a_box(struct html_content *html, struct box *box)
 {
-	int x, y;
+	struct rect r;
 
-	box_coords(box, &x, &y);
-
-	content__request_redraw((struct content *)html, x, y,
-			box->padding[LEFT] + box->width + box->padding[RIGHT],
-			box->padding[TOP] + box->height + box->padding[BOTTOM]);
+	box_bounds(box, &r);
+	box_transform_to_page(&html->unit_len_ctx, box, &r);
+	content__request_redraw((struct content *)html, r.x0, r.y0,
+			r.x1 - r.x0, r.y1 - r.y0);
 }
 
 static void html_destroy_frameset(struct content_html_frames *frameset)

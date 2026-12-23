@@ -19,6 +19,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "utils/errors.h"
+#include "netsurf/types.h"
+#include "netsurf/mouse.h"
+#include "html/box_inspect.h"
 #include "html/transform.h"
 
 #define PI 3.14159265358979323846
@@ -404,4 +408,198 @@ char *box_transform_origin_text(const css_unit_ctx *unit_len_ctx,
 		return NULL;
 	strcpy(t.s + t.len, "px");
 	return strdup(t.s);
+}
+
+/* exported function documented in html/transform.h */
+bool box_transform_rest(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, double x, double y, double scale,
+		struct box_transform *t)
+{
+	struct matrix m;
+	double o[3], c[2], at[2];
+	int width, height, sx, sy, row, column;
+	bool any = false;
+
+	if (box_is_transformed(box) == false || style_matrix(unit_len_ctx,
+			box->style, box, &m) == false)
+		return false;
+	style_origin(unit_len_ctx, box->style, box, o);
+	border_box_size(box, &width, &height);
+	box_transform_shift(unit_len_ctx, box, &sx, &sy);
+
+	/* From the origin to the origin, of what is flat */
+	for (row = 0; row < 3; row++) {
+		static const int of[3] = { 0, 1, 3 };
+
+		t->m[0][row] = m.m[0][of[row]];
+		t->m[1][row] = m.m[1][of[row]];
+		t->m[2][row] = m.m[3][of[row]] - m.m[2][of[row]] * o[2];
+	}
+	/* confidence: sines and cosines of css_fixed angles are this exact;
+	 * fails if larger: a box is a pixel off in a thousand, if smaller: one
+	 * that is only moved is painted twice, for nothing */
+	for (row = 0; row < 3; row++)
+		for (column = 0; column < 2; column++)
+			any |= fabs(t->m[column][row] - (column == row) *
+					t->m[2][2]) > 1e-4;
+	if (any == false)
+		return false;	/* of no whole pixels, at most: that is lost */
+
+	/* about the middle, which layout has moved by sx, sy */
+	c[0] = width / 2.0;
+	c[1] = height / 2.0;
+	at[0] = x - box->border[LEFT].width * scale + c[0] * scale;
+	at[1] = y - box->border[TOP].width * scale + c[1] * scale;
+	for (row = 0; row < 3; row++) {
+		/* first the page's to the box's own, from the origin */
+		t->m[2][row] += t->m[0][row] * (c[0] - o[0] - at[0] / scale) +
+				t->m[1][row] * (c[1] - o[1] - at[1] / scale);
+		t->m[0][row] /= scale;
+		t->m[1][row] /= scale;
+	}
+	for (column = 0; column < 3; column++) {
+		/* and then back */
+		t->m[column][0] = t->m[column][0] * scale + t->m[column][2] *
+				(at[0] - (c[0] - o[0] + sx) * scale);
+		t->m[column][1] = t->m[column][1] * scale + t->m[column][2] *
+				(at[1] - (c[1] - o[1] + sy) * scale);
+	}
+	return true;
+}
+
+/* exported function documented in html/transform.h */
+bool box_transform_point(const struct box_transform *t, double x, double y,
+		double *to_x, double *to_y)
+{
+	double w = t->m[0][2] * x + t->m[1][2] * y + t->m[2][2];
+
+	/* confidence: next to where all goes to infinity; fails if larger: a
+	 * corner that is near is cut off, if smaller: it is beyond any page */
+	if (!(w > 1e-6))
+		return false;
+	*to_x = (t->m[0][0] * x + t->m[1][0] * y + t->m[2][0]) / w;
+	*to_y = (t->m[0][1] * x + t->m[1][1] * y + t->m[2][1]) / w;
+	return true;
+}
+
+/** The whole pixel below or above a coordinate, which noise is not to move */
+static int outwards(double n, bool up)
+{
+	return to_pixels(up ? ceil(n - 1e-3) : floor(n + 1e-3));
+}
+
+/* exported function documented in html/transform.h */
+void box_transform_rect(const struct box_transform *t, struct rect *r)
+{
+	double x0 = INFINITY, y0 = INFINITY, x1 = -INFINITY, y1 = -INFINITY;
+	int corner;
+
+	for (corner = 0; corner < 4; corner++) {
+		double x, y;
+
+		if (box_transform_point(t, corner & 1 ? r->x1 : r->x0,
+				corner & 2 ? r->y1 : r->y0, &x, &y) == false) {
+			/* a corner is behind: it can reach anywhere */
+			x0 = y0 = -INFINITY;
+			x1 = y1 = INFINITY;
+			break;
+		}
+		x0 = fmin(x0, x);
+		y0 = fmin(y0, y);
+		x1 = fmax(x1, x);
+		y1 = fmax(y1, y);
+	}
+	r->x0 = outwards(x0, false);
+	r->y0 = outwards(y0, false);
+	r->x1 = outwards(x1, true);
+	r->y1 = outwards(y1, true);
+}
+
+/* exported function documented in html/transform.h */
+bool box_transform_invert(const struct box_transform *t,
+		struct box_transform *back)
+{
+	const double (*m)[3] = t->m;
+	double det;
+	int i, j;
+
+	for (i = 0; i < 3; i++) {
+		for (j = 0; j < 3; j++) {
+			int a = (j + 1) % 3, b = (j + 2) % 3;
+			int c = (i + 1) % 3, d = (i + 2) % 3;
+
+			back->m[i][j] = m[a][c] * m[b][d] - m[a][d] * m[b][c];
+		}
+	}
+	det = m[0][0] * back->m[0][0] + m[1][0] * back->m[0][1] +
+			m[2][0] * back->m[0][2];
+	if (!(fabs(det) > 1e-9))
+		return false;
+	for (i = 0; i < 3; i++)
+		for (j = 0; j < 3; j++)
+			back->m[i][j] /= det;
+	return true;
+}
+
+/** The box around a box */
+static struct box *box_around(struct box *box)
+{
+	return box->type == BOX_FLOAT_LEFT || box->type == BOX_FLOAT_RIGHT ?
+			box->float_container : box->parent;
+}
+
+/* exported function documented in html/transform.h */
+void box_transform_to_page(const css_unit_ctx *unit_len_ctx, struct box *box,
+		struct rect *r)
+{
+	for (; box != NULL; box = box_around(box)) {
+		struct box_transform t;
+		int x, y;
+
+		if (box_is_transformed(box) == false)
+			continue;
+		box_coords(box, &x, &y);
+		if (box_transform_rest(unit_len_ctx, box, x, y, 1, &t))
+			box_transform_rect(&t, r);
+	}
+}
+
+/** As box_transform_from_page(), without rounding on the way */
+static bool from_page(const css_unit_ctx *unit_len_ctx, struct box *box,
+		double *x, double *y)
+{
+	struct box_transform t, back;
+	int box_x, box_y;
+
+	if (box == NULL)
+		return true;
+	/* the outermost first */
+	if (from_page(unit_len_ctx, box_around(box), x, y) == false)
+		return false;
+	if (box_is_transformed(box) == false)
+		return true;
+	box_coords(box, &box_x, &box_y);
+	if (box_transform_rest(unit_len_ctx, box, box_x, box_y, 1, &t) == false)
+		return true;
+	return box_transform_invert(&t, &back) &&
+			box_transform_point(&back, *x, *y, x, y);
+}
+
+/* exported function documented in html/transform.h */
+bool box_transform_from_page(const css_unit_ctx *unit_len_ctx,
+		struct box *box, int *x, int *y)
+{
+	struct box *b;
+	double at_x = *x + 0.5, at_y = *y + 0.5;	/* of the pixel */
+
+	for (b = box; b != NULL && box_is_transformed(b) == false;
+			b = box_around(b))
+		;
+	if (b == NULL)
+		return true;	/* as nearly always */
+	if (from_page(unit_len_ctx, b, &at_x, &at_y) == false)
+		return false;
+	*x = to_pixels(floor(at_x));
+	*y = to_pixels(floor(at_y));
+	return true;
 }

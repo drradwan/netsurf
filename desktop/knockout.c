@@ -1035,6 +1035,35 @@ knockout_plot_group_opacity_end(const struct redraw_context *ctx)
 	return ffres;
 }
 
+/* As the opacity groups, these cannot be queued */
+
+static nserror
+knockout_plot_group_transform_start(const struct redraw_context *ctx,
+		const struct rect *area)
+{
+	if (real_plot.group_transform_start == NULL) {
+		return NSERROR_NOT_IMPLEMENTED;
+	}
+	knockout_plot_flush(ctx);
+	return real_plot.group_transform_start(ctx, area);
+}
+
+static nserror
+knockout_plot_group_transform_again(const struct redraw_context *ctx)
+{
+	knockout_plot_flush(ctx);
+	return real_plot.group_transform_again(ctx);
+}
+
+static nserror
+knockout_plot_group_transform_end(const struct redraw_context *ctx,
+		const struct rect *to, const double from[3][3],
+		const struct rect *edge)
+{
+	knockout_plot_flush(ctx);
+	return real_plot.group_transform_end(ctx, to, from, edge);
+}
+
 /* exported functions documented in desktop/knockout.h */
 bool knockout_plot_start(const struct redraw_context *ctx,
 			 struct redraw_context *knk_ctx)
@@ -1090,6 +1119,9 @@ const struct plotter_table knockout_plotters = {
 	.group_end = knockout_plot_group_end,
 	.group_opacity_start = knockout_plot_group_opacity_start,
 	.group_opacity_end = knockout_plot_group_opacity_end,
+	.group_transform_start = knockout_plot_group_transform_start,
+	.group_transform_again = knockout_plot_group_transform_again,
+	.group_transform_end = knockout_plot_group_transform_end,
 	.flush = knockout_plot_flush,
 	.path = knockout_plot_path,
 	.option_knockout = true,

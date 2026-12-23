@@ -353,6 +353,46 @@ struct plotter_table {
 			const struct redraw_context *ctx);
 
 	/**
+	 * Start of a group of objects painted scaled, turned or skewed
+	 *
+	 * optional, may be NULL. Everything plotted is the group, as it is
+	 * flat, until group_transform_again(); then it has to be plotted once
+	 * more, the same, until group_transform_end(): what is seen through it
+	 * is known from how the two differ.
+	 *
+	 * \param ctx The current redraw context.
+	 * \param area The rectangle that is wanted of the flat group. It can
+	 *              lie outside the target; the clip becomes this.
+	 * \return NSERROR_OK if the group was started, else an error: no
+	 *         group was started, and neither of the others must be called.
+	 */
+	nserror (*group_transform_start)(
+			const struct redraw_context *ctx,
+			const struct rect *area);
+	nserror (*group_transform_again)(
+			const struct redraw_context *ctx);
+
+	/**
+	 * End of the most recently started group of that kind: it is painted
+	 *
+	 * \param ctx The current redraw context.
+	 * \param to The rectangle of the target it is wanted in, within the
+	 *           clip there was when it was started.
+	 * \param from Which point of the flat group is shown at a point (x, y):
+	 *             from[column][row], by which (x, y, 1) is multiplied; the
+	 *             first two of the result are divided by the third, which
+	 *             is above 0 where the group is seen.
+	 * \param edge A rectangle of the flat group whose edges stay sharp,
+	 *             however large it is painted: that of the box.
+	 * \return NSERROR_OK on success else error code.
+	 */
+	nserror (*group_transform_end)(
+			const struct redraw_context *ctx,
+			const struct rect *to,
+			const double from[3][3],
+			const struct rect *edge);
+
+	/**
 	 * Only used internally by the knockout code. Must be NULL in
 	 * any front end display plotters or export plotters.
 	 *

@@ -6338,6 +6338,23 @@ layout_update_descendant_bbox(
 		child_desc_y1 = child->descendant_y1;
 	}
 
+	/* where a transform has it all go */
+	if (box_is_transformed(child)) {
+		struct box_transform t;
+		struct rect r = { child_desc_x0, child_desc_y0,
+				child_desc_x1, child_desc_y1 };
+
+		if (box_transform_is_flat(unit_len_ctx, child))
+			return;
+		if (box_transform_rest(unit_len_ctx, child, 0, 0, 1, &t)) {
+			box_transform_rect(&t, &r);
+			child_desc_x0 = r.x0;
+			child_desc_y0 = r.y0;
+			child_desc_x1 = r.x1;
+			child_desc_y1 = r.y1;
+		}
+	}
+
 	child_desc_x0 += child_x;
 	child_desc_y0 += child_y;
 	child_desc_x1 += child_x;

@@ -250,9 +250,9 @@ static void add_lines(struct box *box, struct rect_list *list)
 	}
 }
 
-/* exported interface documented in html/geometry.h */
-unsigned int html_element_rects(html_content *c, dom_node *element,
-		struct rect **rects)
+/** The rectangles of an element, as they were laid out or as they show */
+static unsigned int element_rects(html_content *c, dom_node *element,
+		bool transformed, struct rect **rects)
 {
 	struct rect_list list = { NULL, 0 };
 	struct box *box = current_box(c, element);
@@ -272,6 +272,9 @@ unsigned int html_element_rects(html_content *c, dom_node *element,
 			border_box(box, r);
 	}
 
+	for (i = 0; transformed && i < list.n; i++)
+		box_transform_to_page(&c->unit_len_ctx, box, &list.r[i]);
+
 	/* the window's, not the page's (CSS 2.1 9.6.1) */
 	if (box_in_fixed(box))
 		sx = sy = 0;
@@ -288,11 +291,18 @@ unsigned int html_element_rects(html_content *c, dom_node *element,
 }
 
 /* exported interface documented in html/geometry.h */
-bool html_element_bounds(html_content *c, dom_node *element,
-		struct rect *bounds)
+unsigned int html_element_rects(html_content *c, dom_node *element,
+		struct rect **rects)
+{
+	return element_rects(c, element, true, rects);
+}
+
+/** What is around them */
+static bool element_bounds(html_content *c, dom_node *element,
+		bool transformed, struct rect *bounds)
 {
 	struct rect *r;
-	unsigned int i, n = html_element_rects(c, element, &r);
+	unsigned int i, n = element_rects(c, element, transformed, &r);
 	bool any = false;
 
 	memset(bounds, 0, sizeof(*bounds));
@@ -316,6 +326,13 @@ bool html_element_bounds(html_content *c, dom_node *element,
 	}
 	free(r);
 	return true;
+}
+
+/* exported interface documented in html/geometry.h */
+bool html_element_bounds(html_content *c, dom_node *element,
+		struct rect *bounds)
+{
+	return element_bounds(c, element, true, bounds);
 }
 
 /** The room scrollbars take in a box, as html_redraw_box() makes them */
@@ -376,17 +393,46 @@ static void contents_end(const struct box *box, int *x1, int *y1)
 	}
 }
 
-/* exported interface documented in html/geometry.h */
-void html_page_end(const struct box *box, int x, int y, int *x1, int *y1)
-{
-	const struct box *child;
-	int in_x1, in_y1;
+static void page_end_in(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, int x, int y, int *x1, int *y1);
 
-	if ((x + box->descendant_x1 <= *x1 && y + box->descendant_y1 <= *y1) ||
+/* exported interface documented in html/geometry.h */
+void html_page_end(const css_unit_ctx *unit_len_ctx, const struct box *box,
+		int x, int y, int *x1, int *y1)
+{
+	if ((box_is_transformed(box) == false &&
+			x + box->descendant_x1 <= *x1 &&
+			y + box->descendant_y1 <= *y1) ||
 			(box->style != NULL && css_computed_position(box->style)
 					== CSS_POSITION_FIXED &&
 			(box->flags & FIXED_WITHIN) == 0))
 		return;
+	if (box_is_transformed(box)) {
+		/* its place in the page, wherever it hangs out of that */
+		struct box_transform t;
+		struct rect r;
+
+		if (box_transform_rest(unit_len_ctx, box, x, y, 1, &t)) {
+			r.x0 = x - box->border[LEFT].width;
+			r.y0 = y - box->border[TOP].width;
+			r.x1 = r.y1 = 0;
+			page_end_in(unit_len_ctx, box, x, y, &r.x1, &r.y1);
+			box_transform_rect(&t, &r);
+			*x1 = max(*x1, r.x1);
+			*y1 = max(*y1, r.y1);
+			return;
+		}
+	}
+	page_end_in(unit_len_ctx, box, x, y, x1, y1);
+}
+
+/** Of a box and what is in it, all flat */
+static void page_end_in(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, int x, int y, int *x1, int *y1)
+{
+	const struct box *child;
+	int in_x1, in_y1;
+
 	if (box->object != NULL) {
 		*x1 = max(*x1, x + box->descendant_x1);
 		*y1 = max(*y1, y + box->descendant_y1);
@@ -401,12 +447,14 @@ void html_page_end(const struct box *box, int x, int y, int *x1, int *y1)
 	in_y1 = *y1;
 	for (child = box->children; child != NULL; child = child->next) {
 		if (is_float(child) == false && child->width != UNKNOWN_WIDTH)
-			html_page_end(child, x + child->x, y + child->y,
+			html_page_end(unit_len_ctx, child, x + child->x,
+					y + child->y,
 					&in_x1, &in_y1);
 	}
 	for (child = box->float_children; child != NULL;
 	     child = child->next_float)
-		html_page_end(child, x + child->x, y + child->y,
+		html_page_end(unit_len_ctx, child, x + child->x,
+					y + child->y,
 				&in_x1, &in_y1);
 	if (box_overflow_x(box) == CSS_OVERFLOW_VISIBLE)
 		*x1 = in_x1;
@@ -488,7 +536,8 @@ void html_element_metrics(html_content *c, dom_node *element,
 	if (box == NULL)
 		return;
 
-	html_element_bounds(c, element, &bounds);
+	/* not as transforms show it (CSSOM View 7) */
+	element_bounds(c, element, false, &bounds);
 	m->offset_width = bounds.x1 - bounds.x0;
 	m->offset_height = bounds.y1 - bounds.y0;
 
@@ -520,7 +569,7 @@ void html_element_metrics(html_content *c, dom_node *element,
 		y -= box_scrolled_y(b);
 	}
 	if (is_tag(element, DOM_HTML_ELEMENT_TYPE_BODY) == false &&
-			html_element_rects(c, element, &r) > 0) {
+			element_rects(c, element, false, &r) > 0) {
 		m->offset_left = r[0].x0 + sx - x;
 		m->offset_top = r[0].y0 + sy - y;
 		free(r);
