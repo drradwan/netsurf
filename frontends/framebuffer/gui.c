@@ -43,6 +43,7 @@
 #include "netsurf/netsurf.h"
 #include "netsurf/cookie_db.h"
 #include "content/fetch.h"
+#include "utils/useragent.h"
 
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
@@ -58,7 +59,11 @@
 #include "framebuffer/corewindow.h"
 
 
-#define NSFB_TOOLBAR_DEFAULT_LAYOUT "blfsrutc"
+#define NSFB_TOOLBAR_DEFAULT_LAYOUT "blfsrmutc"
+
+/* Perception target, px: a large phone's width in CSS; larger: sites give their
+ * layout for tablets, smaller: lines of text are short for nothing */
+#define MOBILE_WIDTH 480
 
 fbtk_widget_t *fbtk;
 
@@ -1137,6 +1142,47 @@ fb_reload_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 1;
 }
 
+/** Put the page where it belongs: all over, or in a phone's width */
+static void place_browser_widget(struct gui_window *gw)
+{
+	const int furniture = nsoption_int(fb_furniture_size);
+	const int above = gw->toolbar != NULL ? fbtk_get_height(gw->toolbar) :
+			0;
+	const int room = fbtk_get_width(gw->window) - furniture;
+	int width = room;
+
+	if (nsoption_bool(fb_mobile) && width > MOBILE_WIDTH)
+		width = MOBILE_WIDTH;
+	fbtk_set_pos_and_size(gw->beside, 0, above, room,
+			fbtk_get_height(gw->window) - furniture - above);
+	fbtk_set_pos_and_size(gw->browser, (room - width) / 2, above, width,
+			fbtk_get_height(gw->window) - furniture - above);
+}
+
+/** Phone or desktop: the button shows what a click changes to */
+static int
+fb_mobile_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	struct gui_window *gw;
+
+	if (cbi->event->type != NSFB_EVENT_KEY_UP)
+		return 0;
+
+	nsoption_set_bool(fb_mobile, !nsoption_bool(fb_mobile));
+	user_agent_set_mobile(nsoption_bool(fb_mobile));
+	for (gw = window_list; gw != NULL; gw = gw->next) {
+		if (gw->mobile != NULL)
+			fbtk_set_bitmap(gw->mobile, nsoption_bool(fb_mobile) ?
+					&monitor_image : &phone_image);
+		place_browser_widget(gw);
+		fbtk_request_redraw(gw->window);
+		browser_window_schedule_reformat(gw->bw);
+		/* the site may have another page for it */
+		browser_window_reload(gw->bw, true);
+	}
+	return 1;
+}
+
 /* stop icon click routine */
 static int
 fb_stop_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
@@ -1407,6 +1453,22 @@ create_toolbar(struct gui_window *gw,
 			gw->reload = widget;
 			break;
 
+		case 'm': /* mobile or desktop */
+			widget = fbtk_create_button(toolbar,
+						    (xdir == 1)?xpos :
+						     xpos - monitor_image.width,
+						    padding,
+						    monitor_image.width,
+						    -padding,
+						    frame_col,
+						    nsoption_bool(fb_mobile) ?
+						    &monitor_image :
+						    &phone_image,
+						    fb_mobile_click,
+						    gw);
+			gw->mobile = widget;
+			break;
+
 		case 't': /* throbber/activity indicator */
 			widget = fbtk_create_bitmap(toolbar,
 						    (xdir == 1)?xpos : 
@@ -1579,6 +1641,14 @@ resize_toolbar(struct gui_window *gw,
 			h = -padding;
 			break;
 
+		case 'm': /* mobile or desktop */
+			widget = gw->mobile;
+			x = (xdir == 1) ? xpos : xpos - monitor_image.width;
+			y = padding;
+			w = monitor_image.width;
+			h = -padding;
+			break;
+
 		case 't': /* throbber/activity indicator */
 			widget = gw->throbber;
 			x = (xdir == 1) ? xpos : xpos - throbber0.width;
@@ -1666,10 +1736,9 @@ create_browser_widget(struct gui_window *gw, int toolbar_height, int furniture_w
 }
 
 static void
-resize_browser_widget(struct gui_window *gw, int x, int y,
-		int width, int height)
+resize_browser_widget(struct gui_window *gw)
 {
-	fbtk_set_pos_and_size(gw->browser, x, y, width, height);
+	place_browser_widget(gw);
 	browser_window_schedule_reformat(gw->bw);
 }
 
@@ -1770,8 +1839,16 @@ create_normal_browser_window(struct gui_window *gw, int furniture_width)
 					  fb_scroll_callback,
 					  gw);
 
+	/* below the page, as it comes before it */
+	gw->beside = fbtk_create_fill(gw->window, 0, toolbar_height,
+			-furniture_width, -furniture_width, FB_FRAME_COLOUR);
+	fbtk_set_handler(gw->beside, FBTK_CBT_POINTERENTER,
+			set_ptr_default_move, NULL);
+
 	/* browser widget */
 	create_browser_widget(gw, toolbar_height, nsoption_int(fb_furniture_size));
+	user_agent_set_mobile(nsoption_bool(fb_mobile));
+	place_browser_widget(gw);
 
 	/* Give browser_window's user widget input focus */
 	fbtk_set_focus(gw->browser);
@@ -1810,10 +1887,7 @@ resize_normal_browser_window(struct gui_window *gw, int furniture_width)
 			width - furniture_width,
 			toolbar_height, furniture_width,
 			height - toolbar_height - furniture_width);
-	resize_browser_widget(gw,
-			0, toolbar_height,
-			width - furniture_width,
-			height - furniture_width - toolbar_height);
+	resize_browser_widget(gw);
 }
 
 static void gui_window_add_to_window_list(struct gui_window *gw)

@@ -75,10 +75,24 @@ user_agent_build_string(void)
               core_user_agent_string);
 }
 
+static bool mobile = false;
+
+/* Public API documented in useragent.h */
+void
+user_agent_set_mobile(bool on)
+{
+	mobile = on;
+}
+
 /* This is a function so that later we can override it trivially */
 const char *
 user_agent_string(void)
 {
+	/* What sites look for is "Mobile"; the rest is as the one for a desktop
+	 * in scripts/build-nsfbrowser.sh, on the system that has it */
+	if (mobile)
+		return "Mozilla/5.0 (Android 13; Mobile; rv:115.0) "
+				"Gecko/115.0 Firefox/115.0";
         if (core_user_agent_string == NULL)
                 user_agent_build_string();
 	return core_user_agent_string;

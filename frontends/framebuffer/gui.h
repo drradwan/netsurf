@@ -36,6 +36,8 @@ struct gui_window {
 	struct fbtk_widget_s *history;
 	struct fbtk_widget_s *stop;
 	struct fbtk_widget_s *reload;
+	struct fbtk_widget_s *mobile;
+	struct fbtk_widget_s *beside; /**< what shows beside a narrow page */
 	struct fbtk_widget_s *close;
 	struct fbtk_widget_s *url;
 	struct fbtk_widget_s *status;

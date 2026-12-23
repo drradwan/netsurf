@@ -90,6 +90,8 @@ FB_IMAGE_left_arrow := icons/back.png
 FB_IMAGE_right_arrow := icons/forward.png
 FB_IMAGE_reload := icons/reload.png
 FB_IMAGE_stop_image := icons/stop.png
+FB_IMAGE_phone_image := icons/phone.png
+FB_IMAGE_monitor_image := icons/monitor.png
 FB_IMAGE_history_image := icons/history.png
 
 FB_IMAGE_left_arrow_g := icons/back_g.png

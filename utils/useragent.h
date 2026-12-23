@@ -30,6 +30,9 @@
  */
 const char * user_agent_string(void);
 
+/** Call ourselves a phone's browser from now on, or no longer. */
+void user_agent_set_mobile(bool on);
+
 /** Whether a test drives the browser, not a viewer: Wikimedia asks automatic
  * clients to say so, and refuses those that call themselves a browser.
  */

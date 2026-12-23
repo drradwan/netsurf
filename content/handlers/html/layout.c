@@ -569,6 +569,32 @@ static inline bool box_is_compressible(const struct box *b)
 			unit == CSS_UNIT_PCT;
 }
 
+/** How wide an image would be with room for all of it: by the sizes its style
+ * gives, but for percentages, of what is not known yet */
+static int object_own_width(const css_unit_ctx *unit_len_ctx, struct box *box)
+{
+	int width, height, min_width, max_width, min_height, max_height;
+	int known;
+	css_fixed value = 0;
+	css_unit unit = CSS_UNIT_PX;
+
+	layout_find_dimensions(unit_len_ctx, 0, -1, box, box->style, &width,
+			&height, &max_width, &min_width, &max_height,
+			&min_height, NULL, NULL, NULL);
+	if (css_computed_width_px(box->style, unit_len_ctx, -1, &known) !=
+			CSS_WIDTH_SET)
+		width = AUTO;
+	if (css_computed_max_width(box->style, &value, &unit) ==
+			CSS_MAX_WIDTH_SET && unit == CSS_UNIT_PCT)
+		max_width = -1;
+	if (css_computed_min_width(box->style, &value, &unit) ==
+			CSS_MIN_WIDTH_SET && unit == CSS_UNIT_PCT)
+		min_width = 0;
+	layout_get_object_dimensions(unit_len_ctx, box, &width, &height,
+			min_width, max_width, min_height, max_height);
+	return max(width, 0);
+}
+
 /** The space between a box on a line and the next, if there is one */
 static int space_beside(struct box *b, const html_content *content)
 {
@@ -859,13 +885,16 @@ layout_minmax_line(struct box *first,
 			width = 0;
 
 		if (b->object || (b->flags & REPLACE_DIM)) {
-			if (b->object) {
+			if (b->object && html_object_is_document(b->object)) {
 				int temp_height = height;
 				layout_get_object_dimensions(
 						&content->unit_len_ctx, b,
 						&width, &temp_height,
 						INT_MIN, INT_MAX,
 						INT_MIN, INT_MAX);
+			} else if (b->object) {
+				width = object_own_width(
+						&content->unit_len_ctx, b);
 			}
 
 			fixed = frac = 0;
@@ -1172,8 +1201,8 @@ static void layout_minmax_block(
 			min = html_get_box_tree(block->object)->min_width;
 			max = html_get_box_tree(block->object)->max_width;
 		} else {
-			min = max = html_box_object_width(
-					&content->unit_len_ctx, block);
+			min = max = object_own_width(&content->unit_len_ctx,
+					block);
 		}
 
 		block->flags |= HAS_HEIGHT;
@@ -3681,7 +3710,7 @@ layout_line(struct box *first,
 			content_reformat(b->object, false, b->width, b->height);
 
 			/* a document scales to no ratio of its own */
-			if (htype == CSS_HEIGHT_AUTO &&
+			if (htype == CSS_HEIGHT_AUTO && b->height <= 0 &&
 					!html_object_is_document(b->object))
 				b->height = content_get_height(b->object);
 		}

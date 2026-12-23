@@ -39,6 +39,8 @@ NSOPTION_INTEGER(fb_furniture_size, 18)
 NSOPTION_INTEGER(fb_toolbar_size, 30)
 /** toolbar layout */
 NSOPTION_STRING(fb_toolbar_layout, NULL)
+/** pages as phones get them, from the start */
+NSOPTION_BOOL(fb_mobile, false)
 /** enable on screen keyboard */
 NSOPTION_BOOL(fb_osk, false)
 
