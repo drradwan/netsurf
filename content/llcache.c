@@ -227,6 +227,9 @@ struct llcache_s {
 	/** Whether or not our users are caught up */
 	bool all_caught_up;
 
+	/** While the users are told of what finished: the first of that */
+	uint64_t telling_from;
+
 	/** How many fetches have finished */
 	uint64_t finished;
 
@@ -1193,6 +1196,14 @@ static bool llcache_object_is_awaited(const llcache_object *object)
 	return false;
 }
 
+/** Whether an object finished together with one that is told of now: script or
+ * a parser that goes on after that asks for it no later than it came */
+static bool llcache_object_is_news(const llcache_object *object)
+{
+	return llcache->telling_from != 0 &&
+			object->fetch.finished >= llcache->telling_from;
+}
+
 /**
  * Determine if an object is still fresh
  *
@@ -1220,7 +1231,8 @@ static bool llcache_object_is_fresh(const llcache_object *object)
 	return ((cd->no_cache == LLCACHE_VALIDATE_FRESH) &&
 		((remaining_lifetime > 0) ||
 		 (object->fetch.state != LLCACHE_FETCH_COMPLETE) ||
-		 llcache_object_is_awaited(object)));
+		 llcache_object_is_awaited(object) ||
+		 llcache_object_is_news(object)));
 }
 
 /**
@@ -3785,8 +3797,11 @@ static void llcache_catch_up_all_users(void *ignored)
 	 * when a script ran long */
 	while ((object = llcache_next_finished(told)) != NULL) {
 		told = object->fetch.finished;
+		if (llcache->telling_from == 0)
+			llcache->telling_from = told;
 		llcache_object_notify_users(object);
 	}
+	llcache->telling_from = 0;
 
 	/* Catch new users up with state of objects */
 	for (object = llcache->cached_objects; object != NULL;

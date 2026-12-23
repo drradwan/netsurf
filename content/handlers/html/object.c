@@ -445,7 +445,17 @@ html_object_callback(hlcache_handle *object,
 			content_open(object,
 					c->bw, &c->base,
 					box->object_params);
-		break;
+		/* One that others had loading may have told of itself */
+		if (content_get_type(object) != CONTENT_IMAGE ||
+				content_get_status(object) !=
+				CONTENT_STATUS_LOADING ||
+				content_get_width(object) <= 0 ||
+				content_get_height(object) <= 0)
+			break;
+		changed.redraw.x = changed.redraw.y = 0;
+		changed.redraw.width = content_get_width(object);
+		changed.redraw.height = content_get_height(object);
+		goto shown_early;
 
 	case CONTENT_MSG_READY:
 		if (content_can_reformat(object)) {
@@ -530,6 +540,8 @@ html_object_callback(hlcache_handle *object,
 		break;
 
 	case CONTENT_MSG_EARLY:
+		changed = event->data;
+shown_early:
 		if (is_shown_early(o, object) == false) {
 			/* The first that is known of it is its size */
 			o->early = true;
@@ -542,7 +554,7 @@ html_object_callback(hlcache_handle *object,
 					html_object_layout_soon(c);
 			}
 		}
-		fallthrough;
+		goto redraw;
 	case CONTENT_MSG_REDRAW:
 		changed = event->data;
 redraw:

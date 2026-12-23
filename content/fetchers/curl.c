@@ -24,7 +24,7 @@
  *
  * This implementation uses libcurl's 'multi' interface.
  *
- * The CURL handles are cached in the curl_handle_ring.
+ * A thread of its own does that, see below.
  */
 
 /* must come first to ensure winsock2.h vs windows.h ordering issues */
@@ -32,11 +32,16 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <unistd.h>
 #include <sys/stat.h>
 
 #include <curl/curl.h>
@@ -50,7 +55,6 @@
 #include "utils/log.h"
 #include "utils/messages.h"
 #include "utils/utils.h"
-#include "utils/ring.h"
 #include "utils/useragent.h"
 #include "utils/file.h"
 #include "utils/string.h"
@@ -251,11 +255,14 @@ struct cert_info {
 #define NSCURL_POSTDATA_FREE(x) curl_formfree(x)
 #endif
 
+struct transfer;
+
 /** Information for a single fetch. */
 struct curl_fetch_info {
 	struct fetch *fetch_handle; /**< The fetch handle we're parented by. */
-	CURL * curl_handle;	/**< cURL handle if being fetched, or 0. */
+	struct transfer *transfer; /**< What the network does of it, or NULL */
 	bool sent_ssl_chain;	/**< Have we tried to send the SSL chain */
+	bool stored_ssl_chain;	/**< Is that of its handshake in the cache */
 	bool had_headers;	/**< Headers have been processed. */
 	bool abort;		/**< Abort requested. */
 	bool stopped;		/**< Download stopped on purpose. */
@@ -271,21 +278,116 @@ struct curl_fetch_info {
 	struct fetch_postdata *postdata; /**< POST data */
 	NSCURL_POSTDATA_T *curl_postdata; /**< POST data in curl representation */
 
-	long http_code; /**< HTTP result code from cURL. */
-
 	uint64_t last_progress_update;	/**< Time of last progress update */
-	int cert_depth; /**< deepest certificate in use */
-	struct cert_info cert_data[MAX_CERT_DEPTH]; /**< HTTPS certificate data */
+	long http_code; /**< HTTP result code, once it was looked at. */
+	long told_code; /**< That of the event that is handled now */
 };
 
-/** curl handle cache entry */
-struct cache_handle {
-	CURL *handle; /**< The cached cURL handle */
-	lwc_string *host; /**< The host for which this handle is cached */
+/*
+ * The network thread
+ *
+ * All of curl but the making of a handle is done by one thread, which waits for
+ * the network while the browser runs script or lays out a page: that takes a
+ * slow device many seconds at a time, and a server gives up on a connection
+ * that is not answered. It knows of nothing else of the browser, not even its
+ * log. What it is to do it finds in net.starting and net.leaving; what came is
+ * put into net.events, in order, and fetch_curl_poll() handles that as if curl
+ * had called. A frontend with one thread has the same done by each poll.
+ */
+#if defined(macintosh)
+#define NET_THREAD 0	/* its threads are cooperative */
+#else
+#define NET_THREAD 1
+#endif
 
-	struct cache_handle *r_prev; /**< Previous cached handle in ring. */
-	struct cache_handle *r_next; /**< Next cached handle in ring. */
+enum net_event_type {
+	NET_HEADER,
+	NET_DATA,
+	NET_PROGRESS,
+	NET_DONE,	/**< curl is done with it */
+	NET_GONE	/**< The network thread is, which was the last to know it */
 };
+
+struct net_event {
+	enum net_event_type type;
+	struct transfer *transfer;
+	struct net_event *next;
+	long http_code;
+	CURLcode result;	/**< Of NET_DONE */
+	size_t length;
+	char data[];
+};
+
+/** A fetch as the network thread sees it */
+struct transfer {
+	/** Whose it is, NULL once that has stopped; not the thread's to see */
+	struct curl_fetch_info *fetch;
+
+	/* The thread's alone, from when it starts until it has gone */
+	CURL *handle;
+	struct curl_slist *headers;
+	struct fetch_postdata *postdata;
+	NSCURL_POSTDATA_T *curl_postdata;
+	char *host;
+	size_t host_length;
+	bool downgrade_tls;
+	bool out_of_memory;
+	bool paused;
+	struct transfer *next_running;
+	/* These until the first event */
+	bool verified;			/**< It had a handshake of its own */
+	int cert_depth;			/**< deepest certificate in use */
+	struct cert_info cert_data[MAX_CERT_DEPTH];
+
+	/* With net.lock */
+	struct transfer *next_starting, *next_leaving;
+	bool progress_waits;		/**< Its event is in the queue */
+	NSCURL_PROGRESS_T total, now;
+
+	/* That there is memory for these is known from the start */
+	struct net_event progress, done, gone;
+};
+
+/** Safety limit, in bytes: what is kept of all downloads for a browser that is
+ * busy; the network waits for it then. Source: the largest script seen, 9 MB for
+ * YouTube, with room for others beside it. If larger, a download that is faster
+ * than what takes it fills the TV's memory; if smaller, servers wait for script */
+#define MOST_HELD (32 * 1024 * 1024)
+
+/** Safety limit, in bytes: the stack of the thread. Source: glibc gives 8 MB,
+ * musl 128 kB, which OpenSSL's handshakes come near to. If larger, address
+ * space is lost; if smaller, it crashes */
+#define NET_STACK (512 * 1024)
+
+/** Perception target, in ms: how long what came may be handled before the
+ * browser looks for input: 0.1 s feels like an answer at once (Nielsen,
+ * Usability Engineering, 5.5). If larger, keys are felt to lag; if smaller, more
+ * turns of the main loop */
+#define HANDLE_MS 100
+
+static struct {
+	bool threaded;
+#if NET_THREAD
+	pthread_t thread;
+	pthread_mutex_t lock;
+	int wake[2];		/**< A pipe: a byte ends its wait */
+#endif
+	struct transfer *running;	/**< The thread's alone */
+
+	/* With the lock */
+	bool quit;
+	struct transfer *starting, **starting_end;
+	struct transfer *leaving, **leaving_end;
+	struct net_event *events, **events_end;
+	size_t held;		/**< How much data there is in them */
+	bool stalled;		/**< A transfer waits, as that is too much */
+	bool resume;		/**< It is no longer */
+	unsigned int stalls;	/**< How often it was */
+	CURLMcode failure;	/**< Of curl_multi_perform(), to be logged */
+} net;
+
+/** The fetch an event of which is handled now, which has to outlive that */
+static struct curl_fetch_info *handled;
 
 /** Global cURL multi handle. */
 static CURLM *fetch_curl_multi;
@@ -293,11 +395,10 @@ static CURLM *fetch_curl_multi;
 /** Curl handle with default options set; not used for transfers. */
 static CURL *fetch_blank_curl;
 
-/** Ring of cached handles */
-static struct cache_handle *curl_handle_ring = 0;
-
 /** Count of how many schemes the curl fetcher is handling */
 static int curl_fetchers_registered = 0;
+
+static void net_stop(void);
 
 /** Flag for runtime detection of openssl usage */
 static bool curl_with_openssl;
@@ -307,9 +408,6 @@ static char fetch_error_buffer[CURL_ERROR_SIZE];
 
 /** Proxy authentication details. */
 static char fetch_proxy_userpwd[100];
-
-/** Interlock to prevent initiation during callbacks */
-static bool inside_curl = false;
 
 
 /**
@@ -331,8 +429,6 @@ static bool fetch_curl_initialise(lwc_string *scheme)
  */
 static void fetch_curl_finalise(lwc_string *scheme)
 {
-	struct cache_handle *h;
-
 	curl_fetchers_registered--;
 	NSLOG(netsurf, INFO, "Finalise cURL fetcher %s",
 	      lwc_string_data(scheme));
@@ -342,6 +438,7 @@ static void fetch_curl_finalise(lwc_string *scheme)
 		NSLOG(netsurf, INFO,
 		      "All cURL fetchers finalised, closing down cURL");
 
+		net_stop();
 		curl_easy_cleanup(fetch_blank_curl);
 
 		codem = curl_multi_cleanup(fetch_curl_multi);
@@ -356,14 +453,6 @@ static void fetch_curl_finalise(lwc_string *scheme)
 		curl_fetch_ssl_hashmap = NULL;
 	}
 
-	/* Free anything remaining in the cached curl handle ring */
-	while (curl_handle_ring != NULL) {
-		h = curl_handle_ring;
-		RING_REMOVE(curl_handle_ring, h);
-		lwc_string_unref(h->host);
-		curl_easy_cleanup(h->handle);
-		free(h);
-	}
 }
 
 
@@ -443,8 +532,9 @@ static struct curl_fetch_info *fetch_alloc(void)
 	if (fetch == NULL)
 		return NULL;
 
-	fetch->curl_handle = NULL;
+	fetch->transfer = NULL;
 	fetch->sent_ssl_chain = false;
+	fetch->stored_ssl_chain = false;
 	fetch->had_headers = false;
 	fetch->abort = false;
 	fetch->stopped = false;
@@ -456,15 +546,12 @@ static struct curl_fetch_info *fetch_alloc(void)
 	fetch->location = NULL;
 	fetch->content_length = 0;
 	fetch->http_code = 0;
+	fetch->told_code = 0;
 	fetch->cookie_string = NULL;
 	fetch->realm = NULL;
 	fetch->last_progress_update = 0;
 	fetch->postdata = NULL;
 	fetch->curl_postdata = NULL;
-
-	/* Clear certificate chain data */
-	memset(fetch->cert_data, 0, sizeof(fetch->cert_data));
-	fetch->cert_depth = -1;
 
 	return fetch;
 }
@@ -608,8 +695,8 @@ fetch_curl_store_certs_in_cache(struct curl_fetch_info *f)
 
 	memset(&chain, 0, sizeof(chain));
 
-	certs = f->cert_data;
-	chain.depth = f->cert_depth + 1; /* 0 indexed certificate depth */
+	certs = f->transfer->cert_data;
+	chain.depth = f->transfer->cert_depth + 1; /* 0 indexed */
 
 	for (depth = 0; depth < chain.depth; depth++) {
 		if (certs[depth].cert == NULL) {
@@ -711,7 +798,7 @@ fetch_curl_store_certs_in_cache(struct curl_fetch_info *f)
  * calls this in deepest first order from the certificate authority to
  * the peer certificate at position 0.
  *
- * Each certificate is stored in the fetch context the first time it
+ * Each certificate is stored in the transfer the first time it
  * is presented. If an error is encountered it is only returned for
  * the peer certificate at position 0 allowing the enumeration of the
  * entire chain not stopping early at the depth of the erroring
@@ -727,7 +814,7 @@ static int
 fetch_curl_verify_callback(int verify_ok, X509_STORE_CTX *x509_ctx)
 {
 	int depth;
-	struct curl_fetch_info *fetch;
+	struct transfer *fetch;
 
 	depth = X509_STORE_CTX_get_error_depth(x509_ctx);
 	fetch = X509_STORE_CTX_get_app_data(x509_ctx);
@@ -778,12 +865,12 @@ fetch_curl_verify_callback(int verify_ok, X509_STORE_CTX *x509_ctx)
  * setting up context for the certificate callback.
  *
  * \param x509_ctx The certificate store to validate
- * \param parm The fetch context.
+ * \param parm The transfer.
  * \return 1 to indicate verification success and 0 to indicate verification failure.
  */
 static int fetch_curl_cert_verify_callback(X509_STORE_CTX *x509_ctx, void *parm)
 {
-	struct curl_fetch_info *f = (struct curl_fetch_info *) parm;
+	struct transfer *f = parm;
 	X509_VERIFY_PARAM *vparam;
 	unsigned int hostflags = X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS;
 	int ok;
@@ -797,8 +884,7 @@ static int fetch_curl_cert_verify_callback(X509_STORE_CTX *x509_ctx, void *parm)
 	X509_VERIFY_PARAM_set_hostflags(vparam, hostflags);
 
 	ok = X509_VERIFY_PARAM_set1_host(vparam,
-					 lwc_string_data(f->host),
-					 lwc_string_length(f->host));
+					 f->host, f->host_length);
 
 	/* Store fetch struct in context for verify callback */
 	if (ok) {
@@ -810,7 +896,8 @@ static int fetch_curl_cert_verify_callback(X509_STORE_CTX *x509_ctx, void *parm)
 		ok = X509_verify_cert(x509_ctx);
 	}
 
-	fetch_curl_store_certs_in_cache(f);
+	/* they are put in the cache when the fetch hears of anything */
+	f->verified = true;
 
 	return ok;
 }
@@ -827,7 +914,7 @@ static int fetch_curl_cert_verify_callback(X509_STORE_CTX *x509_ctx, void *parm)
 static CURLcode
 fetch_curl_sslctxfun(CURL *curl_handle, void *_sslctx, void *parm)
 {
-	struct curl_fetch_info *f = (struct curl_fetch_info *) parm;
+	struct transfer *f = parm;
 	SSL_CTX *sslctx = _sslctx;
 #if (OPENSSL_VERSION_NUMBER < 0x30000000L)
 	/* OpenSSL 1.1.1 or LibreSSL */
@@ -910,6 +997,13 @@ fetch_curl_report_certs_upstream(struct curl_fetch_info *f)
 	fetch_msg msg;
 	struct cert_chain *chain;
 
+#ifdef WITH_OPENSSL
+	if (f->stored_ssl_chain == false && f->transfer != NULL &&
+			f->transfer->verified) {
+		fetch_curl_store_certs_in_cache(f);
+		f->stored_ssl_chain = true;
+	}
+#endif
 	chain = hashmap_lookup(curl_fetch_ssl_hashmap, f->url);
 
 	if (chain != NULL) {
@@ -1186,7 +1280,7 @@ static CURLcode fetch_curl_set_postdata(struct curl_fetch_info *f)
 
 #undef SETOPT
 #define SETOPT(option, value) { \
-	code = curl_easy_setopt(f->curl_handle, option, value);	\
+	code = curl_easy_setopt(f->transfer->handle, option, value);	\
 	if (code != CURLE_OK)					\
 		return code;					\
 	}
@@ -1202,7 +1296,7 @@ static CURLcode fetch_curl_set_postdata(struct curl_fetch_info *f)
 	case FETCH_POSTDATA_URLENC:
 		SETOPT(NSCURL_POSTDATA_CURLOPT, NULL);
 		SETOPT(CURLOPT_HTTPGET, 0L);
-		SETOPT(CURLOPT_POSTFIELDS, f->postdata->data.urlenc);
+		SETOPT(CURLOPT_COPYPOSTFIELDS, f->postdata->data.urlenc);
 		break;
 
 	case FETCH_POSTDATA_MULTIPART:
@@ -1210,7 +1304,7 @@ static CURLcode fetch_curl_set_postdata(struct curl_fetch_info *f)
 		SETOPT(CURLOPT_HTTPGET, 0L);
 		if (f->curl_postdata == NULL) {
 			f->curl_postdata =
-				fetch_curl_postdata_convert(f->curl_handle,
+				fetch_curl_postdata_convert(f->transfer->handle,
 							    f->postdata->data.multipart);
 		}
 		SETOPT(NSCURL_POSTDATA_CURLOPT, f->curl_postdata);
@@ -1232,7 +1326,7 @@ static CURLcode fetch_curl_set_request(struct curl_fetch_info *f)
 
 #undef SETOPT
 #define SETOPT(option, value) { \
-	code = curl_easy_setopt(f->curl_handle, option, value);	\
+	code = curl_easy_setopt(f->transfer->handle, option, value);	\
 	if (code != CURLE_OK)					\
 		return code;					\
 	}
@@ -1253,7 +1347,8 @@ static CURLcode fetch_curl_set_request(struct curl_fetch_info *f)
 		SETOPT(CURLOPT_HTTPGET, 0L);
 		SETOPT(CURLOPT_POSTFIELDSIZE_LARGE,
 		       (curl_off_t) options->body_len);
-		SETOPT(CURLOPT_POSTFIELDS,
+		/* its size first; the fetch may be freed before curl is done */
+		SETOPT(CURLOPT_COPYPOSTFIELDS,
 		       options->body != NULL ? options->body : "");
 	}
 	SETOPT(CURLOPT_CUSTOMREQUEST, options->method);
@@ -1276,16 +1371,16 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 
 #undef SETOPT
 #define SETOPT(option, value) { \
-	code = curl_easy_setopt(f->curl_handle, option, value);	\
+	code = curl_easy_setopt(f->transfer->handle, option, value);	\
 	if (code != CURLE_OK)					\
 		return code;					\
 	}
 
 	SETOPT(CURLOPT_URL, nsurl_access(f->url));
-	SETOPT(CURLOPT_PRIVATE, f);
-	SETOPT(CURLOPT_WRITEDATA, f);
-	SETOPT(CURLOPT_WRITEHEADER, f);
-	SETOPT(NSCURLOPT_PROGRESS_DATA, f);
+	SETOPT(CURLOPT_PRIVATE, f->transfer);
+	SETOPT(CURLOPT_WRITEDATA, f->transfer);
+	SETOPT(CURLOPT_WRITEHEADER, f->transfer);
+	SETOPT(NSCURLOPT_PROGRESS_DATA, f->transfer);
 	SETOPT(CURLOPT_HTTPHEADER, f->headers);
 	SETOPT(CURLOPT_USERAGENT, user_agent_for(f->host));
 	code = fetch_curl_set_postdata(f);
@@ -1370,7 +1465,7 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 #ifdef WITH_OPENSSL
 		if (curl_with_openssl) {
 			SETOPT(CURLOPT_SSL_CTX_FUNCTION, fetch_curl_sslctxfun);
-			SETOPT(CURLOPT_SSL_CTX_DATA, f);
+			SETOPT(CURLOPT_SSL_CTX_DATA, f->transfer);
 		}
 #endif
 	}
@@ -1378,144 +1473,416 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 	return CURLE_OK;
 }
 
-/**
- * Initiate a fetch from the queue.
- *
- * \param fetch fetch to use to fetch content.
- * \param handle CURL handle to be used to fetch the content.
- * \return true if the fetch was successfully initiated else false.
- */
-static bool
-fetch_curl_initiate_fetch(struct curl_fetch_info *fetch, CURL *handle)
+/* ── What the network thread does; without one, each poll ───────────────── */
+
+static void net_lock(void)
 {
-	CURLcode code;
-	CURLMcode codem;
+#if NET_THREAD
+	pthread_mutex_lock(&net.lock);
+#endif
+}
 
-	fetch->curl_handle = handle;
+static void net_unlock(void)
+{
+#if NET_THREAD
+	pthread_mutex_unlock(&net.lock);
+#endif
+}
 
-	/* Initialise the handle */
-	code = fetch_curl_set_options(fetch);
-	if (code != CURLE_OK) {
-		fetch->curl_handle = 0;
-		/* The handle maybe went bad, eat it */
-		NSLOG(netsurf, WARNING, "cURL handle maybe went bad, retry later");
-		curl_easy_cleanup(handle);
+/** Tell the browser something */
+static void net_post(struct net_event *event)
+{
+	event->next = NULL;
+	net_lock();
+	*net.events_end = event;
+	net.events_end = &event->next;
+	net.held += event->length;
+	net_unlock();
+}
+
+/** Tell the browser of data, which curl has in a buffer of its own */
+static bool net_post_data(struct transfer *t, enum net_event_type type,
+		const char *data, size_t length)
+{
+	/* with a 0 after it: those who read headers take them for strings */
+	struct net_event *event = malloc(sizeof(*event) + length + 1);
+
+	if (event == NULL) {
+		t->out_of_memory = true;
 		return false;
 	}
-
-	/* add to the global curl multi handle */
-	codem = curl_multi_add_handle(fetch_curl_multi, fetch->curl_handle);
-	assert(codem == CURLM_OK || codem == CURLM_CALL_MULTI_PERFORM);
-
+	event->type = type;
+	event->transfer = t;
+	event->http_code = 0;
+	event->result = CURLE_OK;
+	event->length = length;
+	memcpy(event->data, data, length);
+	event->data[length] = '\0';
+	curl_easy_getinfo(t->handle, CURLINFO_HTTP_CODE, &event->http_code);
+	net_post(event);
 	return true;
 }
 
-
-/**
- * Find a CURL handle to use to dispatch a job
- */
-static CURL *fetch_curl_get_handle(lwc_string *host)
+/** A line of the headers came (curl's callback) */
+static size_t net_header(char *data, size_t size, size_t nmemb, void *pw)
 {
-	struct cache_handle *h;
-	CURL *ret;
-	RING_FINDBYLWCHOST(curl_handle_ring, h, host);
-	if (h) {
-		ret = h->handle;
-		lwc_string_unref(h->host);
-		RING_REMOVE(curl_handle_ring, h);
-		free(h);
-	} else {
-		ret = curl_easy_duphandle(fetch_blank_curl);
-	}
-	return ret;
+	size *= nmemb;
+	return net_post_data(pw, NET_HEADER, data, size) ? size : 0;
 }
 
+/** Data came (curl's callback) */
+static size_t net_data(char *data, size_t size, size_t nmemb, void *pw)
+{
+	struct transfer *t = pw;
+	bool full;
+
+	size *= nmemb;
+	net_lock();
+	full = net.held + size > MOST_HELD;
+	if (full && net.stalled == false) {
+		net.stalled = true;
+		net.stalls++;
+	}
+	net_unlock();
+	if (full) {
+		t->paused = true;	/* curl keeps this and calls again */
+		return CURL_WRITEFUNC_PAUSE;
+	}
+	/* 0 of 0 bytes is no error */
+	return net_post_data(t, NET_DATA, data, size) ? size : 0;
+}
+
+/** How far a transfer is (curl's callback) */
+static int net_progress(void *pw, NSCURL_PROGRESS_T dltotal,
+		NSCURL_PROGRESS_T dlnow, NSCURL_PROGRESS_T ultotal,
+		NSCURL_PROGRESS_T ulnow)
+{
+	struct transfer *t = pw;
+	bool waits, moved;
+
+	net_lock();
+	moved = t->total != dltotal || t->now != dlnow;
+	t->total = dltotal;
+	t->now = dlnow;
+	waits = t->progress_waits;
+	if (moved)
+		t->progress_waits = true;
+	net_unlock();
+	if (moved && waits == false)
+		net_post(&t->progress);
+	return 0;
+}
+
+/** Give up a transfer, which the browser knows of no more */
+static void net_remove(struct transfer *t)
+{
+	struct transfer **at;
+
+	for (at = &net.running; *at != NULL; at = &(*at)->next_running) {
+		if (*at == t) {
+			*at = t->next_running;
+			curl_multi_remove_handle(fetch_curl_multi, t->handle);
+			break;
+		}
+	}
+	curl_easy_cleanup(t->handle);
+	NSCURL_POSTDATA_FREE(t->curl_postdata);
+	curl_slist_free_all(t->headers);
+	fetch_curl_free_postdata(t->postdata);
+	/* Nothing after this is of it */
+	net_post(&t->gone);
+}
+
+/**
+ * Begin and end what is to, and do what there is to do on the others
+ *
+ * \return false if that was the last turn
+ */
+static bool net_turn(void)
+{
+	struct transfer *starting, *leaving, *t;
+	bool resume, quit;
+	int left;
+	CURLMcode codem;
+	CURLMsg *message;
+
+	net_lock();
+	starting = net.starting;
+	net.starting = NULL;
+	net.starting_end = &net.starting;
+	leaving = net.leaving;
+	net.leaving = NULL;
+	net.leaving_end = &net.leaving;
+	resume = net.resume;
+	net.resume = false;
+	quit = net.quit;
+	net_unlock();
+
+	for (; starting != NULL; starting = t) {
+		t = starting->next_starting;
+		codem = curl_multi_add_handle(fetch_curl_multi,
+				starting->handle);
+		if (codem == CURLM_OK) {
+			starting->next_running = net.running;
+			net.running = starting;
+		} else {
+			starting->done.result = CURLE_FAILED_INIT;
+			net_post(&starting->done);
+		}
+	}
+	for (; leaving != NULL; leaving = t) {
+		t = leaving->next_leaving;
+		net_remove(leaving);
+	}
+	if (quit)
+		return false;
+
+	for (t = resume ? net.running : NULL; t != NULL; t = t->next_running) {
+		if (t->paused) {
+			t->paused = false;	/* it may be again at once */
+			curl_easy_pause(t->handle, CURLPAUSE_CONT);
+		}
+	}
+
+	codem = curl_multi_perform(fetch_curl_multi, &left);
+	if (codem != CURLM_OK) {
+		net_lock();
+		net.failure = codem;
+		net_unlock();
+	}
+	while ((message = curl_multi_info_read(fetch_curl_multi, &left)) !=
+			NULL) {
+		char *private = NULL;	/* curl takes it for a string */
+		CURLcode result = message->data.result;
+
+		if (message->msg != CURLMSG_DONE)
+			continue;
+		curl_easy_getinfo(message->easy_handle, CURLINFO_PRIVATE,
+				&private);
+		t = (struct transfer *)(void *) private;
+		curl_easy_getinfo(message->easy_handle, CURLINFO_HTTP_CODE,
+				&t->done.http_code);
+		t->done.result = t->out_of_memory ? CURLE_OUT_OF_MEMORY :
+				result;
+		net_post(&t->done);
+	}
+	return true;
+}
+
+#if NET_THREAD
+static void *net_run(void *unused)
+{
+	struct curl_waitfd wake = { .fd = net.wake[0], .events = CURL_WAIT_POLLIN };
+	char bytes[64];
+
+	(void) unused;
+	while (net_turn()) {
+		/* curl ends this by itself when something of its own is due */
+		curl_multi_poll(fetch_curl_multi, &wake, 1, INT_MAX, NULL);
+		while (read(net.wake[0], bytes, sizeof(bytes)) > 0)
+			;
+	}
+	return NULL;
+}
+#endif
+
+/** Have the network thread look at what it is to do */
+static void net_wake(void)
+{
+#if NET_THREAD
+	/* A full pipe wakes it too */
+	if (net.threaded && write(net.wake[1], "", 1) < 0 && errno != EAGAIN)
+		NSLOG(netsurf, WARNING, "the network thread was not woken: %s",
+				strerror(errno));
+#endif
+}
+
+/** Start the network thread; without it, the polls do its work */
+static void net_start(void)
+{
+	net.starting_end = &net.starting;
+	net.leaving_end = &net.leaving;
+	net.events_end = &net.events;
+#if NET_THREAD
+	sigset_t all, before;
+	pthread_attr_t attributes;
+
+	pthread_mutex_init(&net.lock, NULL);
+	if (pipe(net.wake) != 0) {
+		NSLOG(netsurf, WARNING, "no pipe for a network thread: %s",
+				strerror(errno));
+		return;
+	}
+	for (int i = 0; i < 2; i++) {
+		fcntl(net.wake[i], F_SETFL, O_NONBLOCK);
+		fcntl(net.wake[i], F_SETFD, FD_CLOEXEC);
+	}
+	/* Signals are for the browser's thread */
+	sigfillset(&all);
+	pthread_sigmask(SIG_SETMASK, &all, &before);
+	pthread_attr_init(&attributes);
+	pthread_attr_setstacksize(&attributes, NET_STACK);
+	net.threaded = pthread_create(&net.thread, &attributes, net_run,
+			NULL) == 0;
+	pthread_attr_destroy(&attributes);
+	pthread_sigmask(SIG_SETMASK, &before, NULL);
+	if (net.threaded == false) {
+		NSLOG(netsurf, WARNING, "there is no network thread");
+		close(net.wake[0]);
+		close(net.wake[1]);
+	}
+#endif
+}
+
+/** The next thing that happened, or NULL */
+static struct net_event *net_next_event(void)
+{
+	struct net_event *event;
+	bool resume = false;
+
+	net_lock();
+	event = net.events;
+	if (event != NULL) {
+		net.events = event->next;
+		if (net.events == NULL)
+			net.events_end = &net.events;
+		net.held -= event->length;
+		if (event->type == NET_PROGRESS)
+			event->transfer->progress_waits = false;
+	}
+	/* Half, so that they do not stop and go for each piece */
+	if (net.stalled && net.held <= MOST_HELD / 2) {
+		net.stalled = false;
+		net.resume = resume = true;
+	}
+	net_unlock();
+	if (resume)
+		net_wake();
+	return event;
+}
+
+/** Free a transfer that the network has done with */
+static void net_free_transfer(struct transfer *t)
+{
+	int i;
+
+	for (i = 0; i < MAX_CERT_DEPTH; i++) {
+		if (t->cert_data[i].cert != NULL)
+			X509_free(t->cert_data[i].cert);
+	}
+	free(t->host);
+	free(t);
+}
+
+/** End the network thread, once all fetches have stopped */
+static void net_stop(void)
+{
+	struct net_event *event;
+
+	net_lock();
+	net.quit = true;
+	net_unlock();
+#if NET_THREAD
+	if (net.threaded) {
+		net_wake();
+		pthread_join(net.thread, NULL);
+		close(net.wake[0]);
+		close(net.wake[1]);
+		net.threaded = false;
+	} else
+#endif
+		net_turn();
+
+	while ((event = net_next_event()) != NULL) {
+		if (event->type == NET_GONE)
+			net_free_transfer(event->transfer);
+		else if (event->type == NET_HEADER || event->type == NET_DATA)
+			free(event);
+	}
+	if (net.stalls > 0)
+		NSLOG(netsurf, INFO, "downloads waited for the browser %u times",
+				net.stalls);
+#if NET_THREAD
+	pthread_mutex_destroy(&net.lock);
+#endif
+	memset(&net, 0, sizeof(net));
+}
+
+/* ── The browser's side ─────────────────────────────────────────────────── */
 
 /**
  * Dispatch a single job
  */
 static bool fetch_curl_start(void *vfetch)
 {
-	struct curl_fetch_info *fetch = (struct curl_fetch_info*)vfetch;
-	if (inside_curl) {
-		NSLOG(netsurf, DEBUG, "Deferring fetch because we're inside cURL");
+	struct curl_fetch_info *f = vfetch;
+	struct transfer *t = calloc(1, sizeof(*t));
+
+	if (t == NULL)
+		return false;
+	t->fetch = f;
+	t->downgrade_tls = f->downgrade_tls;
+	t->cert_depth = -1;
+	t->host_length = lwc_string_length(f->host);
+	t->host = strndup(lwc_string_data(f->host), t->host_length);
+	t->handle = curl_easy_duphandle(fetch_blank_curl);
+	t->progress.type = NET_PROGRESS;
+	t->done.type = NET_DONE;
+	t->gone.type = NET_GONE;
+	t->progress.transfer = t->done.transfer = t->gone.transfer = t;
+
+	f->transfer = t;
+	if (t->host == NULL || t->handle == NULL ||
+			fetch_curl_set_options(f) != CURLE_OK) {
+		NSLOG(netsurf, WARNING, "cURL handle maybe went bad, retry later");
+		f->transfer = NULL;
+		if (t->handle != NULL)
+			curl_easy_cleanup(t->handle);
+		NSCURL_POSTDATA_FREE(f->curl_postdata);
+		f->curl_postdata = NULL;
+		free(f->cookie_string);
+		f->cookie_string = NULL;
+		free(t->host);
+		free(t);
 		return false;
 	}
-	return fetch_curl_initiate_fetch(fetch,
-			fetch_curl_get_handle(fetch->host));
-}
 
-/**
- * Cache a CURL handle for the provided host (if wanted)
- */
-static void fetch_curl_cache_handle(CURL *handle, lwc_string *host)
-{
-#if LIBCURL_VERSION_NUM >= 0x071e00
-	/* 7.30.0 or later has its own connection caching; suppress ours */
-	curl_easy_cleanup(handle);
-	return;
-#else
-	struct cache_handle *h = 0;
-	int c;
-	RING_FINDBYLWCHOST(curl_handle_ring, h, host);
-	if (h) {
-		/* Already have a handle cached for this hostname */
-		curl_easy_cleanup(handle);
-		return;
-	}
-	/* We do not have a handle cached, first up determine if the cache is full */
-	RING_GETSIZE(struct cache_handle, curl_handle_ring, c);
-	if (c >= nsoption_int(max_cached_fetch_handles)) {
-		/* Cache is full, so, we rotate the ring by one and
-		 * replace the oldest handle with this one. We do this
-		 * without freeing/allocating memory (except the
-		 * hostname) and without removing the entry from the
-		 * ring and then re-inserting it, in order to be as
-		 * efficient as we can.
-		 */
-		if (curl_handle_ring != NULL) {
-			h = curl_handle_ring;
-			curl_handle_ring = h->r_next;
-			curl_easy_cleanup(h->handle);
-			h->handle = handle;
-			lwc_string_unref(h->host);
-			h->host = lwc_string_ref(host);
-		} else {
-			/* Actually, we don't want to cache any handles */
-			curl_easy_cleanup(handle);
-		}
-
-		return;
-	}
-	/* The table isn't full yet, so make a shiny new handle to add to the ring */
-	h = (struct cache_handle*)malloc(sizeof(struct cache_handle));
-	h->handle = handle;
-	h->host = lwc_string_ref(host);
-	RING_INSERT(curl_handle_ring, h);
-#endif
+	net_lock();
+	*net.starting_end = t;
+	net.starting_end = &t->next_starting;
+	net_unlock();
+	net_wake();
+	return true;
 }
 
 
 /**
- * Clean up the provided fetch object and free it.
+ * End the transfer of a fetch, if it has one
  *
  * Will prod the queue afterwards to allow pending requests to be initiated.
  */
 static void fetch_curl_stop(struct curl_fetch_info *f)
 {
-	CURLMcode codem;
+	struct transfer *t = f->transfer;
 
-	assert(f);
 	NSLOG(netsurf, INFO, "fetch %p, url '%s'", f, nsurl_access(f->url));
 
-	if (f->curl_handle) {
-		/* remove from curl multi handle */
-		codem = curl_multi_remove_handle(fetch_curl_multi,
-				f->curl_handle);
-		assert(codem == CURLM_OK);
-		/* Put this curl handle into the cache if wanted. */
-		fetch_curl_cache_handle(f->curl_handle, f->host);
-		f->curl_handle = 0;
+	if (t != NULL) {
+		f->transfer = NULL;
+		t->fetch = NULL;	/* what is still told of it is dropped */
+		/* curl may be reading these */
+		t->headers = f->headers;
+		t->postdata = f->postdata;
+		t->curl_postdata = f->curl_postdata;
+		f->headers = NULL;
+		f->postdata = NULL;
+		f->curl_postdata = NULL;
+
+		net_lock();
+		*net.leaving_end = t;
+		net.leaving_end = &t->next_leaving;
+		net_unlock();
+		net_wake();
 	}
 
 	fetch_remove_from_queues(f->fetch_handle);
@@ -1530,17 +1897,11 @@ static void fetch_curl_abort(void *vf)
 	struct curl_fetch_info *f = (struct curl_fetch_info *)vf;
 	assert(f);
 	NSLOG(netsurf, INFO, "fetch %p, url '%s'", f, nsurl_access(f->url));
-	if (f->curl_handle) {
-		if (inside_curl) {
-			NSLOG(netsurf, DEBUG, "Deferring cleanup");
-			f->abort = true;
-		} else {
-			NSLOG(netsurf, DEBUG, "Immediate abort");
-			fetch_curl_stop(f);
-			fetch_free(f->fetch_handle);
-		}
+	if (f == handled) {
+		NSLOG(netsurf, DEBUG, "Deferring cleanup");
+		f->abort = true;
 	} else {
-		fetch_remove_from_queues(f->fetch_handle);
+		fetch_curl_stop(f);
 		fetch_free(f->fetch_handle);
 	}
 }
@@ -1552,11 +1913,7 @@ static void fetch_curl_abort(void *vf)
 static void fetch_curl_free(void *vf)
 {
 	struct curl_fetch_info *f = (struct curl_fetch_info *)vf;
-	int i;
 
-	if (f->curl_handle) {
-		curl_easy_cleanup(f->curl_handle);
-	}
 	nsurl_unref(f->url);
 	lwc_string_unref(f->host);
 	free(f->location);
@@ -1567,13 +1924,6 @@ static void fetch_curl_free(void *vf)
 	}
 	fetch_curl_free_postdata(f->postdata);
 	NSCURL_POSTDATA_FREE(f->curl_postdata);
-
-	/* free certificate data */
-	for (i = 0; i < MAX_CERT_DEPTH; i++) {
-		if (f->cert_data[i].cert != NULL) {
-			X509_free(f->cert_data[i].cert);
-		}
-	}
 
 	free(f);
 }
@@ -1587,15 +1937,12 @@ static void fetch_curl_free(void *vf)
 static bool fetch_curl_process_headers(struct curl_fetch_info *f)
 {
 	long http_code;
-	CURLcode code;
 	fetch_msg msg;
 
 	f->had_headers = true;
 
 	if (!f->http_code) {
-		code = curl_easy_getinfo(f->curl_handle, CURLINFO_HTTP_CODE,
-					 &f->http_code);
-		assert(code == CURLE_OK);
+		f->http_code = f->told_code;
 		fetch_set_http_code(f->fetch_handle, f->http_code);
 	}
 	http_code = f->http_code;
@@ -1660,25 +2007,17 @@ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
 
 
 /**
- * Handle a completed fetch (CURLMSG_DONE from curl_multi_info_read()).
+ * Handle a completed fetch
  *
- * \param curl_handle curl easy handle of fetch
- * \param result The result code of the completed fetch.
+ * \param f       The fetch, which is freed
+ * \param result  What curl made of it
  */
-static void fetch_curl_done(CURL *curl_handle, CURLcode result)
+static void fetch_curl_done(struct curl_fetch_info *f, CURLcode result)
 {
 	bool finished = false;
 	bool error = false;
 	bool cert = false;
 	bool abort_fetch;
-	struct curl_fetch_info *f;
-	char **_hideous_hack = (char **) (void *) &f;
-	CURLcode code;
-
-	/* find the structure associated with this fetch */
-	/* For some reason, cURL thinks CURLINFO_PRIVATE should be a string?! */
-	code = curl_easy_getinfo(curl_handle, CURLINFO_PRIVATE, _hideous_hack);
-	assert(code == CURLE_OK);
 
 	abort_fetch = f->abort;
 	NSLOG(netsurf, INFO, "done %s", nsurl_access(f->url));
@@ -1728,11 +2067,11 @@ static void fetch_curl_done(CURL *curl_handle, CURLcode result)
 		error = true;
 	}
 
-	fetch_curl_stop(f);
-
 	if (f->sent_ssl_chain == false) {
 		fetch_curl_report_certs_upstream(f);
 	}
+
+	fetch_curl_stop(f);
 
 	if (abort_fetch) {
 		; /* fetch was aborted: no callback */
@@ -1770,194 +2109,17 @@ static void fetch_curl_done(CURL *curl_handle, CURLcode result)
 
 
 /**
- * Do some work on current fetches.
+ * Data of a response came
  *
- * Must be called regularly to make progress on fetches.
+ * \return whether more is wanted
  */
-static void fetch_curl_poll(lwc_string *scheme_ignored)
+static bool
+fetch_curl_data(struct curl_fetch_info *f, const char *data, size_t size)
 {
-	STAGE(NETWORK);
-	int running, queue;
-	CURLMcode codem;
-	CURLMsg *curl_msg;
-
-	if (nsoption_bool(suppress_curl_debug) == false) {
-		fd_set read_fd_set, write_fd_set, exc_fd_set;
-		int max_fd = -1;
-		int i;
-
-		FD_ZERO(&read_fd_set);
-		FD_ZERO(&write_fd_set);
-		FD_ZERO(&exc_fd_set);
-
-		codem = curl_multi_fdset(fetch_curl_multi,
-				&read_fd_set, &write_fd_set,
-				&exc_fd_set, &max_fd);
-		assert(codem == CURLM_OK);
-
-		NSLOG(netsurf, DEEPDEBUG,
-		      "Curl file descriptor states (maxfd=%i):", max_fd);
-		for (i = 0; i <= max_fd; i++) {
-			bool read = false;
-			bool write = false;
-			bool error = false;
-
-			if (FD_ISSET(i, &read_fd_set)) {
-				read = true;
-			}
-			if (FD_ISSET(i, &write_fd_set)) {
-				write = true;
-			}
-			if (FD_ISSET(i, &exc_fd_set)) {
-				error = true;
-			}
-			if (read || write || error) {
-				NSLOG(netsurf, DEEPDEBUG, "  fd %i: %s %s %s", i,
-				      read ? "read" : "    ",
-				      write ? "write" : "     ",
-				      error ? "error" : "     ");
-			}
-		}
-	}
-
-	/* do any possible work on the current fetches */
-	inside_curl = true;
-	do {
-		codem = curl_multi_perform(fetch_curl_multi, &running);
-		if (codem != CURLM_OK && codem != CURLM_CALL_MULTI_PERFORM) {
-			NSLOG(netsurf, WARNING,
-			      "curl_multi_perform: %i %s",
-			      codem, curl_multi_strerror(codem));
-			return;
-		}
-	} while (codem == CURLM_CALL_MULTI_PERFORM);
-
-	/* process curl results */
-	curl_msg = curl_multi_info_read(fetch_curl_multi, &queue);
-	while (curl_msg) {
-		switch (curl_msg->msg) {
-			case CURLMSG_DONE:
-				fetch_curl_done(curl_msg->easy_handle,
-						curl_msg->data.result);
-				break;
-			default:
-				break;
-		}
-		curl_msg = curl_multi_info_read(fetch_curl_multi, &queue);
-	}
-	inside_curl = false;
-}
-
-
-
-
-/**
- * Callback function for fetch progress.
- */
-static int
-fetch_curl_progress(void *clientp,
-		    NSCURL_PROGRESS_T dltotal,
-		    NSCURL_PROGRESS_T dlnow,
-		    NSCURL_PROGRESS_T ultotal,
-		    NSCURL_PROGRESS_T ulnow)
-{
-	static char fetch_progress_buffer[256]; /**< Progress buffer for cURL */
-	struct curl_fetch_info *f = (struct curl_fetch_info *) clientp;
-	uint64_t time_now_ms;
 	fetch_msg msg;
 
-	if (f->abort) {
-		return 0;
-        }
-
-	msg.type = FETCH_PROGRESS;
-	msg.data.progress = fetch_progress_buffer;
-
-	/* Rate limit each fetch's progress notifications */
-        nsu_getmonotonic_ms(&time_now_ms);
-#define UPDATE_DELAY_MS (1000 / UPDATES_PER_SECOND)
-	if (time_now_ms - f->last_progress_update < UPDATE_DELAY_MS) {
-		return 0;
-        }
-#undef UPDATE_DELAY_MS
-	f->last_progress_update = time_now_ms;
-
-	if (dltotal > 0) {
-		snprintf(fetch_progress_buffer, 255,
-				messages_get("Progress"),
-				human_friendly_bytesize(dlnow),
-				human_friendly_bytesize(dltotal));
-		fetch_send_callback(&msg, f->fetch_handle);
-	} else {
-		snprintf(fetch_progress_buffer, 255,
-				messages_get("ProgressU"),
-				human_friendly_bytesize(dlnow));
-		fetch_send_callback(&msg, f->fetch_handle);
-	}
-
-	return 0;
-}
-
-
-/**
- * Format curl debug for nslog
- */
-static int
-fetch_curl_debug(CURL *handle,
-		 curl_infotype type,
-		 char *data,
-		 size_t size,
-		 void *userptr)
-{
-	static const char s_infotype[CURLINFO_END][3] = {
-		"* ", "< ", "> ", "{ ", "} ", "{ ", "} "
-	};
-	switch(type) {
-	case CURLINFO_TEXT:
-	case CURLINFO_HEADER_OUT:
-	case CURLINFO_HEADER_IN:
-		NSLOG(fetch, VERBOSE, "%s%.*s", s_infotype[type], (int)size - 1, data);
-		break;
-
-	default:
-		break;
-	}
-	return 0;
-}
-
-
-static curl_socket_t fetch_curl_socket_open(void *clientp,
-		curlsocktype purpose, struct curl_sockaddr *address)
-{
-	(void) clientp;
-	(void) purpose;
-
-	return (curl_socket_t) guit->fetch->socket_open(
-			address->family, address->socktype,
-			address->protocol);
-}
-
-static int fetch_curl_socket_close(void *clientp, curl_socket_t item)
-{
-	(void) clientp;
-
-	return guit->fetch->socket_close((int) item);
-}
-
-/**
- * Callback function for cURL.
- */
-static size_t fetch_curl_data(char *data, size_t size, size_t nmemb, void *_f)
-{
-	struct curl_fetch_info *f = _f;
-	CURLcode code;
-	fetch_msg msg;
-
-	/* ensure we only have to get this information once */
 	if (!f->http_code) {
-		code = curl_easy_getinfo(f->curl_handle, CURLINFO_HTTP_CODE,
-					 &f->http_code);
-		assert(code == CURLE_OK);
+		f->http_code = f->told_code;
 		fetch_set_http_code(f->fetch_handle, f->http_code);
 	}
 
@@ -1967,46 +2129,39 @@ static size_t fetch_curl_data(char *data, size_t size, size_t nmemb, void *_f)
 	if (f->http_code == HTTP_RESPONSE_UNAUTHORIZED &&
 	    fetch_get_options(f->fetch_handle) == NULL) {
 		f->http_code = 0;
-		return size * nmemb;
+		return true;
 	}
 
 	if (f->abort || (!f->had_headers && fetch_curl_process_headers(f))) {
 		f->stopped = true;
-		return 0;
+		return false;
 	}
 
 	/* send data to the caller */
 	msg.type = FETCH_DATA;
 	msg.data.header_or_data.buf = (const uint8_t *) data;
-	msg.data.header_or_data.len = size * nmemb;
+	msg.data.header_or_data.len = size;
 	fetch_send_callback(&msg, f->fetch_handle);
 
 	if (f->abort) {
 		f->stopped = true;
-		return 0;
+		return false;
 	}
 
-	return size * nmemb;
+	return true;
 }
 
 
 /**
- * Callback function for headers.
+ * A line of the headers of a response came
  *
  * See RFC 2616 4.2.
  */
-static size_t
-fetch_curl_header(char *data, size_t size, size_t nmemb, void *_f)
+static void
+fetch_curl_header(struct curl_fetch_info *f, const char *data, size_t size)
 {
-	struct curl_fetch_info *f = _f;
 	int i;
 	fetch_msg msg;
-	size *= nmemb;
-
-	if (f->abort) {
-		f->stopped = true;
-		return 0;
-	}
 
 	if (f->sent_ssl_chain == false) {
 		fetch_curl_report_certs_upstream(f);
@@ -2025,7 +2180,7 @@ fetch_curl_header(char *data, size_t size, size_t nmemb, void *_f)
 		f->location = malloc(size);
 		if (!f->location) {
 			NSLOG(netsurf, INFO, "malloc failed");
-			return size;
+			return;
 		}
 		SKIP_ST(9);
 		strncpy(f->location, data + i, size - i);
@@ -2074,15 +2229,172 @@ fetch_curl_header(char *data, size_t size, size_t nmemb, void *_f)
 		fetch_set_cookie(f->fetch_handle, &data[i]);
 	}
 
-	return size;
 #undef SKIP_ST
 }
+
+/** Tell how far a fetch is */
+static void
+fetch_curl_progress(struct curl_fetch_info *f, NSCURL_PROGRESS_T total,
+		    NSCURL_PROGRESS_T now)
+{
+	static char fetch_progress_buffer[256]; /**< Progress buffer for cURL */
+	uint64_t time_now_ms;
+	fetch_msg msg;
+
+	/* Rate limit each fetch's progress notifications */
+	nsu_getmonotonic_ms(&time_now_ms);
+	if (time_now_ms - f->last_progress_update < 1000 / UPDATES_PER_SECOND)
+		return;
+	f->last_progress_update = time_now_ms;
+
+	if (total > 0) {
+		snprintf(fetch_progress_buffer, 255, messages_get("Progress"),
+				human_friendly_bytesize(now),
+				human_friendly_bytesize(total));
+	} else {
+		snprintf(fetch_progress_buffer, 255, messages_get("ProgressU"),
+				human_friendly_bytesize(now));
+	}
+	msg.type = FETCH_PROGRESS;
+	msg.data.progress = fetch_progress_buffer;
+	fetch_send_callback(&msg, f->fetch_handle);
+}
+
+/** Handle what the network thread told of a transfer */
+static void fetch_curl_handle(const struct net_event *event)
+{
+	struct transfer *t = event->transfer;
+	struct curl_fetch_info *f = t->fetch;
+	NSCURL_PROGRESS_T total, now;
+
+	if (event->type == NET_GONE) {
+		net_free_transfer(t);
+		return;
+	}
+	if (f == NULL)
+		return;
+
+	handled = f;
+	f->told_code = event->http_code;
+	switch (event->type) {
+	case NET_HEADER:
+		fetch_curl_header(f, event->data, event->length);
+		break;
+	case NET_DATA:
+		if (fetch_curl_data(f, event->data, event->length) == false)
+			f->stopped = true;
+		break;
+	case NET_PROGRESS:
+		net_lock();
+		total = t->total;
+		now = t->now;
+		net_unlock();
+		fetch_curl_progress(f, total, now);
+		break;
+	default:
+		fetch_curl_done(f, event->result);
+		handled = NULL;
+		return;
+	}
+	if (f->abort || f->stopped) {
+		/* as if curl had been told so by its callback */
+		f->stopped = true;
+		fetch_curl_done(f, CURLE_WRITE_ERROR);
+	}
+	handled = NULL;
+}
+
+/**
+ * Do some work on current fetches.
+ *
+ * Must be called regularly to make progress on fetches.
+ */
+static void fetch_curl_poll(lwc_string *scheme_ignored)
+{
+	STAGE(NETWORK);
+	struct net_event *event;
+	uint64_t began, now;
+	CURLMcode failure;
+
+	if (net.threaded == false)
+		net_turn();
+
+	nsu_getmonotonic_ms(&began);
+	while ((event = net_next_event()) != NULL) {
+		/* The others are part of the transfer, which may go with this */
+		const bool own = event->type == NET_HEADER ||
+				event->type == NET_DATA;
+
+		fetch_curl_handle(event);
+		if (own)
+			free(event);
+		nsu_getmonotonic_ms(&now);
+		if (now - began >= HANDLE_MS)
+			break;
+	}
+
+	net_lock();
+	failure = net.failure;
+	net.failure = CURLM_OK;
+	net_unlock();
+	if (failure != CURLM_OK)
+		NSLOG(netsurf, WARNING, "curl_multi_perform: %i %s", failure,
+				curl_multi_strerror(failure));
+}
+
+/**
+ * Format curl debug for nslog
+ */
+static int
+fetch_curl_debug(CURL *handle,
+		 curl_infotype type,
+		 char *data,
+		 size_t size,
+		 void *userptr)
+{
+	static const char s_infotype[CURLINFO_END][3] = {
+		"* ", "< ", "> ", "{ ", "} ", "{ ", "} "
+	};
+	switch(type) {
+	case CURLINFO_TEXT:
+	case CURLINFO_HEADER_OUT:
+	case CURLINFO_HEADER_IN:
+		NSLOG(fetch, VERBOSE, "%s%.*s", s_infotype[type], (int)size - 1, data);
+		break;
+
+	default:
+		break;
+	}
+	return 0;
+}
+
+static curl_socket_t fetch_curl_socket_open(void *clientp,
+		curlsocktype purpose, struct curl_sockaddr *address)
+{
+	(void) clientp;
+	(void) purpose;
+
+	return (curl_socket_t) guit->fetch->socket_open(
+			address->family, address->socktype,
+			address->protocol);
+}
+
+static int fetch_curl_socket_close(void *clientp, curl_socket_t item)
+{
+	(void) clientp;
+
+	return guit->fetch->socket_close((int) item);
+}
+
 
 static int fetch_curl_fdset(lwc_string *scheme, fd_set *read_set,
 			    fd_set *write_set, fd_set *error_set)
 {
 	CURLMcode code;
 	int maxfd = -1;
+
+	if (net.threaded)
+		return -1;	/* these are the thread's to look at */
 
 	code = curl_multi_fdset(fetch_curl_multi,
 				read_set,
@@ -2162,6 +2474,8 @@ nserror fetch_curl_register(void)
 	}
 #endif
 
+	net_start();
+
 	/* Create a curl easy handle with the options that are common to all
 	 *  fetches.
 	 */
@@ -2181,7 +2495,8 @@ nserror fetch_curl_register(void)
 
 	SETOPT(CURLOPT_ERRORBUFFER, fetch_error_buffer);
 	SETOPT(CURLOPT_DEBUGFUNCTION, fetch_curl_debug);
-	if (nsoption_bool(suppress_curl_debug)) {
+	if (net.threaded || nsoption_bool(suppress_curl_debug)) {
+		/* the log is not the thread's to write */
 		SETOPT(CURLOPT_VERBOSE, 0);
 	} else {
 		SETOPT(CURLOPT_VERBOSE, 1);
@@ -2190,9 +2505,9 @@ nserror fetch_curl_register(void)
 	/* Currently we explode if curl uses HTTP2, so force 1.1. */
 	SETOPT(CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
 
-	SETOPT(CURLOPT_WRITEFUNCTION, fetch_curl_data);
-	SETOPT(CURLOPT_HEADERFUNCTION, fetch_curl_header);
-	SETOPT(NSCURLOPT_PROGRESS_FUNCTION, fetch_curl_progress);
+	SETOPT(CURLOPT_WRITEFUNCTION, net_data);
+	SETOPT(CURLOPT_HEADERFUNCTION, net_header);
+	SETOPT(NSCURLOPT_PROGRESS_FUNCTION, net_progress);
 	SETOPT(CURLOPT_NOPROGRESS, 0L);
 	SETOPT(CURLOPT_ENCODING, "gzip");
 	SETOPT(CURLOPT_LOW_SPEED_LIMIT, 1L);
