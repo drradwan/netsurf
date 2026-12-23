@@ -332,6 +332,7 @@ struct transfer {
 	size_t host_length;
 	bool downgrade_tls;
 	bool out_of_memory;
+	bool finished;			/**< That was told */
 	bool paused;
 	struct transfer *next_running;
 	/* These until the first event */
@@ -365,6 +366,11 @@ struct transfer {
  * turns of the main loop */
 #define HANDLE_MS 100
 
+/** Confidence: how long, in ms, until it is looked whether the thread has given
+ * a transfer up, as often as fetches are polled (SCHEDULE_TIME). If larger, what
+ * came of it stays in memory for longer, if smaller, that is asked in vain */
+#define TIDY_MS 10
+
 static struct {
 	bool threaded;
 #if NET_THREAD
@@ -388,6 +394,11 @@ static struct {
 
 /** The fetch an event of which is handled now, which has to outlive that */
 static struct curl_fetch_info *handled;
+
+/** How many transfers have stopped that the network thread is yet to give up */
+static unsigned int net_stopping;
+
+static void net_tidy(void *unused);
 
 /** Global cURL multi handle. */
 static CURLM *fetch_curl_multi;
@@ -1586,11 +1597,19 @@ static void net_remove(struct transfer *t)
 		}
 	}
 	curl_easy_cleanup(t->handle);
-	NSCURL_POSTDATA_FREE(t->curl_postdata);
-	curl_slist_free_all(t->headers);
-	fetch_curl_free_postdata(t->postdata);
 	/* Nothing after this is of it */
 	net_post(&t->gone);
+}
+
+/** Tell the browser that curl is done with a transfer, once */
+static void net_finish(struct transfer *t, CURLcode result)
+{
+	if (t->finished)
+		return;
+	t->finished = true;
+	curl_easy_getinfo(t->handle, CURLINFO_HTTP_CODE, &t->done.http_code);
+	t->done.result = t->out_of_memory ? CURLE_OUT_OF_MEMORY : result;
+	net_post(&t->done);
 }
 
 /**
@@ -1626,8 +1645,7 @@ static bool net_turn(void)
 			starting->next_running = net.running;
 			net.running = starting;
 		} else {
-			starting->done.result = CURLE_FAILED_INIT;
-			net_post(&starting->done);
+			net_finish(starting, CURLE_FAILED_INIT);
 		}
 	}
 	for (; leaving != NULL; leaving = t) {
@@ -1640,7 +1658,11 @@ static bool net_turn(void)
 	for (t = resume ? net.running : NULL; t != NULL; t = t->next_running) {
 		if (t->paused) {
 			t->paused = false;	/* it may be again at once */
-			curl_easy_pause(t->handle, CURLPAUSE_CONT);
+			CURLcode code = curl_easy_pause(t->handle,
+					CURLPAUSE_CONT);
+
+			if (code != CURLE_OK)
+				net_finish(t, code);
 		}
 	}
 
@@ -1659,12 +1681,7 @@ static bool net_turn(void)
 			continue;
 		curl_easy_getinfo(message->easy_handle, CURLINFO_PRIVATE,
 				&private);
-		t = (struct transfer *)(void *) private;
-		curl_easy_getinfo(message->easy_handle, CURLINFO_HTTP_CODE,
-				&t->done.http_code);
-		t->done.result = t->out_of_memory ? CURLE_OUT_OF_MEMORY :
-				result;
-		net_post(&t->done);
+		net_finish((struct transfer *)(void *) private, result);
 	}
 	return true;
 }
@@ -1717,8 +1734,13 @@ static void net_start(void)
 		fcntl(net.wake[i], F_SETFL, O_NONBLOCK);
 		fcntl(net.wake[i], F_SETFD, FD_CLOEXEC);
 	}
-	/* Signals are for the browser's thread */
+	/* Signals are for the browser's thread, but for those of a crash */
 	sigfillset(&all);
+	sigdelset(&all, SIGSEGV);
+	sigdelset(&all, SIGBUS);
+	sigdelset(&all, SIGILL);
+	sigdelset(&all, SIGFPE);
+	sigdelset(&all, SIGABRT);
 	pthread_sigmask(SIG_SETMASK, &all, &before);
 	pthread_attr_init(&attributes);
 	pthread_attr_setstacksize(&attributes, NET_STACK);
@@ -1766,6 +1788,10 @@ static void net_free_transfer(struct transfer *t)
 {
 	int i;
 
+	net_stopping--;
+	NSCURL_POSTDATA_FREE(t->curl_postdata);
+	curl_slist_free_all(t->headers);
+	fetch_curl_free_postdata(t->postdata);
 	for (i = 0; i < MAX_CERT_DEPTH; i++) {
 		if (t->cert_data[i].cert != NULL)
 			X509_free(t->cert_data[i].cert);
@@ -1779,6 +1805,7 @@ static void net_stop(void)
 {
 	struct net_event *event;
 
+	guit->misc->schedule(-1, net_tidy, NULL);
 	net_lock();
 	net.quit = true;
 	net_unlock();
@@ -1883,6 +1910,8 @@ static void fetch_curl_stop(struct curl_fetch_info *f)
 		net.leaving_end = &t->next_leaving;
 		net_unlock();
 		net_wake();
+		net_stopping++;
+		guit->misc->schedule(TIDY_MS, net_tidy, NULL);
 	}
 
 	fetch_remove_from_queues(f->fetch_handle);
@@ -2342,6 +2371,21 @@ static void fetch_curl_poll(lwc_string *scheme_ignored)
 				curl_multi_strerror(failure));
 }
 
+/** Drop what came of transfers that stopped, and them: nothing polls while no
+ * fetch is under way (scheduled callback) */
+static void net_tidy(void *unused)
+{
+	(void) unused;
+	guit->misc->schedule(-1, net_tidy, NULL);
+	if (net_stopping == 0)
+		return;
+	fetch_curl_poll(NULL);
+	if (net_stopping > 0)
+		guit->misc->schedule(TIDY_MS, net_tidy, NULL);
+	else
+		NSLOG(netsurf, INFO, "all that stopped has gone");
+}
+
 /**
  * Format curl debug for nslog
  */
@@ -2513,6 +2557,8 @@ nserror fetch_curl_register(void)
 	SETOPT(CURLOPT_LOW_SPEED_LIMIT, 1L);
 	SETOPT(CURLOPT_LOW_SPEED_TIME, 180L);
 	SETOPT(CURLOPT_NOSIGNAL, 1L);
+	/* A proxy's are no answer, and come before the certificates do */
+	SETOPT(CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
 	SETOPT(CURLOPT_CONNECTTIMEOUT, (long)nsoption_uint(curl_fetch_timeout));
 	SETOPT(CURLOPT_OPENSOCKETFUNCTION, fetch_curl_socket_open);
 	SETOPT(CURLOPT_CLOSESOCKETFUNCTION, fetch_curl_socket_close);

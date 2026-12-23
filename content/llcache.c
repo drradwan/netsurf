@@ -227,8 +227,10 @@ struct llcache_s {
 	/** Whether or not our users are caught up */
 	bool all_caught_up;
 
-	/** While the users are told of what finished: the first of that */
+	/** While the users are told of what finished: the first of that, and
+	 * what they are told of now */
 	uint64_t telling_from;
+	const struct llcache_object *telling;
 
 	/** How many fetches have finished */
 	uint64_t finished;
@@ -1196,11 +1198,13 @@ static bool llcache_object_is_awaited(const llcache_object *object)
 	return false;
 }
 
-/** Whether an object finished together with one that is told of now: script or
- * a parser that goes on after that asks for it no later than it came */
+/** Whether an object finished together with another that is told of now: script
+ * or a parser that goes on after that asks for it no later than it came. It is
+ * not what a script asks for again once it was told of it, nor an error */
 static bool llcache_object_is_news(const llcache_object *object)
 {
-	return llcache->telling_from != 0 &&
+	return llcache->telling_from != 0 && object != llcache->telling &&
+			(object->http_code == 200 || object->http_code == 203) &&
 			object->fetch.finished >= llcache->telling_from;
 }
 
@@ -2606,8 +2610,13 @@ llcache_fetch_process_data(llcache_object *object,
 		    (nsurl_has_component(object->url, NSURL_QUERY) &&
 		     (object->cache.max_age == INVALID_AGE &&
 		      object->cache.expires == 0))) {
-			/* Invalidate cache control data */
+			/* Invalidate cache control data, but for that it is
+			 * never to be used again unasked */
+			const llcache_validate no_cache =
+					object->cache.no_cache;
+
 			llcache_invalidate_cache_control_data(object);
+			object->cache.no_cache = no_cache;
 		}
 
 		/* Release candidate, if any */
@@ -3799,9 +3808,11 @@ static void llcache_catch_up_all_users(void *ignored)
 		told = object->fetch.finished;
 		if (llcache->telling_from == 0)
 			llcache->telling_from = told;
+		llcache->telling = object;
 		llcache_object_notify_users(object);
 	}
 	llcache->telling_from = 0;
+	llcache->telling = NULL;
 
 	/* Catch new users up with state of objects */
 	for (object = llcache->cached_objects; object != NULL;
