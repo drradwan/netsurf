@@ -933,6 +933,66 @@ bool box_hscrollbar_present(const struct box * const box)
 }
 
 
+/** Whether a box can have scrollbars that html_redraw_box() makes */
+static bool can_have_bars(const struct box *box)
+{
+	switch (box->type) {
+	case BOX_BLOCK:
+	case BOX_INLINE_BLOCK:
+	case BOX_TABLE_CELL:
+	case BOX_FLEX:
+	case BOX_INLINE_FLEX:
+		return box->style != NULL && box->parent != NULL &&
+				box->gadget == NULL &&
+				(box->flags & (IFRAME | IS_REPLACED)) == 0;
+	default:
+		return false;
+	}
+}
+
+
+/* exported interface documented in html/box_inspect.h */
+int box_bar_room(const struct box *box, enum box_side side)
+{
+	enum css_overflow_e overflow;
+
+	if (can_have_bars(box) == false)
+		return 0;
+	overflow = side == RIGHT ? box_overflow_y(box) : box_overflow_x(box);
+	if (overflow == CSS_OVERFLOW_SCROLL || (overflow == CSS_OVERFLOW_AUTO &&
+			(box->flags & (side == RIGHT ? BAR_RIGHT :
+			BAR_BOTTOM)) != 0))
+		return SCROLLBAR_WIDTH;
+	return 0;
+}
+
+
+/* exported interface documented in html/box_inspect.h */
+bool box_note_bars(struct box *box, bool only_more)
+{
+	unsigned int bars = 0, had = box->flags & (BAR_RIGHT | BAR_BOTTOM);
+
+	if (can_have_bars(box)) {
+		if (box_overflow_y(box) == CSS_OVERFLOW_AUTO &&
+				box_vscrollbar_present(box))
+			bars |= BAR_RIGHT;
+		if (box_overflow_x(box) == CSS_OVERFLOW_AUTO &&
+				box_hscrollbar_present(box))
+			bars |= BAR_BOTTOM;
+	}
+	if (only_more)
+		bars |= had;
+	if (bars == had)
+		return false;
+	box->flags = (box->flags & ~(BAR_RIGHT | BAR_BOTTOM)) | bars;
+
+	/* The widths of what it is in have that of the scrollbar */
+	for (; box != NULL; box = box->parent)
+		box->max_width = UNKNOWN_MAX_WIDTH;
+	return true;
+}
+
+
 /* Exported function documented in html/box.h */
 struct box *
 box_pick_text_box(struct html_content *html,

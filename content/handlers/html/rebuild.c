@@ -1821,6 +1821,7 @@ static void forget_changes(html_content *c)
 struct box_heirloom {
 	dom_node *node;
 	int scroll_x, scroll_y;
+	unsigned int bars;
 	struct box_heirloom *next;
 };
 
@@ -1836,6 +1837,7 @@ static void forget_box(html_content *c, struct box *box)
 		int y = box->scroll_y != NULL ?
 				scrollbar_get_offset(box->scroll_y) :
 				box->scroll_to_y;
+		unsigned int bars = box->flags & (BAR_RIGHT | BAR_BOTTOM);
 
 		if (box_for_node(box->node) == box) {
 			void *old;
@@ -1844,13 +1846,14 @@ static void forget_box(html_content *c, struct box *box)
 				corestring_dom___ns_key_box_node_data,
 				NULL, NULL, &old);
 		}
-		if (x != 0 || y != 0) {
+		if (x != 0 || y != 0 || bars != 0) {
 			struct box_heirloom *h = calloc(1, sizeof(*h));
 
 			if (h != NULL) {
 				h->node = dom_node_ref(box->node);
 				h->scroll_x = x;
 				h->scroll_y = y;
+				h->bars = bars;
 				h->next = c->heirlooms;
 				c->heirlooms = h;
 			}
@@ -1880,6 +1883,7 @@ static void hand_down(html_content *c)
 		if (box != NULL) {
 			box->scroll_to_x = h->scroll_x;
 			box->scroll_to_y = h->scroll_y;
+			box->flags |= h->bars;
 		}
 		dom_node_unref(h->node);
 		free(h);
@@ -2051,7 +2055,7 @@ static char *describe_layout(html_content *c)
 /**
  * Forget what the layout before left in the boxes
  *
- * That is the size of what is in them, which decides on scrollbars, and that
+ * That is the size of what is in them, which scrollbars they need, and that
  * a text was cut at the ends of lines.
  */
 static void forget_layout(struct box *box)
@@ -2060,6 +2064,13 @@ static void forget_layout(struct box *box)
 
 	box->descendant_x0 = box->descendant_y0 = 0;
 	box->descendant_x1 = box->descendant_y1 = 0;
+	if (box->flags & (BAR_RIGHT | BAR_BOTTOM)) {
+		struct box *above;
+
+		box->flags &= ~(BAR_RIGHT | BAR_BOTTOM);
+		for (above = box; above != NULL; above = above->parent)
+			above->max_width = UNKNOWN_MAX_WIDTH;
+	}
 	for (child = box->children; child != NULL; child = child->next) {
 		while (child->next != NULL && (child->next->flags & CLONE)) {
 			struct box *rest = child->next;
@@ -2079,11 +2090,10 @@ static void forget_layout(struct box *box)
 	}
 }
 
-/** Lay out as the first time; boxes make room for scrollbars in the second */
+/** Lay out as the first time */
 static void lay_out_afresh(html_content *c)
 {
 	forget_layout(c->layout);
-	layout_document(c, c->base.available_width, c->base.available_height);
 	layout_document(c, c->base.available_width, c->base.available_height);
 }
 

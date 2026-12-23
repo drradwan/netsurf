@@ -568,6 +568,7 @@ static inline void layout_find_dimensions(
 		struct box_border border[4])
 {
 	unsigned int i;
+	int bar;
 
 	if (width) {
 		if (css_computed_width_px(style, unit_len_ctx,
@@ -804,6 +805,23 @@ static inline void layout_find_dimensions(
 				border[i].width = 0;
 		}
 	}
+
+	/* A scrollbar is between the padding and the border and takes its
+	 * room from a width that is given (CSS Overflow 3, 3.2) */
+	bar = box_bar_room(box, RIGHT);
+	if (bar != 0) {
+		if (width && *width != AUTO)
+			*width = max(*width - bar, 0);
+		if (max_width && *max_width != -1)
+			*max_width = max(*max_width - bar, 0);
+		if (min_width)
+			*min_width = max(*min_width - bar, 0);
+		if (padding)
+			padding[RIGHT] += bar;
+	}
+	/** \todo it takes from a given height too, here the box gets higher */
+	if (padding)
+		padding[BOTTOM] += box_bar_room(box, BOTTOM);
 }
 
 #endif

@@ -105,7 +105,9 @@ typedef enum {
 				 * contains, not the window */
 	FLOAT_WITHIN = 1 << 23,	/* a float that a box within its container
 				 * paints: see box_float_painter() */
-	PAINTS_FLOATS = 1 << 24	/* and that box */
+	PAINTS_FLOATS = 1 << 24,	/* and that box */
+	BAR_RIGHT   = 1 << 25,	/* its contents need a scrollbar on that side, */
+	BAR_BOTTOM  = 1 << 26	/* so layout leaves room: box_bar_room() */
 } box_flags;
 
 

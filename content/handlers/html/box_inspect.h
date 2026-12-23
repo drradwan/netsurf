@@ -146,6 +146,25 @@ bool box_hscrollbar_present(const struct box *box);
 
 
 /**
+ * The room that layout leaves in a box for a scrollbar
+ *
+ * It is within the padding on that side.
+ *
+ * \param side  RIGHT or BOTTOM
+ */
+int box_bar_room(const struct box *box, enum box_side side);
+
+
+/**
+ * Note which scrollbars the contents of a box need, now that it is laid out
+ *
+ * \param only_more  Leave those that are no longer needed
+ * \return whether layout left room for other ones than that
+ */
+bool box_note_bars(struct box *box, bool only_more);
+
+
+/**
  * Peform pick text on browser window contents to locate the box under
  * the mouse pointer, or nearest in the given direction if the pointer is
  * not over a text box.

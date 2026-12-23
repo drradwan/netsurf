@@ -259,6 +259,9 @@ static int layout_flex__basis(const struct flex_ctx *ctx, const struct box *b,
 	}
 	layout_handle_box_sizing(ctx->unit_len_ctx, b, ctx->available_width,
 			ctx->horizontal, &size);
+	/* outer has the scrollbar, which is within that length */
+	if (ctx->horizontal)
+		size = max(size - box_bar_room(b, RIGHT), 0);
 	return size + outer;
 }
 

@@ -1253,6 +1253,10 @@ static void layout_minmax_block(
 		assert(0);
 	}
 
+	/* a scrollbar is beside what is in the box */
+	min += box_bar_room(block, RIGHT);
+	max += box_bar_room(block, RIGHT);
+
 	/* fixed width takes priority */
 	if (block->type != BOX_TABLE_CELL && (!lh__box_is_flex_item(block) ||
 			lh__box_is_grid_container(block->parent))) {
@@ -1448,6 +1452,23 @@ static bool closed_below(const struct box *box)
 				unit != CSS_UNIT_PCT && height > 0);
 }
 
+/** Collapse a margin with others */
+static void add_margin(int margin, int *pos, int *neg)
+{
+	if (*pos < margin)
+		*pos = margin;
+	else if (*neg < -margin)
+		*neg = -margin;
+}
+
+/** The margin below a box as far as it collapses with others: that of an
+ * absolute one does not (CSS 2.1 8.3.1), and is of the layout before */
+static int margin_below(const struct box *box)
+{
+	return box->style != NULL && lh__box_is_absolute(box) ? 0 :
+			box->margin[BOTTOM];
+}
+
 /**
  * Find next block that current margin collapses to.
  *
@@ -1533,14 +1554,9 @@ layout_next_margin_block(
 				 * Go up to first ancestor with a sibling. */
 				do {
 					/* Apply bottom margin */
-					if (*max_pos_margin <
-							box->margin[BOTTOM])
-						*max_pos_margin =
-							box->margin[BOTTOM];
-					else if (*max_neg_margin <
-							-box->margin[BOTTOM])
-						*max_neg_margin =
-							-box->margin[BOTTOM];
+					add_margin(margin_below(box),
+							max_pos_margin,
+							max_neg_margin);
 
 					box = box->parent;
 					if (box != block &&
@@ -1560,10 +1576,8 @@ layout_next_margin_block(
 			}
 
 			/* Apply bottom margin */
-			if (*max_pos_margin < box->margin[BOTTOM])
-				*max_pos_margin = box->margin[BOTTOM];
-			else if (*max_neg_margin < -box->margin[BOTTOM])
-				*max_neg_margin = -box->margin[BOTTOM];
+			add_margin(margin_below(box), max_pos_margin,
+					max_neg_margin);
 
 			/* To next sibling. */
 			box = box->next;
@@ -1859,58 +1873,6 @@ layout_block_find_dimensions(
 
 
 /**
- * Manipulate a block's [RB]padding/height/width to accommodate scrollbars
- *
- * \param  box	  Box to apply scrollbar space too. Must be BOX_BLOCK.
- * \param  which  Which scrollbar to make space for. Must be RIGHT or BOTTOM.
- */
-static void layout_block_add_scrollbar(struct box *box, int which)
-{
-	enum css_overflow_e overflow_x, overflow_y;
-
-	assert(box->type == BOX_BLOCK && (which == RIGHT || which == BOTTOM));
-
-	if (box->style == NULL)
-		return;
-
-	overflow_x = box_overflow_x(box);
-	overflow_y = box_overflow_y(box);
-
-	if (which == BOTTOM &&
-			(overflow_x == CSS_OVERFLOW_SCROLL ||
-			 overflow_x == CSS_OVERFLOW_AUTO ||
-			(box->object &&
-			 content_get_type(box->object) == CONTENT_HTML))) {
-		/* make space for scrollbar, unless height is AUTO */
-		if (box->height != AUTO &&
-				(overflow_x == CSS_OVERFLOW_SCROLL ||
-				box_hscrollbar_present(box))) {
-			box->padding[BOTTOM] += SCROLLBAR_WIDTH;
-		}
-
-	} else if (which == RIGHT &&
-			(overflow_y == CSS_OVERFLOW_SCROLL ||
-			 overflow_y == CSS_OVERFLOW_AUTO ||
-			(box->object &&
-			 content_get_type(box->object) == CONTENT_HTML))) {
-		/* make space for scrollbars, unless width is AUTO */
-		enum css_height_e htype;
-		css_fixed height = 0;
-		css_unit hunit = CSS_UNIT_PX;
-		htype = css_computed_height(box->style, &height, &hunit);
-
-		if (which == RIGHT && box->width != AUTO &&
-				htype == CSS_HEIGHT_SET &&
-				(overflow_y == CSS_OVERFLOW_SCROLL ||
-				box_vscrollbar_present(box))) {
-			box->width -= SCROLLBAR_WIDTH;
-			box->padding[RIGHT] += SCROLLBAR_WIDTH;
-		}
-	}
-}
-
-
-/**
  * Moves the children of a box by a specified amount
  *
  * \param  box  top of tree of boxes
@@ -1992,9 +1954,6 @@ bool layout_table(
 			row_group = row_group->next) {
 		for (row = row_group->children; row; row = row->next) {
 			for (c = row->children; c; c = c->next) {
-				enum css_overflow_e overflow_x;
-				enum css_overflow_e overflow_y;
-
 				assert(c->style);
 				table_used_border_for_cell(
 						&content->unit_len_ctx, c);
@@ -2002,20 +1961,6 @@ bool layout_table(
 						available_width, -1, c,
 						c->style, 0, 0, 0, 0, 0, 0,
 						0, c->padding, c->border);
-
-				overflow_x = box_overflow_x(c);
-				overflow_y = box_overflow_y(c);
-
-				if (overflow_x == CSS_OVERFLOW_SCROLL ||
-						overflow_x ==
-						CSS_OVERFLOW_AUTO) {
-					c->padding[BOTTOM] += SCROLLBAR_WIDTH;
-				}
-				if (overflow_y == CSS_OVERFLOW_SCROLL ||
-						overflow_y ==
-						CSS_OVERFLOW_AUTO) {
-					c->padding[RIGHT] += SCROLLBAR_WIDTH;
-				}
 			}
 		}
 	}
@@ -2895,16 +2840,6 @@ layout_float_find_dimensions(
 	int *margin = box->margin;
 	int *padding = box->padding;
 	struct box_border *border = box->border;
-	enum css_overflow_e overflow_x = css_computed_overflow_x(style);
-	enum css_overflow_e overflow_y = css_computed_overflow_y(style);
-	int scrollbar_width_x =
-			(overflow_x == CSS_OVERFLOW_SCROLL ||
-			 overflow_x == CSS_OVERFLOW_AUTO) ?
-			SCROLLBAR_WIDTH : 0;
-	int scrollbar_width_y =
-			(overflow_y == CSS_OVERFLOW_SCROLL ||
-			 overflow_y == CSS_OVERFLOW_AUTO) ?
-			SCROLLBAR_WIDTH : 0;
 
 	layout_find_dimensions(unit_len_ctx, available_width, -1, box, style,
 			&width, &height, &max_width, &min_width,
@@ -2914,11 +2849,6 @@ layout_float_find_dimensions(
 		margin[LEFT] = 0;
 	if (margin[RIGHT] == AUTO)
 		margin[RIGHT] = 0;
-
-	if (box->gadget == NULL) {
-		padding[RIGHT] += scrollbar_width_y;
-		padding[BOTTOM] += scrollbar_width_x;
-	}
 
 	if (box->object && !(box->flags & REPLACE_DIM) &&
 			content_get_type(box->object) != CONTENT_HTML) {
@@ -2985,7 +2915,7 @@ layout_float_find_dimensions(
 			/* width was obtained from a min_width or max_width
 			 * value, so need to use the same method for calculating
 			 * mbp as was used in layout_minmax_block() */
-			int fixed = 0;
+			int fixed = box_bar_room(box, RIGHT);
 			float frac = 0;
 			calculate_mbp_width(unit_len_ctx, box->style, LEFT,
 					true, true, true, &fixed, &frac);
@@ -3003,7 +2933,6 @@ layout_float_find_dimensions(
 	} else {
 		if (max_width >= 0 && width > max_width) width = max_width;
 		if (min_width >  0 && width < min_width) width = min_width;
-		width -= scrollbar_width_y;
 	}
 
 	box->width = width;
@@ -4002,7 +3931,7 @@ layout_line(struct box *first,
 		      right,
 		      inline_count);
 
-		if ((split == 0 || x1 - x0 <= x + space_before + w) &&
+		if ((split == 0 || x1 - x0 < x + space_before + w) &&
 				!left && !right && inline_count == 1) {
 			/* first word of box doesn't fit, but no floats and
 			 * first box on line so force in */
@@ -4021,7 +3950,7 @@ layout_line(struct box *first,
 
 			NSLOG(layout, DEBUG,  "forcing");
 
-		} else if ((split == 0 || x1 - x0 <= x + space_before + w) &&
+		} else if ((split == 0 || x1 - x0 < x + space_before + w) &&
 				inline_count == 1) {
 			/* first word of first box doesn't fit, but a float is
 			 * taking some of the width so move below it */
@@ -4052,7 +3981,7 @@ layout_line(struct box *first,
 
 			NSLOG(layout, DEBUG,  "moving below float");
 
-		} else if (split == 0 || x1 - x0 <= x + space_before + w) {
+		} else if (split == 0 || x1 - x0 < x + space_before + w) {
 			/* first word of box doesn't fit so leave box for next
 			 * line */
 			b = split_box;
@@ -4255,15 +4184,6 @@ static bool is_in(const struct box *box, const struct box *top,
 	while (box != NULL && box != top && box != block)
 		box = box->parent;
 	return box == top;
-}
-
-/** Collapse a margin with others */
-static void add_margin(int margin, int *pos, int *neg)
-{
-	if (*pos < margin)
-		*pos = margin;
-	else if (*neg < -margin)
-		*neg = -margin;
 }
 
 /**
@@ -4522,10 +4442,6 @@ bool layout_block_context(
 			layout_block_find_dimensions(&content->unit_len_ctx,
 					box->parent->width,
 					viewport_height, lm, rm, box);
-			if (box->type == BOX_BLOCK && !(box->flags & IFRAME)) {
-				layout_block_add_scrollbar(box, RIGHT);
-				layout_block_add_scrollbar(box, BOTTOM);
-			}
 		} else if (box->type == BOX_TABLE) {
 			if (box->style != NULL) {
 				enum css_width_e wtype;
@@ -4630,10 +4546,8 @@ bool layout_block_context(
 
 			cy += box->padding[TOP];
 
-			if (box->height == AUTO) {
+			if (box->height == AUTO)
 				box->height = 0;
-				layout_block_add_scrollbar(box, BOTTOM);
-			}
 
 			cx -= box->x;
 			cy += box->height + box->padding[BOTTOM] +
@@ -4724,10 +4638,8 @@ bool layout_block_context(
 				box->flags & IFRAME)
 			cy += box->padding[TOP];
 
-		if (box->type == BOX_BLOCK && box->height == AUTO) {
+		if (box->type == BOX_BLOCK && box->height == AUTO)
 			box->height = 0;
-			layout_block_add_scrollbar(box, BOTTOM);
-		}
 		if (box->type == BOX_BLOCK && box->object == NULL &&
 				box->style != NULL && !lh__box_is_absolute(box))
 			layout_apply_minmax_height(&content->unit_len_ctx, box,
@@ -4755,10 +4667,10 @@ bool layout_block_context(
 				/* Apply bottom margin, unless it is among those
 				 * that were applied to a box around it */
 				if (margin_collapse == NULL || in_margin)
-					add_margin(box->margin[BOTTOM],
+					add_margin(margin_below(box),
 							&max_pos_margin,
 							&max_neg_margin);
-				add_margin(box->margin[BOTTOM], &above_pos,
+				add_margin(margin_below(box), &above_pos,
 						&above_neg);
 				shifts_leave(&shifts, box,
 						above_pos - above_neg);
@@ -4788,10 +4700,6 @@ bool layout_block_context(
 
 				if (box->height == AUTO) {
 					box->height = y - box->padding[TOP];
-
-					if (box->type == BOX_BLOCK)
-						layout_block_add_scrollbar(box,
-								BOTTOM);
 				} else
 					cy += box->height -
 							(y - box->padding[TOP]);
@@ -4839,9 +4747,9 @@ bool layout_block_context(
 		}
 
 		if (margin_collapse == NULL || in_margin)
-			add_margin(box->margin[BOTTOM], &max_pos_margin,
+			add_margin(margin_below(box), &max_pos_margin,
 					&max_neg_margin);
-		add_margin(box->margin[BOTTOM], &above_pos, &above_neg);
+		add_margin(margin_below(box), &above_pos, &above_neg);
 		shifts_leave(&shifts, box, above_pos - above_neg);
 
 		box = box->next;
@@ -4863,8 +4771,6 @@ bool layout_block_context(
 	if (block->height == AUTO) {
 		block->height = contained(block) == CSS_CONTAINER_TYPE_SIZE ?
 				0 : cy - block->padding[TOP];
-		if (block->type == BOX_BLOCK)
-			layout_block_add_scrollbar(block, BOTTOM);
 	}
 
 	if (block->style && !lh__box_is_absolute(block)) {
@@ -5515,9 +5421,11 @@ layout_absolute(struct box *box,
 		 * block dimensions to include padding (we restore this
 		 * again at the end) */
 		containing_block->width += containing_block->padding[LEFT] +
-				containing_block->padding[RIGHT];
+				containing_block->padding[RIGHT] -
+				box_bar_room(containing_block, RIGHT);
 		containing_block->height += containing_block->padding[TOP] +
-				containing_block->padding[BOTTOM];
+				containing_block->padding[BOTTOM] -
+				box_bar_room(containing_block, BOTTOM);
 	}
 
 	/* CSS 2.1 §10.1: containing block for abs-pos is the padding box,
@@ -5745,17 +5653,12 @@ layout_absolute(struct box *box,
 			containing_block->type == BOX_TABLE_CELL) {
 		/* Block-level ancestor => reset container's width */
 		containing_block->width -= containing_block->padding[LEFT] +
-				containing_block->padding[RIGHT];
+				containing_block->padding[RIGHT] -
+				box_bar_room(containing_block, RIGHT);
 	} else {
 		/** \todo inline ancestors */
 	}
 	box->width = width;
-	if (given != AUTO && box->type == BOX_BLOCK) {
-		/* before the contents, whose height is by what it leaves */
-		space = padding[BOTTOM];
-		layout_block_add_scrollbar(box, BOTTOM);
-		given = max(given - (padding[BOTTOM] - space), 0);
-	}
 	box->height = given != AUTO ? given : height;
 
 	if (given != AUTO)
@@ -5890,7 +5793,8 @@ layout_absolute(struct box *box,
 			containing_block->type == BOX_TABLE_CELL) {
 		/* Block-level ancestor => reset container's height */
 		containing_block->height -= containing_block->padding[TOP] +
-				containing_block->padding[BOTTOM];
+				containing_block->padding[BOTTOM] -
+				box_bar_room(containing_block, BOTTOM);
 	} else {
 		/** \todo Inline ancestors */
 	}
@@ -6393,16 +6297,24 @@ static void extend_to_float(const css_unit_ctx *unit_len_ctx, struct box *box,
 }
 
 
+/** Which scrollbars a layout turns out to need */
+struct bars {
+	bool only_more;	/**< Leave those that are no longer needed */
+	bool changed;	/**< Room was left for other ones */
+};
+
+
 /**
  * Recursively calculate the descendant_[xy][01] values for a laid-out box tree
  * and inform iframe browser windows of their size and position.
  *
  * \param  unit_len_ctx  Length conversion context
  * \param  box      tree of boxes to update
+ * \param  bars     what is known of their scrollbars, updated
  */
 static void layout_calculate_descendant_bboxes(
 		const css_unit_ctx *unit_len_ctx,
-		struct box *box)
+		struct box *box, struct bars *bars)
 {
 	struct box *child;
 
@@ -6466,7 +6378,7 @@ static void layout_calculate_descendant_bboxes(
 				child->type == BOX_FLOAT_RIGHT)
 			continue;
 
-		layout_calculate_descendant_bboxes(unit_len_ctx, child);
+		layout_calculate_descendant_bboxes(unit_len_ctx, child, bars);
 
 		if (!(box->style && box_overflow_x(box) ==
 				CSS_OVERFLOW_HIDDEN &&
@@ -6485,7 +6397,7 @@ static void layout_calculate_descendant_bboxes(
 		assert(child->type == BOX_FLOAT_LEFT ||
 				child->type == BOX_FLOAT_RIGHT);
 
-		layout_calculate_descendant_bboxes(unit_len_ctx, child);
+		layout_calculate_descendant_bboxes(unit_len_ctx, child, bars);
 
 		layout_update_descendant_bbox(unit_len_ctx, box, child, 0, 0);
 		if (child->flags & FLOAT_WITHIN)
@@ -6494,14 +6406,16 @@ static void layout_calculate_descendant_bboxes(
 
 	if (box->list_marker) {
 		child = box->list_marker;
-		layout_calculate_descendant_bboxes(unit_len_ctx, child);
+		layout_calculate_descendant_bboxes(unit_len_ctx, child, bars);
 
 		layout_update_descendant_bbox(unit_len_ctx, box, child, 0, 0);
 	}
+
+	if (box_note_bars(box, bars->only_more))
+		bars->changed = true;
 }
 
 
-/* exported function documented in html/layout.h */
 /** Whether the style of a box gives it a height that holds */
 static bool has_height(const struct box *box)
 {
@@ -6512,9 +6426,10 @@ static bool has_height(const struct box *box)
 			&unit) == CSS_HEIGHT_SET;
 }
 
-bool layout_document(html_content *content, int width, int height)
+/** Lay the document out once, with room for the scrollbars that are known of */
+static bool lay_out_once(html_content *content, int width, int height,
+		struct bars *bars)
 {
-	STAGE(LAYOUT);
 	bool ret;
 	struct box *doc = content->layout;
 	const struct gui_layout_table *font_func = content->font_func;
@@ -6579,7 +6494,27 @@ bool layout_document(html_content *content, int width, int height)
 	}
 	layout_position_relative(&content->unit_len_ctx, doc, doc, 0, 0, 0, 0);
 
-	layout_calculate_descendant_bboxes(&content->unit_len_ctx, doc);
+	layout_calculate_descendant_bboxes(&content->unit_len_ctx, doc, bars);
+
+	return ret;
+}
+
+
+/* exported function documented in html/layout.h */
+bool layout_document(html_content *content, int width, int height)
+{
+	STAGE(LAYOUT);
+	struct bars bars = { false, false };
+	bool ret;
+
+	/* What needs a scrollbar is known once it is laid out, but has less
+	 * room beside one. It ends, as after the first time they only get
+	 * more: each may have another one need its own. */
+	do {
+		bars.changed = false;
+		ret = lay_out_once(content, width, height, &bars);
+		bars.only_more = true;
+	} while (ret && bars.changed);
 
 	return ret;
 }
