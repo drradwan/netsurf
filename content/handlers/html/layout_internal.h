@@ -532,6 +532,31 @@ static inline int lh__percent_height_base(const struct box *box,
 	return AUTO;
 }
 
+/** Whether a type of css_computed_width() is one of those by the contents */
+static inline bool lh__is_width_of_contents(uint8_t type)
+{
+	return type == CSS_WIDTH_FIT_CONTENT || type == CSS_WIDTH_MAX_CONTENT ||
+			type == CSS_WIDTH_MIN_CONTENT;
+}
+
+/** The content width of such a box (CSS Sizing 3, 5.1) */
+static inline int lh__width_of_contents(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, uint8_t type, int available_width)
+{
+	int outer = 0, width;
+	float frac = 0;
+
+	calculate_mbp_width(unit_len_ctx, box->style, LEFT, true, true, true,
+			&outer, &frac);
+	calculate_mbp_width(unit_len_ctx, box->style, RIGHT, true, true, true,
+			&outer, &frac);
+	outer += frac * available_width;
+	width = type == CSS_WIDTH_MIN_CONTENT ? box->min_width : box->max_width;
+	if (type == CSS_WIDTH_FIT_CONTENT && available_width >= 0)
+		width = min(max(box->min_width, available_width), width);
+	return max(width - outer, 0);
+}
+
 /**
  * Calculate width, height, and thickness of margins, paddings, and borders.
  *
@@ -571,10 +596,16 @@ static inline void layout_find_dimensions(
 	int bar;
 
 	if (width) {
-		if (css_computed_width_px(style, unit_len_ctx,
-				available_width, width) == CSS_WIDTH_SET) {
+		uint8_t type = css_computed_width_px(style, unit_len_ctx,
+				available_width, width);
+
+		if (type == CSS_WIDTH_SET) {
 			layout_handle_box_sizing(unit_len_ctx, box,
 					available_width, true, width);
+		} else if (lh__is_width_of_contents(type) &&
+				box->max_width != UNKNOWN_MAX_WIDTH) {
+			*width = lh__width_of_contents(unit_len_ctx, box,
+					type, available_width);
 		} else {
 			*width = AUTO;
 		}

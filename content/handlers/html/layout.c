@@ -1119,7 +1119,7 @@ static void layout_minmax_block(
 	}
 
 	/* set whether the minimum width is of any interest for this box */
-	if (((block->parent && lh__box_is_float_box(block->parent)) ||
+	if (lh__is_width_of_contents(wtype) || ((block->parent && lh__box_is_float_box(block->parent)) ||
 			block->type == BOX_INLINE_BLOCK ||
 			block->type == BOX_INLINE_FLEX) &&
 			wtype != CSS_WIDTH_SET) {
@@ -5406,6 +5406,15 @@ layout_compute_offsets(
 }
 
 
+/** Whether what is absolute in a box is placed by its padding edge
+ * \todo inline ones */
+static bool is_padded_container(const struct box *box)
+{
+	return box->type == BOX_BLOCK || box->type == BOX_INLINE_BLOCK ||
+			box->type == BOX_TABLE_CELL || box->type == BOX_FLEX ||
+			box->type == BOX_INLINE_FLEX;
+}
+
 /**
  * Layout and position an absolutely positioned box.
  *
@@ -5444,9 +5453,7 @@ layout_absolute(struct box *box,
 	static_left = cx + box->x;
 	static_top = cy + box->y;
 
-	if (containing_block->type == BOX_BLOCK ||
-			containing_block->type == BOX_INLINE_BLOCK ||
-			containing_block->type == BOX_TABLE_CELL) {
+	if (is_padded_container(containing_block)) {
 		/* Block level container => temporarily increase containing
 		 * block dimensions to include padding (we restore this
 		 * again at the end) */
@@ -5672,9 +5679,7 @@ layout_absolute(struct box *box,
 	      containing_block->width);
 
 	box->x = left + margin[LEFT] + border[LEFT].width - cx;
-	if (containing_block->type == BOX_BLOCK ||
-			containing_block->type == BOX_INLINE_BLOCK ||
-			containing_block->type == BOX_TABLE_CELL) {
+	if (is_padded_container(containing_block)) {
 		/* Block-level ancestor => reset container's width */
 		containing_block->width -= containing_block->padding[LEFT] +
 				containing_block->padding[RIGHT] -
@@ -5812,9 +5817,7 @@ layout_absolute(struct box *box,
 	      containing_block->height);
 
 	box->y = top + margin[TOP] + border[TOP].width - cy;
-	if (containing_block->type == BOX_BLOCK ||
-			containing_block->type == BOX_INLINE_BLOCK ||
-			containing_block->type == BOX_TABLE_CELL) {
+	if (is_padded_container(containing_block)) {
 		/* Block-level ancestor => reset container's height */
 		containing_block->height -= containing_block->padding[TOP] +
 				containing_block->padding[BOTTOM] -

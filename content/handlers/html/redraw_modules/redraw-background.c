@@ -41,6 +41,7 @@
 #include "html/object.h"
 
 #include "html/redraw_modules/redraw-background.h"
+#include "html/redraw_modules/redraw-gradient.h"
 
 /**
  * Determine if a box has a background that needs drawing
@@ -58,7 +59,8 @@ bool html_redraw_box_has_background(struct box *box)
 
 		css_computed_background_color(box->style, &colour);
 
-		if (nscss_color_is_transparent(colour) == false)
+		if (nscss_color_is_transparent(colour) == false ||
+				html_background_gradients(box->style) != NULL)
 			return true;
 	}
 
@@ -219,7 +221,8 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 	css_fixed hpos = 0, vpos = 0;
 	css_unit hunit = CSS_UNIT_PX, vunit = CSS_UNIT_PX;
 	struct box *parent;
-	struct rect r = *clip;
+	struct rect r = *clip, shown, area = { 0, 0, 0, 0 };
+	lwc_string *gradients;
 	css_color bgcol;
 	plot_style_t pstyle_fill_bg = {
 		.fill_type = PLOT_OP_TYPE_SOLID,
@@ -230,9 +233,10 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 	if (ctx->background_images == false)
 		return true;
 
+	gradients = html_background_gradients(background->style);
 	plot_content = (background->background != NULL);
 
-	if (plot_content) {
+	if (plot_content || gradients != NULL) {
 		bool bg_fixed = (css_computed_background_attachment(
 				background->style) ==
 				CSS_BACKGROUND_ATTACHMENT_FIXED);
@@ -263,6 +267,13 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 			height = box->padding[TOP] + box->height +
 					box->padding[BOTTOM];
 		}
+		area.x0 = x;
+		area.y0 = y;
+		area.x1 = x + ceilf(width * scale);
+		area.y1 = y + ceilf(height * scale);
+	}
+
+	if (plot_content) {
 		/* handle background-repeat */
 		switch (css_computed_background_repeat(background->style)) {
 		case CSS_BACKGROUND_REPEAT_REPEAT:
@@ -389,6 +400,7 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 				}
 			}
 		}
+		shown = r;
 		/* and plot the image */
 		if (plot_content) {
 			/* ensure clip area only as large as required */
@@ -428,6 +440,14 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
 			}
 		}
 
+		if (gradients != NULL) {
+			if (ctx->plot->clip(ctx, &shown) != NSERROR_OK ||
+					html_redraw_gradients(gradients,
+					background->style, unit_len_ctx, &area,
+					&shown, scale, ctx) == false)
+				return false;
+		}
+
 		/* only <tr> rows being clipped to child boxes loop */
 		if (!clip_to_children)
 			return true;
@@ -460,6 +480,7 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 		const struct redraw_context *ctx)
 {
 	struct rect r = *clip;
+	lwc_string *gradients = html_background_gradients(box->style);
 	int width = 0, height = 0;	/* those of the image */
 	bool repeat_x = false;
 	bool repeat_y = false;
@@ -599,6 +620,10 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 			content_redraw(box->background, &bg_data, &r, ctx);
 		}
 	}
+	if (gradients != NULL && (ctx->plot->clip(ctx, clip) != NSERROR_OK ||
+			html_redraw_gradients(gradients, box->style,
+			unit_len_ctx, &b, clip, scale, ctx) == false))
+		return false;
 
 	return true;
 }

@@ -42,6 +42,7 @@
 #include "css/select.h"
 #include "desktop/gui_internal.h"
 
+#include "html/redraw_modules/redraw-gradient.h"
 #include "html/private.h"
 #include "html/object.h"
 #include "html/box.h"
@@ -838,12 +839,22 @@ construct_element(struct box_construct_ctx *ctx,
 			nsoption_bool(background_images) == true) {
 		nsurl *url;
 		nserror error;
+		char *below = css_is_gradient(bgimage_uri) ?
+				html_address_below_gradients(bgimage_uri) :
+				NULL;
 
 		/* TODO: we get a url out of libcss as a lwc string, but
 		 *       earlier we already had it as a nsurl after we
 		 *       nsurl_joined it.  Can this be improved?
 		 *       For now, just making another nsurl. */
-		error = nsurl_create(lwc_string_data(bgimage_uri), &url);
+		if (below != NULL)
+			error = nsurl_create(below, &url);
+		else if (css_is_gradient(bgimage_uri))
+			error = NSERROR_BAD_URL;	/* it needs no fetch */
+		else
+			error = nsurl_create(lwc_string_data(bgimage_uri),
+					&url);
+		free(below);
 		if (error == NSERROR_OK) {
 			/* Fetch image if we got a valid URL */
 			if (html_fetch_object(ctx->content,
