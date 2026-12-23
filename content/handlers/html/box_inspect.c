@@ -727,24 +727,37 @@ int32_t box_layer_z(const struct box *box)
 	return z;
 }
 
-/* exported interface documented in html/box_inspect.h */
-int32_t box_root_z(const struct box *box)
+/** Whether a box has a position and a z-index */
+static bool has_z(const struct box *box)
 {
-	int32_t z = box_layer_z(box), own = z, around;
-	const struct box *b;
+	int32_t z;
 
-	if (!box_is_at_window(box))
-		return z;
-	for (b = box->parent; b != NULL && b->parent != NULL; b = b->parent) {
-		if (box_is_at_window(b))
-			return own;	/* it is in that one's layer */
-		if (box_makes_layer(b) && css_computed_position(b->style) !=
+	return box_makes_layer(box) && css_computed_position(box->style) !=
 					CSS_POSITION_STATIC &&
-				css_computed_z_index(b->style, &around) ==
-					CSS_Z_INDEX_SET)
-			z = around;
+			css_computed_z_index(box->style, &z) ==
+					CSS_Z_INDEX_SET;
+}
+
+/* exported interface documented in html/box_inspect.h */
+int32_t box_z_within(const struct box *box, const struct box *layer)
+{
+	const struct box *b, *outermost = NULL;
+	int32_t z = box_layer_z(box);
+	bool counts = z != 0;	/* its own, among the layer's */
+
+	if (!box_is_at_window(box) ||
+			(z < 0 && box_fixed_layer(box) == layer))
+		return z;
+	for (b = box->parent; b != NULL && b != layer && b->parent != NULL;
+			b = b->parent) {
+		if (box_is_at_window(b))
+			return z;	/* it is in that one's layer */
+		if (box_makes_layer(b))
+			outermost = b;
+		if (has_z(b))
+			counts = false;
 	}
-	return z;
+	return counts || outermost == NULL ? z : box_layer_z(outermost);
 }
 
 /* exported interface documented in html/box_inspect.h */
@@ -786,22 +799,22 @@ bool box_is_before(const struct box *a, const struct box *b)
 const struct box *box_fixed_layer(const struct box *box)
 {
 	const struct box *b, *layer = NULL;
-	int32_t z = box_layer_z(box), around;
+	int32_t z = box_layer_z(box);
 
 	for (b = box->parent; b->parent != NULL; b = b->parent) {
 		if (box_is_at_window(b))
 			return layer != NULL ? layer : b;
 		if (b->style == NULL)
 			continue;
-		if (is_group(b) || box_overflow_x(b) != CSS_OVERFLOW_VISIBLE ||
-				box_overflow_y(b) != CSS_OVERFLOW_VISIBLE)
-			layer = NULL, z = -1;	/* go on: a fixed one? */
-		if (z >= 0 && layer == NULL && box_makes_layer(b) &&
-				(z == 0 || (css_computed_position(b->style) !=
-					CSS_POSITION_STATIC &&
-				css_computed_z_index(b->style, &around) ==
-					CSS_Z_INDEX_SET)))
+		if (layer == NULL && box_makes_layer(b) &&
+				(z == 0 || has_z(b)))
 			layer = b;
+		/* What is below the rest of a layer is painted before that,
+		 * and only round corners would cut it */
+		if (is_group(b) || (z >= 0 &&
+				(box_overflow_x(b) != CSS_OVERFLOW_VISIBLE ||
+				box_overflow_y(b) != CSS_OVERFLOW_VISIBLE)))
+			layer = NULL;
 	}
 	return layer != NULL ? layer : b;
 }
@@ -880,8 +893,8 @@ static bool is_over(const struct box *layer, const struct box *before,
 		layer = layer_around(layer);
 		before = layer_around(before);
 	}
-	za = layer->parent == NULL ? box_root_z(upper) : box_layer_z(upper);
-	zb = layer->parent == NULL ? box_root_z(lower) : box_layer_z(lower);
+	za = box_z_within(upper, layer);
+	zb = box_z_within(lower, layer);
 	if (za != zb)
 		return za > zb;
 	/* what is fixed is looked at after the rest, wherever in the tree */
@@ -961,18 +974,19 @@ static bool is_cut_away(const css_unit_ctx *unit_len_ctx,
 	struct box *b;
 	bool physically;
 
-	if (box->parent == NULL || (box->parent->flags & HOLDS_FIXED) == 0)
-		return false;
+	/* those that hold none have the point, or it had not gone into them */
 	while (!box_is_at_window(box) && box->parent != NULL) {
 		int at_x = x, at_y = y, bx, by;
 
 		b = box_is_float(box) ? box->float_container : box->parent;
+		box = b;
+		if ((b->flags & HOLDS_FIXED) == 0)
+			continue;
 		box_coords(b, &bx, &by);
 		if (!box_transform_from_page(unit_len_ctx, b, &at_x, &at_y) ||
 				!box_contains_point(unit_len_ctx, b,
 					at_x - bx, at_y - by, &physically))
 			return true;
-		box = b;
 	}
 	return false;
 }

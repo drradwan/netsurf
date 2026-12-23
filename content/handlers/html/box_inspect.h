@@ -89,12 +89,12 @@ bool box_is_at_window(const struct box *box);
 int32_t box_layer_z(const struct box *box);
 
 /**
- * The z-index a layer has among those of the layer it is painted in
+ * The z-index a box has among those that are painted in a layer
  *
- * A fixed box is painted by the root, but goes with the box around it that has
- * a z-index, if one has: with the outermost, which is among the root's.
+ * A fixed box may be painted in a layer further out than those it is written
+ * in: it goes with the outermost of these, unless its own z-index counts there.
  */
-int32_t box_root_z(const struct box *box);
+int32_t box_z_within(const struct box *box, const struct box *layer);
 
 /**
  * The box whose layer a fixed one is painted in: the one it is written in, or
