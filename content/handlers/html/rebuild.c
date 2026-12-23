@@ -2086,6 +2086,10 @@ static void forget_layout(struct box *box)
 			else
 				box->last = child;
 		}
+		if (child->flags & HYPHENATED) {
+			child->flags &= ~(HYPHENATED | MEASURED);
+			child->width = UNKNOWN_WIDTH;
+		}
 		forget_layout(child);
 	}
 }

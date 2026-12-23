@@ -1677,6 +1677,16 @@ box_image(dom_node *n,
 	/* what its script changed is waited for no longer */
 	html_image_update(content, n);
 	url = html_image_url(content, n, &box->image_density);
+	if (url == NULL && box->text == NULL && box->style != NULL) {
+		/* One with no source and no text in its place is still of the
+		 * size its style gives it */
+		replaced_dims(box);
+		if ((box->flags & (REPLACE_DIM | PENDING_DIM | RATIO_DIM)) ==
+				REPLACE_DIM)
+			box->flags |= IS_REPLACED;
+		else
+			box->flags &= ~(REPLACE_DIM | PENDING_DIM | RATIO_DIM);
+	}
 	if (url == NULL || html_image_failed(content, n, url))
 		return true;
 

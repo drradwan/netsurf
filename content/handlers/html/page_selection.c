@@ -427,6 +427,12 @@ static void add_text(struct box *box, size_t from, size_t to, void *pw)
 	font_plot_style_from_css(&t->c->unit_len_ctx, box->style, &style);
 	t->c->font_func->width(&style, box->text, from, &left);
 	t->c->font_func->width(&style, box->text, to, &width);
+	if ((box->flags & HYPHENATED) && to == box->length) {
+		int hyphen = 0;
+
+		t->c->font_func->width(&style, "-", 1, &hyphen);
+		width += hyphen;
+	}
 	box_bounds(box, &r);
 	r.x1 = r.x0 + width;
 	r.x0 += left;

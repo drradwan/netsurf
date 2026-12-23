@@ -632,42 +632,164 @@ static bool is_atomic(const struct box *b)
 			b->length > 0)));
 }
 
-/**
- * Whether a line may break between two texts that no space is between
- *
- * Format facts: UAX #14 (LB7, LB8, LB13, LB14, LB21, LB31), by the classes of
- * the characters there: a hyphen, or a soft one, before a word, a zero width
- * space, and what is written without spaces, from U+2E80 on.
- */
-static bool breaks_between(const struct box *a, const struct box *b)
+/** A character of what is written without spaces (UAX #14: ID, H2, H3, CJ) */
+static bool is_ideograph(uint32_t c)
 {
-	static const uint16_t closing[] = { 0x3001, 0x3002, 0x3009, 0x300b,
-			0x300d, 0x300f, 0x3011, 0x3015, 0x30fc, 0xff01, 0xff09,
-			0xff0c, 0xff0e, 0xff1a, 0xff1b, 0xff1f };
-	static const uint16_t opening[] = { 0x3008, 0x300a, 0x300c, 0x300e,
-			0x3010, 0x3014, 0xff08 };
-	size_t at = utf8_prev(a->text, a->length), i;
-	uint32_t last = utf8_to_ucs4(a->text + at, a->length - at);
-	uint32_t next = utf8_to_ucs4(b->text, b->length);
-	bool word = next >= 0x2e80 || (next >= 'a' && next <= 'z') ||
+	return (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xa000 && c <= 0xa4cf) ||
+			(c >= 0xac00 && c <= 0xd7ff) ||
+			(c >= 0xf900 && c <= 0xfaff) ||
+			(c >= 0xfe30 && c <= 0xfe4f) ||
+			(c >= 0xff00 && c <= 0xffef) ||
+			(c >= 0x1f000 && c <= 0x1faff) ||
+			(c >= 0x20000 && c <= 0x3ffff);
+}
+
+static bool is_one_of(uint32_t c, const uint16_t *list, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		if (c == list[i])
+			return true;
+	return false;
+}
+
+/**
+ * Whether a line may break between two characters that are not spaces
+ *
+ * Format facts: UAX #14 (LB7, LB8, LB8a, LB9, LB13, LB14, LB19, LB21, LB31),
+ * by the classes of the characters: a hyphen, or a soft one, before a word, a
+ * zero width space, and what is written without spaces.
+ */
+static bool breaks_at(uint32_t last, uint32_t next)
+{
+	static const uint16_t closing[] = { 0x2019, 0x201d, 0x3001, 0x3002,
+			0x3009, 0x300b, 0x300d, 0x300f, 0x3011, 0x3015, 0x30fc,
+			0xff01, 0xff09, 0xff0c, 0xff0e, 0xff1a, 0xff1b,
+			0xff1f };
+	static const uint16_t opening[] = { '(', '[', '{', 0x2018, 0x201c,
+			0x3008, 0x300a, 0x300c, 0x300e, 0x3010, 0x3014,
+			0xff08 };
+	bool letter = (next >= 'a' && next <= 'z') ||
 			(next >= 'A' && next <= 'Z') ||
 			(next >= 0xc0 && next < 0x2000);
+	bool word = letter || is_ideograph(next);
 
 	if (last == 0x200b || next == 0x200b)
 		return true;
+	/* what joins to the character before it */
+	if (last == 0x200d || next == 0x200d ||
+			(next >= 0x300 && next <= 0x36f) ||
+			(next >= 0x3099 && next <= 0x309a) ||
+			(next >= 0xfe00 && next <= 0xfe0f) ||
+			(next >= 0x1f3fb && next <= 0x1f3ff))
+		return false;
 	if (last == '-' || last == 0xad || last == 0x2010 || last == 0x2013 ||
 			last == 0x2014)
 		return word;
-	for (i = 0; i < NOF_ELEMENTS(closing); i++)
-		if (next == closing[i])
-			return false;
-	for (i = 0; i < NOF_ELEMENTS(opening); i++)
-		if (last == opening[i])
-			return false;
-	return (next >= 0x2e80 && (last >= 0x2e80 || last >= 0xc0 ||
-				(last >= '0' && last <= 'z'))) ||
-			(last >= 0x2e80 && (word || (next >= '0' &&
-				next <= '9')));
+	/* before an em dash too */
+	if (next == 0x2014)
+		return (last >= 'a' && last <= 'z') ||
+				(last >= 'A' && last <= 'Z') ||
+				(last >= '0' && last <= '9') ||
+				is_ideograph(last);
+	if (is_one_of(next, closing, NOF_ELEMENTS(closing)) ||
+			is_one_of(last, opening, NOF_ELEMENTS(opening)))
+		return false;
+	if (is_ideograph(last))
+		return word || next == 0x2018 || next == 0x201c || (next >= '0' && next <= '9') || next == '(' ||
+				next == '[' || next == '{';
+	return is_ideograph(next) && (last >= '0' && last != 0xa0 &&
+			last != 0x2060 && last != 0xfeff);
+}
+
+/** Whether a line may break between two texts that no space is between */
+static bool breaks_between(const struct box *a, const struct box *b)
+{
+	size_t at = utf8_prev(a->text, a->length);
+
+	return breaks_at(utf8_to_ucs4(a->text + at, a->length - at),
+			utf8_to_ucs4(b->text, b->length));
+}
+
+/**
+ * Whether a text may be cut before a byte of it, not its first: at a space,
+ * which is then dropped, or between two characters
+ */
+static bool breaks_in(const char *text, size_t length, size_t at)
+{
+	size_t before;
+
+	if (text[at] == ' ')
+		return true;
+	if (text[at - 1] == ' ')
+		return false;
+	before = utf8_prev(text, at);
+	return breaks_at(utf8_to_ucs4(text + before, at - before),
+			utf8_to_ucs4(text + at, length - at));
+}
+
+/** The start of the character after one of a text; after its end, one more */
+static size_t next_char(const char *text, size_t length, size_t at)
+{
+	return at < length ? utf8_next(text, length, at) : length + 1;
+}
+
+/** Whether a text ends in a soft hyphen (U+00AD) */
+static bool ends_soft(const char *text, size_t length)
+{
+	return length >= 2 && (uint8_t) text[length - 2] == 0xc2 &&
+			(uint8_t) text[length - 1] == 0xad;
+}
+
+/** What a line that ends at a soft hyphen is wider by */
+static int hyphen_width(const html_content *content,
+		const plot_font_style_t *fstyle)
+{
+	int width = 0;
+
+	content->font_func->width(fstyle, "-", 1, &width);
+	return width;
+}
+
+/**
+ * Find how much of a text fits
+ *
+ * \param x       The room
+ * \param at      The last place it may be cut at with which it fits, or else
+ *                the first; its length if it cannot be cut before that
+ * \param width   Of the part before that
+ * \param hyphen  What that part is wider by if the line ends there
+ */
+static void split_text(const html_content *content,
+		const plot_font_style_t *fstyle, const char *text,
+		size_t length, int x, size_t *at, int *width, int *hyphen)
+{
+	size_t from = 0, p;
+	int sum = 0;
+
+	*at = 0;
+	*width = 0;
+	*hyphen = 0;
+	for (p = next_char(text, length, 0); p <= length;
+			p = next_char(text, length, p)) {
+		int part = 0, dash = 0;
+
+		if (p < length && !breaks_in(text, length, p))
+			continue;
+		content->font_func->width(fstyle, text + from, p - from, &part);
+		sum += part;
+		if (p < length && ends_soft(text, p))
+			dash = hyphen_width(content, fstyle);
+		if (sum + dash > x && *at != 0)
+			return;
+		*at = p;
+		*width = sum;
+		*hyphen = dash;
+		if (sum + dash > x || p == length)
+			return;
+		from = p;
+	}
 }
 
 /** Where a line may break */
@@ -716,13 +838,13 @@ static struct line_break find_break(struct box *first, struct box *b,
 			here = p->space != 0 && !keeps_line(block);
 			if (!here && lh__box_is_replace(p->inline_end)) {
 				/* its fallback is between them */
-				here = !keeps_line(block);
+				here = !(p->inline_end->flags & KEEPS_OUTSIDE);
 				if (!here)
 					p = p->inline_end;
 			}
 			empty = true;
 		} else if (is_atomic(p)) {
-			here = !keeps_line(block);
+			here = !(p->flags & KEEPS_OUTSIDE);
 		} else if (p->type == BOX_INLINE) {
 			/* a <wbr> also breaks what does not wrap; only an
 			 * image that is not there has a space */
@@ -736,7 +858,8 @@ static struct line_break find_break(struct box *first, struct box *b,
 			bool wraps = !keeps_line(p->style);
 
 			/* where spaces are kept they are in the texts */
-			here = wraps && (p->space != 0 ||
+			here = wraps && ((p->space != 0 &&
+					!(p->flags & KEEPS_OUTSIDE)) ||
 					p->text[p->length - 1] == ' ');
 			if (!here && next->type == BOX_TEXT &&
 					next->text != NULL &&
@@ -749,7 +872,7 @@ static struct line_break find_break(struct box *first, struct box *b,
 			}
 		}
 		if (!here && !empty && is_atomic(next))
-			here = !keeps_line(block);
+			here = !(next->flags & KEEPS_OUTSIDE);
 		if (here) {
 			/* what ends there stays on the line, and what is
 			 * positioned before the space */
@@ -763,13 +886,15 @@ static struct line_break find_break(struct box *first, struct box *b,
 		if (!empty && p->type == BOX_TEXT && !keeps_line(p->style)) {
 			size_t at = p->length;
 
-			while (at > 1 && p->text[at - 1] != ' ')
-				at--;
-			if (at > 1) {
-				found.where = BREAK_WITHIN;
-				found.box = p;
-				found.at = at - 1;
-				return found;
+			while (at > 0) {
+				at = utf8_prev(p->text, at);
+				if (at > 0 && breaks_in(p->text, p->length,
+						at)) {
+					found.where = BREAK_WITHIN;
+					found.box = p;
+					found.at = at;
+					return found;
+				}
 			}
 		}
 		found.box = p;
@@ -913,7 +1038,14 @@ layout_minmax_line(struct box *first,
 			if (b->next)
 				max += space_beside(b, content);
 
-			run = 0;
+			if (b->flags & KEEPS_OUTSIDE) {
+				run += b->min_width;
+				min = max(min, run);
+				if (b->next)
+					run += space_beside(b, content);
+			} else {
+				run = 0;
+			}
 			beside = NULL;
 
 			/* however low, it makes a line */
@@ -940,7 +1072,8 @@ layout_minmax_line(struct box *first,
 				max += fixed;
 				run += fixed;
 			}
-			if ((b->flags & BREAK_HERE) || is_atomic(b)) {
+			if ((b->flags & BREAK_HERE) || (is_atomic(b) &&
+					!(b->flags & KEEPS_OUTSIDE))) {
 				run = 0;
 				beside = NULL;
 			}
@@ -1057,6 +1190,9 @@ layout_minmax_line(struct box *first,
 				run += b->width;
 				if (min < run)
 					min = run;
+				/* nor is its space a place to part them */
+				if (b->space != 0 && b->next)
+					run += b->space;
 				beside = b;
 
 			} else if (b->parent->flags & NEED_MIN) {
@@ -1065,25 +1201,38 @@ layout_minmax_line(struct box *first,
 				 * shrinking-to-fit.) */
 				/* min = widest single word, with what is
 				 * beside it without a space */
-				i = 0;
-				do {
-					for (j = i; j != b->length &&
-							b->text[j] != ' '; j++)
-						;
+				for (i = 0, j = next_char(b->text, b->length, 0);
+						j <= b->length;
+						j = next_char(b->text,
+						b->length, j)) {
+					if (j < b->length && !breaks_in(b->text,
+							b->length, j))
+						continue;
+					if (i > 0)
+						run = 0;
+					if (b->text[i] == ' ') {
+						run = 0;
+						i++;
+					}
 					font_func->width(&fstyle, b->text + i,
 							 j - i, &width);
 					run += width;
 					if (min < run)
 						min = run;
-					if (j != b->length)
-						run = 0;
-					i = j + 1;
-				} while (j != b->length);
+					/* and the hyphen, if a line ends here */
+					if (ends_soft(b->text, j) &&
+							(j < b->length || (b->next &&
+							b->next->type != BOX_BR)))
+						min = max(min, run + hyphen_width(
+								content, &fstyle));
+					i = j;
+				}
 				if (b->space != 0)
-					run = 0;
+					run = b->flags & KEEPS_OUTSIDE ?
+							run + b->space : 0;
 				beside = b;
 			}
-			if (is_atomic(b)) {
+			if (is_atomic(b) && !(b->flags & KEEPS_OUTSIDE)) {
 				run = 0;
 				beside = NULL;
 			}
@@ -1095,7 +1244,8 @@ layout_minmax_line(struct box *first,
 
 		/* inline replaced, 10.3.2 and 10.6.2 */
 		assert(b->style);
-		run = 0;
+		if (!(b->flags & KEEPS_OUTSIDE))
+			run = 0;
 		beside = NULL;
 
 		bs = css_computed_box_sizing(block->style);
@@ -1214,6 +1364,11 @@ layout_minmax_line(struct box *first,
 			min = width;
 		if (width > 0)
 			max += width;
+		if ((b->flags & KEEPS_OUTSIDE) && width > 0 &&
+				!box_is_compressible(b)) {
+			run += width;
+			min = max(min, run);
+		}
 
 
 		*line_has_height = true;
@@ -3096,6 +3251,7 @@ layout_text_box_split(html_content *content,
 	if (!c2)
 		return false;
 	c2->flags |= CLONE;
+	c2->flags &= ~HYPHENATED;
 
 	/* Set remaining text in c2 */
 	c2->text += used_length;
@@ -3136,6 +3292,50 @@ layout_text_box_split(html_content *content,
 	return true;
 }
 
+
+/** Forget that a line ended at the soft hyphen of a text */
+static void unhyphenate(struct box *b)
+{
+	b->flags &= ~(HYPHENATED | MEASURED);
+	b->width = UNKNOWN_WIDTH;
+}
+
+/**
+ * A line that goes on shows a hyphen where it ends at a soft one
+ *
+ * \param first  The first box of the line
+ * \param next   The first of the next line
+ * \param x      Where the line ends; updated
+ */
+static void hyphenate(struct box *first, struct box *next, int *x,
+		const html_content *content)
+{
+	struct box *d, *b;
+	plot_font_style_t fstyle;
+	int width;
+
+	for (d = next; d != first; d = d->prev) {
+		b = d->prev;
+		if (b->type == BOX_INLINE_END || lh__box_is_float_box(b) ||
+				lh__box_is_off_line(b) || (b->type != BOX_BR &&
+				!is_atomic(b) && (b->text == NULL ||
+				b->length == 0)))
+			continue;
+		if (b->type != BOX_TEXT || b->space != 0 ||
+				keeps_line(b->style) ||
+				!ends_soft(b->text, b->length))
+			return;
+		font_plot_style_from_css(&content->unit_len_ctx, b->style,
+				&fstyle);
+		width = hyphen_width(content, &fstyle);
+		b->width += width;
+		b->flags |= HYPHENATED;
+		for (d = b->next; d != next; d = d->next)
+			d->x += width;
+		*x += width;
+		return;
+	}
+}
 
 /**
  * End a line at a place it may break at
@@ -3811,6 +4011,9 @@ layout_line(struct box *first,
 
 		NSLOG(layout, DEBUG,  "pass 1: b %p, x %i", b, x);
 
+		if (b->flags & HYPHENATED)
+			unhyphenate(b);
+
 		if (b->type == BOX_BR)
 			break;
 
@@ -4234,6 +4437,39 @@ layout_line(struct box *first,
 
 		if (b != NULL && !lh__box_is_float_box(b))
 			before = find_break(first, b, first);
+		if (b == NULL || (before.where == BREAK_BEFORE &&
+				before.box == b)) {
+			/* the line cannot end after it either: it is over */
+			struct line_break sooner = find_break(first,
+					split_box, first);
+
+			if (sooner.where != BREAK_NONE &&
+					sooner.where != BREAK_FLOAT)
+				before = sooner;
+			else if (b == NULL)
+				before = sooner;
+		}
+		if ((left != NULL || right != NULL) &&
+				(before.where == BREAK_NONE ||
+				before.where == BREAK_FLOAT) &&
+				x1 - x0 < x) {
+			if (before.where == BREAK_FLOAT &&
+					before.box != first) {
+				/* what is after the float leaves it */
+				before.where = BREAK_BEFORE;
+			} else if (before.where == BREAK_NONE) {
+				/* below the float there is more room */
+				int below = 0;
+
+				if (left != NULL)
+					below = left->y + left->height - cy + 1;
+				if (right != NULL && below <
+						right->y + right->height - cy + 1)
+					below = right->y + right->height - cy + 1;
+				used_height = below < 0 ? 0 : below;
+				b = first;
+			}
+		}
 		if (before.where == BREAK_WITHIN ||
 				(before.where == BREAK_BEFORE &&
 				before.box != b)) {
@@ -4245,7 +4481,7 @@ layout_line(struct box *first,
 	} else if (x1 - x0 < x && split_box) {
 		/* the last box went over the end */
 		size_t split = 0;
-		int w;
+		int w, hyphen = 0;
 		struct line_break before = { BREAK_NONE, NULL, 0 };
 		bool no_wrap = css_computed_white_space(
 				split_box->style) == CSS_WHITE_SPACE_NOWRAP ||
@@ -4264,13 +4500,10 @@ layout_line(struct box *first,
 
 			font_plot_style_from_css(&content->unit_len_ctx,
 					split_box->style, &fstyle);
-			/** \todo handle errors */
-			font_func->split(&fstyle,
-					 split_box->text,
-					 split_box->length,
-					 x1 - x0 - x - space_before,
-					 &split,
-					 &w);
+			split_text(content, &fstyle, split_box->text,
+					split_box->length,
+					x1 - x0 - x - space_before,
+					&split, &w, &hyphen);
 		}
 
 		/* split == 0 implies that text can't be split */
@@ -4291,7 +4524,7 @@ layout_line(struct box *first,
 		      right,
 		      inline_count);
 
-		if (split == 0 || x1 - x0 < x + space_before + w) {
+		if (split == 0 || x1 - x0 < x + space_before + w + hyphen) {
 			before = find_break(first, split_box,
 					first);
 			if (before.where == BREAK_NONE) {
@@ -4302,7 +4535,7 @@ layout_line(struct box *first,
 			}
 		}
 
-		if ((split == 0 || x1 - x0 < x + space_before + w) &&
+		if ((split == 0 || x1 - x0 < x + space_before + w + hyphen) &&
 				!left && !right && inline_count == 1) {
 			/* first word of box doesn't fit, but no floats and
 			 * first box on line so force in */
@@ -4321,7 +4554,7 @@ layout_line(struct box *first,
 
 			NSLOG(layout, DEBUG,  "forcing");
 
-		} else if ((split == 0 || x1 - x0 < x + space_before + w) &&
+		} else if ((split == 0 || x1 - x0 < x + space_before + w + hyphen) &&
 				inline_count == 1) {
 			/* first word of first box doesn't fit, but a float is
 			 * taking some of the width so move below it */
@@ -4352,7 +4585,7 @@ layout_line(struct box *first,
 
 			NSLOG(layout, DEBUG,  "moving below float");
 
-		} else if (split == 0 || x1 - x0 < x + space_before + w) {
+		} else if (split == 0 || x1 - x0 < x + space_before + w + hyphen) {
 			/* first word of box doesn't fit so leave box for next
 			 * line, and what is beside it without a space */
 			if (before.where == BREAK_FLOAT) {
@@ -4387,6 +4620,18 @@ layout_line(struct box *first,
 		}
 		move_y = true;
 	}
+
+	/* a <br> after a word that is too wide ends its line, not one more */
+	if (b != NULL && b->type == BOX_BR && br_box == NULL && b != first) {
+		b->x = x;
+		b->width = 0;
+		br_box = b;
+		b = b->next;
+		move_y = true;
+	}
+
+	if (b != NULL && br_box == NULL)
+		hyphenate(first, b, &x, content);
 
 	/* set positions */
 	switch (css_computed_text_align(first->parent->parent->style)) {

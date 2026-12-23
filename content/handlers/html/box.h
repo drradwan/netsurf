@@ -109,6 +109,10 @@ typedef enum {
 	BAR_RIGHT   = 1 << 25,	/* its contents need a scrollbar on that side, */
 	BAR_BOTTOM  = 1 << 26,	/* so layout leaves room: box_bar_room() */
 	BREAK_HERE  = 1 << 29,	/* of <wbr>: a line may end there */
+	HYPHENATED  = 1 << 20,	/* a line ends at its soft hyphen, and its
+				 * width is with the hyphen */
+	KEEPS_OUTSIDE = 1 << 30,	/* what it is in does not wrap: no line
+				 * ends beside it if it is one whole */
 	HOLDS_FIXED = 1 << 28,	/* a box at the window is or was in it, and may
 				 * be out of what it cuts */
 	GENERATED   = 1 << 27	/* of ::before or ::after: its style is its

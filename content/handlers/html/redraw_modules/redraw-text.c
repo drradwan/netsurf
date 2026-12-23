@@ -510,6 +510,17 @@ bool html_redraw_text_box(const html_content *html, struct box *box,
 			 ctx))
 		return false;
 
+	if (box->flags & HYPHENATED) {
+		int width = 0;
+
+		guit->layout->width(&fstyle, "-", 1, &width);
+		if (!text_redraw("-", 1, 0, 0, &fstyle,
+				x + (int)((box->width - width) * scale), y,
+				clip, box->height, scale, true,
+				(struct content *)html, html->sel, ctx))
+			return false;
+	}
+
 	return true;
 }
 

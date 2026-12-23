@@ -772,6 +772,16 @@ construct_element(struct box_construct_ctx *ctx,
 		}
 	}
 
+	{
+		enum css_white_space_e space = props.parent_style == NULL ?
+				CSS_WHITE_SPACE_NORMAL :
+				css_computed_white_space(props.parent_style);
+
+		if (space == CSS_WHITE_SPACE_NOWRAP ||
+				space == CSS_WHITE_SPACE_PRE)
+			box->flags |= KEEPS_OUTSIDE;
+	}
+
 	if (convert_special_elements(ctx->n,
 				     ctx->content,
 				     box,
@@ -1137,8 +1147,10 @@ box_text_transform(char *s, unsigned int len, enum css_text_transform_e tt)
  *
  * One that an inline begins with is before that: layout knows of none at its
  * start, and one that a line begins with is not seen.
+ *
+ * \param keeps  The space is in what does not wrap: no line ends at it
  */
-static void space_after(struct box *box)
+static void space_after(struct box *box, bool keeps)
 {
 	while (box != NULL && ((box->type == BOX_INLINE &&
 			box->inline_end == NULL && box->object == NULL &&
@@ -1149,8 +1161,12 @@ static void space_after(struct box *box)
 			box->type == BOX_FLOAT_RIGHT ||
 			lh__box_is_off_line(box)))
 		box = box->prev;
-	if (box != NULL)
+	if (box != NULL) {
+		/* of spaces that come together, the first counts */
+		if (keeps && box->space == 0 && box->type == BOX_TEXT)
+			box->flags |= KEEPS_OUTSIDE;
 		box->space = UNKNOWN_WIDTH;
+	}
 }
 
 /**
@@ -1201,7 +1217,10 @@ static bool construct_text(struct box_construct_ctx *ctx,
 			if (props.inline_container != NULL) {
 				assert(props.inline_container->last != NULL);
 
-				space_after(props.inline_container->last);
+				space_after(props.inline_container->last,
+						css_computed_white_space(
+						props.parent_style) ==
+						CSS_WHITE_SPACE_NOWRAP);
 			}
 
 			free(text);
@@ -1269,7 +1288,9 @@ static bool construct_text(struct box_construct_ctx *ctx,
 			memmove(box->text, &box->text[1], box->length);
 
 			if (box->prev != NULL)
-				space_after(box->prev);
+				space_after(box->prev, css_computed_white_space(
+						props.parent_style) ==
+						CSS_WHITE_SPACE_NOWRAP);
 		}
 	} else {
 		/* white-space: pre */

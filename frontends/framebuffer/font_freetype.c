@@ -953,6 +953,10 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
         FT_Error error;
         fb_faceid_t *fb_face;
 
+        /* a soft hyphen is not seen: where a line ends at it, layout adds one */
+        if (ucs4 == 0xad)
+                return NULL;
+
         fb_face = web_face_for(fstyle, ucs4, true, &glyph_index);
         if (fb_face != NULL) {
                 fb_fill_scalar(fstyle, &srec, fb_face);
