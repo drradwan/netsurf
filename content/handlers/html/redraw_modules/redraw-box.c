@@ -423,13 +423,15 @@ static bool redraw_transformed(const html_content *html, struct box *box,
 	struct box_transform there, back;
 	struct rect to = *extent, edge, area;
 	struct box *outer = transformed_box;
+	css_fixed opacity = INTTOFIX(1);
 
 	if (ctx->plot->group_transform_start == NULL ||
 			box_transform_rest(&html->unit_len_ctx, box, x, y,
 					scale, &there) == false)
 		return false;
 	*ok = true;
-	if (box_transform_invert(&there, &back) == false)
+	css_computed_opacity(box->style, &opacity);
+	if (opacity <= 0 || box_transform_invert(&there, &back) == false)
 		return true;
 	box_transform_rect(&there, &to);
 	if (to.x0 < clip->x0) to.x0 = clip->x0;

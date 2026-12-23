@@ -1286,15 +1286,25 @@ fb_transform_sample(const struct fb_group *group, const struct rect *edge,
 }
 
 
-/** Whether an edge of the box goes through a pixel, or near it */
-static bool fb_transform_at_edge(const struct fb_group *group,
-		const struct rect *edge, double u, double v, double reach_u, double reach_v)
+/** Take more samples of a pixel that an edge of the box goes through, or near
+ * it: how much of it is within that. The edge is at u of the flat group, and
+ * across and down are how far u goes in a pixel that way */
+static inline void fb_transform_edge(double u, double low, double high,
+		double across, double down, int *n_across, int *n_down)
 {
-	u -= group->tx0;
-	v -= group->ty0;
-	return fabs(u - edge->x0) < reach_u || fabs(u - edge->x1) < reach_u ||
-			fabs(v - edge->y0) < reach_v ||
-			fabs(v - edge->y1) < reach_v;
+	const double reach = fabs(across) + fabs(down);
+
+	if (fabs(u - low) >= reach && fabs(u - high) >= reach) {
+		return;
+	}
+	/* confidence: next to nothing of a pixel; fails if larger: steps show
+	 * in edges that are nearly level, if smaller: level ones take longer */
+	if (fabs(across) > 1e-3 && *n_across < FB_TRANSFORM_EDGE) {
+		*n_across = FB_TRANSFORM_EDGE;
+	}
+	if (fabs(down) > 1e-3 && *n_down < FB_TRANSFORM_EDGE) {
+		*n_down = FB_TRANSFORM_EDGE;
+	}
 }
 
 
@@ -1316,6 +1326,7 @@ framebuffer_plot_group_transform_end(const struct redraw_context *ctx,
 {
 	struct fb_group *group;
 	struct rect edge;
+	struct rect seen;	/* what is not clear, of the group's pixels */
 	nsfb_bbox_t clip;
 	uint8_t *pixels;
 	int linelen;
@@ -1332,6 +1343,8 @@ framebuffer_plot_group_transform_end(const struct redraw_context *ctx,
 	edge.x1 = clamp(box->x1 - group->tx0, 0, group->width);
 	edge.y1 = clamp(box->y1 - group->ty0, 0, group->height);
 	nsfb_get_buffer(group->layer, &pixels, &linelen);
+	seen.x0 = seen.y0 = INT_MAX;
+	seen.x1 = seen.y1 = 0;
 	for (y = 0; y < group->height; y++) {
 		for (x = 0; x < group->width; x++) {
 			size_t at = (size_t)y * group->width + x;
@@ -1348,6 +1361,12 @@ framebuffer_plot_group_transform_end(const struct redraw_context *ctx,
 					clear = white[c] - black[c];
 			}
 			group->alpha[at] = 255 - (clear > 0 ? clear : 0);
+			if (clear < 255) {
+				seen.x0 = min(seen.x0, x);
+				seen.x1 = max(seen.x1, x + 1);
+				seen.y0 = min(seen.y0, y);
+				seen.y1 = y + 1;
+			}
 		}
 	}
 
@@ -1364,7 +1383,7 @@ framebuffer_plot_group_transform_end(const struct redraw_context *ctx,
 	y1 = to->y1 - ty0 < clip.y1 ? to->y1 - ty0 : clip.y1;
 
 	nsfb_get_buffer(nsfb, &pixels, &linelen);
-	for (y = y0; y < y1; y++) {
+	for (y = seen.x1 > 0 ? y0 : y1; y < y1; y++) {
 		uint8_t *target = pixels + (size_t)y * linelen +
 				x0 * sizeof(uint32_t);
 
@@ -1374,7 +1393,7 @@ framebuffer_plot_group_transform_end(const struct redraw_context *ctx,
 			/* in the middle, and how that changes */
 			double w = from[0][2] * (px + 0.5) +
 					from[1][2] * (py + 0.5) + from[2][2];
-			double u, v;
+			double u, v, reach_u, reach_v;
 			int across, down, i, j, n, c;
 
 			if (!(w > 0)) {
@@ -1384,23 +1403,31 @@ framebuffer_plot_group_transform_end(const struct redraw_context *ctx,
 					from[2][0]) / w;
 			v = (from[0][1] * (px + 0.5) + from[1][1] * (py + 0.5) +
 					from[2][1]) / w;
+			/* nothing within a pixel of the target around it */
+			reach_u = (fabs(from[0][0] - u * from[0][2]) +
+					fabs(from[1][0] - u * from[1][2])) / w + 1;
+			reach_v = (fabs(from[0][1] - v * from[0][2]) +
+					fabs(from[1][1] - v * from[1][2])) / w + 1;
+			if (u - group->tx0 < seen.x0 - reach_u ||
+					u - group->tx0 > seen.x1 + reach_u ||
+					v - group->ty0 < seen.y0 - reach_v ||
+					v - group->ty0 > seen.y1 + reach_v) {
+				continue;
+			}
 			across = fb_transform_samples(
 					(from[0][0] - u * from[0][2]) / w,
 					(from[0][1] - v * from[0][2]) / w);
 			down = fb_transform_samples(
 					(from[1][0] - u * from[1][2]) / w,
 					(from[1][1] - v * from[1][2]) / w);
-			if (fb_transform_at_edge(group, &edge, u, v,
-					fabs(from[0][0] - u * from[0][2]) / w +
-					fabs(from[1][0] - u * from[1][2]) / w,
-					fabs(from[0][1] - v * from[0][2]) / w +
-					fabs(from[1][1] - v * from[1][2]) / w)) {
-				/* how much of the pixel is within it */
-				if (across < FB_TRANSFORM_EDGE)
-					across = FB_TRANSFORM_EDGE;
-				if (down < FB_TRANSFORM_EDGE)
-					down = FB_TRANSFORM_EDGE;
-			}
+			fb_transform_edge(u - group->tx0, edge.x0, edge.x1,
+					(from[0][0] - u * from[0][2]) / w,
+					(from[1][0] - u * from[1][2]) / w,
+					&across, &down);
+			fb_transform_edge(v - group->ty0, edge.y0, edge.y1,
+					(from[0][1] - v * from[0][2]) / w,
+					(from[1][1] - v * from[1][2]) / w,
+					&across, &down);
 			n = across * down;
 			for (j = 0; j < down; j++) {
 				double sy = py + (j + 0.5) / down;
