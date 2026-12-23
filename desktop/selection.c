@@ -454,6 +454,31 @@ selection_track(struct selection *s, browser_mouse_state mouse, unsigned idx)
 
 
 /* exported interface documented in desktop/selection.h */
+void selection_get_position(const struct selection *s, unsigned *start,
+		unsigned *end)
+{
+	*start = s->start_idx;
+	*end = s->end_idx;
+}
+
+
+/* exported interface documented in desktop/selection.h */
+char *selection_text_between(struct content *c, unsigned start, unsigned end,
+		nserror (*copy)(struct content *c, unsigned start_idx,
+			unsigned end_idx, struct selection_string *selstr))
+{
+	struct selection_string text = { NULL, 0, 0, 0, NULL };
+
+	if (copy(c, start, end, &text) != NSERROR_OK) {
+		free(text.buffer);
+		text.buffer = NULL;
+	}
+	free(text.styles);
+	return text.buffer;
+}
+
+
+/* exported interface documented in desktop/selection.h */
 char *selection_get_copy(struct selection *s)
 {
 	struct selection_string sel_string = {

@@ -110,6 +110,10 @@ void html_submit(dom_node *form, dom_node *submitter, bool ask);
 /** Reset a form to its defaults, unless a handler of reset prevents it */
 void html_reset(dom_node *form);
 
+/** The button is not pressed, at a node: the page is told if that ended a drag */
+void html_pointer_released(struct html_content *html, dom_node *node, int x,
+		int y);
+
 /**
  * Fire the events of the pointer at, or moving to, a place on the page
  *

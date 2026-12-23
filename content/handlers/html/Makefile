@@ -24,6 +24,8 @@ S_HTML := activation.c	\
 	layout_flex.c		\
 	layout_grid.c		\
 	object.c		\
+	page_selection.c	\
+	range.c			\
 	rebuild.c		\
 	redraw.c		\
 	redraw_modules/redraw-background.c	\

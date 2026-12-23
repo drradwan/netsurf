@@ -57,7 +57,9 @@
 #include "html/box_inspect.h"
 #include "html/font.h"
 #include "html/form_internal.h"
+#include "html/page_selection.h"
 #include "html/private.h"
+#include "html/range.h"
 #include "html/imagemap.h"
 #include "html/geometry.h"
 #include "html/interaction.h"
@@ -1184,6 +1186,99 @@ default_mouse_action_focus(html_content *html, browser_mouse_state mouse)
 }
 
 
+/** Which byte of a text box is at a distance from its left edge */
+static size_t text_index(html_content *html, const struct box *box, int x)
+{
+	plot_font_style_t fstyle;
+	int pixel_offset;
+	size_t idx = 0;
+
+	font_plot_style_from_css(&html->unit_len_ctx, box->style, &fstyle);
+	guit->layout->position(&fstyle, box->text, box->length, x, &idx,
+			&pixel_offset);
+	return idx;
+}
+
+
+/**
+ * Nothing is selected any more, but the place that was pressed: in the text
+ * there, or in the nearest one
+ */
+static void put_caret(html_content *html, const struct mouse_action_state *mas,
+		int x, int y)
+{
+	struct box *box = mas->text.box;
+	int dx = mas->text.x, dy;
+
+	selection_clear(html->sel, true);
+	if (box == NULL)
+		box = box_pick_text_box(html, x, y, -1, &dx, &dy);
+	html_selection_caret(html, box, box != NULL ?
+			text_index(html, box, dx) : 0);
+}
+
+
+/**
+ * What a press does to what is selected, once the page did not prevent it
+ *
+ * Its handlers may have changed the boxes and the selection.
+ */
+static void press_to_select(html_content *html, int x, int y)
+{
+	union html_selection_owner none = { .none = true };
+	struct mouse_action_state mas;
+	unsigned int start, end;
+
+	if (html->bw == NULL || html->layout == NULL ||
+			get_mouse_action_node(html, x, y, &mas) != NSERROR_OK)
+		return;
+	html_selection_settle(html);
+	if (mas.text.box != NULL) {
+		size_t idx = mas.text.box->byte_offset +
+				text_index(html, mas.text.box, mas.text.x);
+
+		/* it may begin to drag that */
+		selection_get_position(html->sel, &start, &end);
+		if (idx > start && idx <= end)
+			return;
+	}
+	put_caret(html, &mas, x, y);
+	if (html->selection_type == HTML_SELECTION_SELF)
+		html_set_selection(html, HTML_SELECTION_NONE, none, true);
+}
+
+
+/**
+ * The user begins to select: the page may prevent it (Selection API, 6.1)
+ *
+ * Its handler may change the boxes, so what is at the pointer is found anew.
+ */
+static bool may_select(html_content *html, int x, int y,
+		struct mouse_action_state *mas)
+{
+	unsigned int start, end;
+	size_t idx = mas->text.box->byte_offset +
+			text_index(html, mas->text.box, mas->text.x);
+	dom_node *text = mas->text.box->text_node;
+	bool go_on = true;
+
+	/* What is selected is dragged itself */
+	selection_get_position(html->sel, &start, &end);
+	if (idx > start && idx <= end)
+		return true;
+	if (html->selection_refused)
+		return false;
+	if (text != NULL) {
+		dom_node_ref(text);
+		go_on = fire_generic_dom_event(corestring_dom_selectstart,
+				text, true, true);
+		dom_node_unref(text);
+	}
+	return go_on && html->layout != NULL && get_mouse_action_node(html, x,
+			y, mas) == NSERROR_OK && mas->text.box != NULL;
+}
+
+
 /**
  * process mouse activity if it is not anything else
  */
@@ -1222,21 +1317,14 @@ default_mouse_action(html_content *html,
 		html_set_selection(html, HTML_SELECTION_NONE, sel_owner, true);
 	}
 
-	if (mas->text.box) {
-		int pixel_offset;
-		size_t idx;
-		plot_font_style_t fstyle;
+	if (mas->text.box != NULL && (mouse & BROWSER_MOUSE_DRAG_1) &&
+			(mouse & (BROWSER_MOUSE_MOD_1 | BROWSER_MOUSE_MOD_2))
+			== 0 && may_select(html, x, y, mas) == false)
+		return default_mouse_action_focus(html, mouse);
 
-		font_plot_style_from_css(&html->unit_len_ctx,
-					 mas->text.box->style,
-					 &fstyle);
-
-		guit->layout->position(&fstyle,
-				       mas->text.box->text,
-				       mas->text.box->length,
-				       mas->text.x,
-				       &idx,
-				       &pixel_offset);
+	/* A press is told to the page first, see press_to_select() */
+	if (mas->text.box != NULL && (mouse & BROWSER_MOUSE_PRESS_1) == 0) {
+		size_t idx = text_index(html, mas->text.box, mas->text.x);
 
 		if (selection_click(html->sel,
 				    html->bw,
@@ -1270,10 +1358,14 @@ default_mouse_action(html_content *html,
 
 			return default_mouse_action_focus(html, mouse);
 		}
-
-	} else if (mouse & BROWSER_MOUSE_PRESS_1) {
-		sel_owner.none = true;
-		selection_clear(html->sel, true);
+		/* A press in what is selected could begin to drag that; now it
+		 * did not */
+		if ((mouse & BROWSER_MOUSE_CLICK_1) &&
+				html->selection_refused == false &&
+				(mouse & (BROWSER_MOUSE_MOD_1 |
+				BROWSER_MOUSE_MOD_2)) == 0 &&
+				selection_active(html->sel))
+			put_caret(html, mas, x, y);
 	}
 
 	if (selection_active(html->sel)) {
@@ -1356,6 +1448,7 @@ mouse_action_drag_none(html_content *html,
 	dom_node *node;
 	nsurl *link_url = NULL;
 	bool within;	/* it goes to a page in this one */
+	bool selects = false;	/* a press goes to the page's text */
 
 	res = get_mouse_action_node(html, x, y, &mas);
 	if (res != NSERROR_OK) {
@@ -1420,9 +1513,11 @@ mouse_action_drag_none(html_content *html,
 		res = html_object_mouse_action(html, bw, mouse, x, y, &mas);
 
 	} else if (mas.link.url != NULL) {
+		selects = (mouse & BROWSER_MOUSE_PRESS_1) != 0;
 		res = link_mouse_action(html, bw, mouse, x, y, &mas);
 
 	} else {
+		selects = (mouse & BROWSER_MOUSE_PRESS_1) != 0;
 		res = default_mouse_action(html, bw, mouse, x, y, &mas);
 
 	}
@@ -1432,6 +1527,7 @@ mouse_action_drag_none(html_content *html,
 			nsurl_unref(link_url);
 		return res;
 	}
+	html_selection_by_user(html);
 
 	/* send status and pointer message */
 	if (mas.result.action != ACTION_NOSEND) {
@@ -1450,6 +1546,10 @@ mouse_action_drag_none(html_content *html,
 
 		html_pointer_events(html, node, mouse, x, y, within,
 				&go_on);
+		if (mouse == 0)
+			html_pointer_released(html, node, x, y);
+		if (selects && html->selection_refused == false)
+			press_to_select(html, x, y);
 		if (go_on == false && (mas.result.action == ACTION_NAVIGATE ||
 				mas.result.action == ACTION_JS))
 			mas.result.action = ACTION_NONE;
@@ -1521,6 +1621,26 @@ mouse_action_drag_none(html_content *html,
 }
 
 
+/** The page hears of the pointer while the user selects, once that is done */
+static void tell_of_drag(html_content *html, browser_mouse_state mouse,
+		int x, int y)
+{
+	struct mouse_action_state mas;
+	dom_node *node;
+	bool follow;
+
+	if (html->layout == NULL || get_mouse_action_node(html, x, y, &mas) !=
+			NSERROR_OK)
+		return;
+	node = dom_node_ref(mas.node);
+	html_pointer_events(html, node, 0, x, y, goes_within(&mas, 0),
+			&follow);
+	if (mouse == 0)
+		html_pointer_released(html, node, x, y);
+	dom_node_unref(node);
+}
+
+
 /* exported interface documented in html/interaction.h */
 nserror html_mouse_track(struct content *c,
 			 struct browser_window *bw,
@@ -1546,10 +1666,14 @@ html_mouse_action(struct content *c,
 		return mouse_action_select_menu(html, bw, mouse, x, y);
 	}
 
+	html_selection_settle(html);
+
 	/* handle content drag */
 	switch (html->drag_type) {
 	case HTML_DRAG_SELECTION:
 		res = mouse_action_drag_selection(html, bw, mouse, x, y);
+		html_selection_by_user(html);
+		tell_of_drag(html, mouse, x, y);
 		break;
 
 	case HTML_DRAG_SCROLLBAR:
@@ -1557,6 +1681,10 @@ html_mouse_action(struct content *c,
 		break;
 
 	case HTML_DRAG_TEXTAREA_SELECTION:
+		res = mouse_action_drag_textarea(html, bw, mouse, x, y);
+		tell_of_drag(html, mouse, x, y);
+		break;
+
 	case HTML_DRAG_TEXTAREA_SCROLLBAR:
 		res = mouse_action_drag_textarea(html, bw, mouse, x, y);
 		break;
@@ -1584,6 +1712,24 @@ html_mouse_action(struct content *c,
 
 
 static bool html_keypress_default(html_content *html, uint32_t key);
+
+/** Select the whole page, unless that prevents it */
+static void select_all(html_content *html)
+{
+	dom_node *root;
+	bool go_on;
+
+	if (html->layout == NULL)
+		return;
+	root = dom_node_ref(html->layout->node);
+	go_on = fire_generic_dom_event(corestring_dom_selectstart, root, true,
+			true);
+	dom_node_unref(root);
+	if (go_on && html_update_layout(html)) {
+		selection_select_all(html->sel);
+		html_selection_by_user(html);
+	}
+}
 
 /**
  * Handle keypresses.
@@ -1665,6 +1811,8 @@ static bool html_keypress_default(html_content *html, uint32_t key)
 	char *before;
 	bool handled;
 
+	html_selection_settle(html);
+
 	switch (html->focus_type) {
 	case HTML_FOCUS_CONTENT:
 		return content_keypress(html->focus_owner.content->object, key);
@@ -1701,15 +1849,18 @@ static bool html_keypress_default(html_content *html, uint32_t key)
 
 	case NS_KEY_CLEAR_SELECTION:
 		selection_clear(sel, true);
+		html_selection_by_user(html);
 		return true;
 
 	case NS_KEY_SELECT_ALL:
-		selection_select_all(sel);
+		select_all(html);
 		return true;
 
 	case NS_KEY_ESCAPE:
 		/* if there's no selection, leave Escape for the caller */
-		return selection_clear(sel, true);
+		handled = selection_clear(sel, true);
+		html_selection_by_user(html);
+		return handled;
 	}
 
 	return false;
@@ -1925,6 +2076,10 @@ void html_set_selection(html_content *html, html_selection_type selection_type,
 			if (same_type)
 				break;
 			selection_clear(html->sel, true);
+			html_selection_left(html, selection_type ==
+					HTML_SELECTION_TEXTAREA ?
+					selection_owner.textarea->gadget->node :
+					NULL);
 			break;
 		case HTML_SELECTION_TEXTAREA:
 			if (same_type && html->selection_owner.textarea ==

@@ -406,6 +406,15 @@ struct box {
 	struct dom_node *text_parent;
 
 	/**
+	 * The text node a text is from, or NULL, and the byte of its data that
+	 * the first one of text was made from. Of what the ends of lines cut
+	 * off (CLONE) that is the one of the box it was cut off, see
+	 * html/textselection.c.
+	 */
+	struct dom_node *text_node;
+	size_t text_from;
+
+	/**
 	 * Link, or NULL.
 	 */
 	struct nsurl *href;

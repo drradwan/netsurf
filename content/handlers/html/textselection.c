@@ -34,9 +34,338 @@
 #include "html/box.h"
 #include "html/box_inspect.h"
 #include "html/font.h"
+#include "html/range.h"
 #include "html/textselection.h"
 
 #define SPACE_LEN(b) ((b->space == 0) ? 0 : 1)
+
+/* ── The texts of the document and their boxes ─────────────────────────── */
+
+/*
+ * A run is what a text node has in the boxes without a break by it: a box that
+ * was made from the node and those after it that the ends of lines cut off
+ * (CLONE). The text of all of them is one string, with a byte in the page's
+ * text (byte_offset) for each of its own, the space at its end included.
+ *
+ * box->text_from is where in the node's data that string begins. From there on
+ * both have the same, but for white space: the string has one space for all of
+ * it that comes together, unless the style keeps it.
+ */
+
+static bool is_space(char c)
+{
+	return c == ' ' || c == '\n' || c == '\r' || c == '\t';
+}
+
+static bool keeps_spaces(const struct box *box)
+{
+	uint8_t white_space = css_computed_white_space(box->style);
+
+	return white_space != CSS_WHITE_SPACE_NORMAL &&
+			white_space != CSS_WHITE_SPACE_NOWRAP;
+}
+
+static const struct box *run_of(const struct box *box)
+{
+	while ((box->flags & CLONE) && box->prev != NULL)
+		box = box->prev;
+	return box;
+}
+
+/** How long the string of a run is, with the space after it */
+static size_t run_length(const struct box *run)
+{
+	const struct box *last = run;
+
+	while (last->next != NULL && (last->next->flags & CLONE))
+		last = last->next;
+	return last->byte_offset + last->length + SPACE_LEN(last) -
+			run->byte_offset;
+}
+
+/**
+ * Go along a run and the data of its node, until n of the one or limit of the
+ * other is reached
+ *
+ * \param n  updated with how far it went
+ * \return how far that is in the data
+ */
+static size_t go_along(const struct box *run, dom_string *data, size_t *n,
+		size_t limit)
+{
+	const char *text = dom_string_data(data);
+	const size_t length = dom_string_byte_length(data);
+	const bool all = keeps_spaces(run);
+	size_t i, at = run->text_from;
+
+	limit = min(limit, length);
+	for (i = 0; i < *n && at < limit; i++) {
+		if (all || is_space(text[at]) == false)
+			at++;
+		else
+			while (at < length && is_space(text[at]))
+				at++;
+	}
+	*n = i;
+	return min(at, length);
+}
+
+/** Where in its node's data a byte of a box is */
+static size_t run_to_data(const struct box *box, size_t offset,
+		dom_string *data)
+{
+	const struct box *run = run_of(box);
+	size_t n = box->byte_offset - run->byte_offset + offset;
+
+	return go_along(run, data, &n, SIZE_MAX);
+}
+
+/** The units (UTF-16) up to a byte of a text */
+static uint32_t units_of_bytes(dom_string *data, size_t bytes)
+{
+	const char *text = dom_string_data(data);
+	uint32_t units = 0;
+	size_t i;
+
+	for (i = 0; i < bytes; i++) {
+		uint8_t c = text[i];
+
+		if ((c & 0xc0) != 0x80)
+			units += c >= 0xf0 ? 2 : 1;
+	}
+	return units;
+}
+
+/** And back, up to the end of the text */
+static size_t bytes_of_units(dom_string *data, uint32_t units)
+{
+	const char *text = dom_string_data(data);
+	const size_t length = dom_string_byte_length(data);
+	uint32_t n = 0;
+	size_t i;
+
+	for (i = 0; i < length; i++) {
+		uint8_t c = text[i];
+
+		if ((c & 0xc0) == 0x80)
+			continue;
+		if (n >= units)
+			break;
+		n += c >= 0xf0 ? 2 : 1;
+	}
+	return i;
+}
+
+/** Call a function for each box with text of the document, in order, until it
+ * returns false */
+static bool each_text(struct box *box, bool (*fn)(struct box *, void *),
+		void *pw)
+{
+	struct box *child;
+
+	if (box->text_node != NULL && box->text != NULL && box->style != NULL &&
+			fn(box, pw) == false)
+		return false;
+	for (child = box->children; child != NULL; child = child->next)
+		if (each_text(child, fn, pw) == false)
+			return false;
+	return true;
+}
+
+/* exported interface documented in html/textselection.h */
+bool html_textselection_point_in(const struct box *box, size_t offset,
+		struct html_point *point)
+{
+	dom_string *data = NULL;
+
+	if (box->text_node == NULL || dom_characterdata_get_data(
+			box->text_node, &data) != DOM_NO_ERR || data == NULL)
+		return false;
+	point->node = box->text_node;
+	point->offset = units_of_bytes(data, run_to_data(box, offset, data));
+	dom_string_unref(data);
+	return true;
+}
+
+struct search {
+	unsigned int idx;
+	bool is_start;
+	struct box *found;
+};
+
+static bool search_box(struct box *box, void *pw)
+{
+	struct search *s = pw;
+
+	if (s->is_start) {
+		/* the first that has something after it, else the last */
+		s->found = box;
+		return box->byte_offset + box->length + SPACE_LEN(box) <=
+				s->idx;
+	}
+	/* the last that has something before it, else the first */
+	if (s->found != NULL && box->byte_offset >= s->idx)
+		return false;
+	s->found = box;
+	return true;
+}
+
+/* exported interface documented in html/textselection.h */
+bool html_textselection_point(struct html_content *c, unsigned int idx,
+		bool is_start, struct html_point *point)
+{
+	struct search s = { idx, is_start, NULL };
+	size_t offset = 0;
+
+	if (c->layout == NULL)
+		return false;
+	each_text(c->layout, search_box, &s);
+	if (s.found == NULL)
+		return false;
+	if (idx > s.found->byte_offset)
+		offset = min(idx - s.found->byte_offset,
+				s.found->length + SPACE_LEN(s.found));
+	return html_textselection_point_in(s.found, offset, point);
+}
+
+struct runs {
+	const struct box **list;
+	size_t n, size;
+};
+
+static bool add_run(struct box *box, void *pw)
+{
+	struct runs *runs = pw;
+
+	if (box->flags & CLONE)
+		return true;
+	if (runs->n == runs->size) {
+		size_t size = runs->size != 0 ? 2 * runs->size : 256;
+		const struct box **list = realloc(runs->list,
+				size * sizeof(*list));
+
+		if (list == NULL)
+			return false;
+		runs->list = list;
+		runs->size = size;
+	}
+	runs->list[runs->n++] = box;
+	return true;
+}
+
+/** How many of the runs begin before a place or at it; they are in order */
+static size_t runs_before(const struct runs *runs, struct html_point p,
+		size_t bytes)
+{
+	size_t low = 0, high = runs->n;
+
+	while (low < high) {
+		const size_t middle = low + (high - low) / 2;
+		const struct box *run = runs->list[middle];
+		struct html_point begin = { run->text_node, 0 };
+
+		if (run->text_node == p.node ? run->text_from <= bytes :
+				html_point_compare(begin, p, true) == -1)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+	return low;
+}
+
+/** Where in the page's text a place in the document is */
+static unsigned int find_point(const struct runs *runs, struct html_point p,
+		bool is_start)
+{
+	dom_string *data = NULL;
+	dom_node_type type;
+	const struct box *run;
+	unsigned int idx;
+	size_t n, bytes = 0;
+
+	if (dom_node_get_node_type(p.node, &type) == DOM_NO_ERR &&
+			type == DOM_TEXT_NODE)
+		dom_characterdata_get_data(p.node, &data);
+	if (data != NULL)
+		bytes = bytes_of_units(data, p.offset);
+
+	n = runs_before(runs, p, bytes);
+	run = n != 0 ? runs->list[n - 1] : NULL;
+	if (run == NULL) {
+		idx = runs->list[0]->byte_offset;
+	} else if (data != NULL && run->text_node == p.node) {
+		size_t length = run_length(run);
+
+		go_along(run, data, &length, bytes);
+		idx = run->byte_offset + length;
+	} else if (is_start && n < runs->n) {
+		idx = runs->list[n]->byte_offset;
+	} else {
+		idx = run->byte_offset + run_length(run);
+	}
+	if (data != NULL)
+		dom_string_unref(data);
+	return idx;
+}
+
+/* exported interface documented in html/textselection.h */
+bool html_textselection_find(struct html_content *c, struct html_point start,
+		struct html_point end, unsigned int *start_idx,
+		unsigned int *end_idx)
+{
+	struct html_point page = { (dom_node *) c->document, 0 };
+	struct runs runs = { NULL, 0, 0 };
+
+	if (c->layout == NULL || html_point_compare(page, start, true) ==
+			HTML_POINT_UNRELATED)
+		return false;
+	each_text(c->layout, add_run, &runs);
+	if (runs.n == 0) {
+		free(runs.list);
+		return false;
+	}
+	*start_idx = find_point(&runs, start, true);
+	*end_idx = max(*start_idx, find_point(&runs, end, false));
+	free(runs.list);
+	return true;
+}
+
+struct parts {
+	unsigned int start, end;
+	void (*fn)(struct box *box, size_t from, size_t to, void *pw);
+	void *pw;
+};
+
+static bool tell_part(struct box *box, void *pw)
+{
+	const struct parts *p = pw;
+	const unsigned int begin = box->byte_offset;
+	const unsigned int end = begin + box->length;
+
+	if (p->start == p->end ? p->start >= begin && p->start <= end :
+			p->start < end && p->end > begin) {
+		p->fn(box, max(p->start, begin) - begin,
+				min(p->end, end) - begin, p->pw);
+		return p->start != p->end;	/* a caret is in one */
+	}
+	return begin < p->end || p->start == p->end;
+}
+
+/* exported interface documented in html/textselection.h */
+void html_textselection_parts(struct html_content *c, struct html_point start,
+		struct html_point end,
+		void (*fn)(struct box *box, size_t from, size_t to, void *pw),
+		void *pw)
+{
+	struct parts p = { 0, 0, fn, pw };
+	const bool collapsed = start.node == end.node &&
+			start.offset == end.offset;
+
+	if (html_textselection_find(c, start, end, &p.start, &p.end) &&
+			(p.start != p.end || collapsed))
+		each_text(c->layout, tell_part, &p);
+}
+
 
 struct rdw_info {
 	bool inited;
@@ -245,6 +574,7 @@ coords_from_range(struct box *box,
  * \param whitespace_text    whitespace to place before text for formatting
  *                            may be NULL
  * \param whitespace_length  length of whitespace_text
+ * \param with_space   whether the space after the box is selected
  * \return NSERROR_OK iff successful and traversal should continue else error code
  */
 static nserror
@@ -254,7 +584,8 @@ selection_copy_box(const char *text,
 		   const css_unit_ctx *unit_len_ctx,
 		   struct selection_string *handle,
 		   const char *whitespace_text,
-		   size_t whitespace_length)
+		   size_t whitespace_length,
+		   bool with_space)
 {
 	bool add_space = false;
 	plot_font_style_t style;
@@ -274,7 +605,7 @@ selection_copy_box(const char *text,
 
 	if (box != NULL) {
 		/* HTML */
-		add_space = (box->space != 0);
+		add_space = with_space && (box->space != 0);
 
 		if (box->style != NULL) {
 			/* Override default font style */
@@ -308,6 +639,7 @@ selection_copy_box(const char *text,
  * \param before     type of whitespace to place before next encountered text
  * \param first      whether this is the first box with text
  * \param do_marker  whether deal enter any marker box
+ * \param of_document  only what is a text of the document, as that has it
  * \return NSERROR_OK on sucess else error code
  */
 static nserror
@@ -318,7 +650,8 @@ selection_copy(struct box *box,
 	       struct selection_string *selstr,
 	       save_text_whitespace *before,
 	       bool *first,
-	       bool do_marker)
+	       bool do_marker,
+	       bool of_document)
 {
 	nserror res;
 	struct box *child;
@@ -346,7 +679,8 @@ selection_copy(struct box *box,
 				     selstr,
 				     before,
 				     first,
-				     true);
+				     true,
+				     of_document);
 		if (res != NSERROR_OK) {
 			return res;
 		}
@@ -379,14 +713,38 @@ selection_copy(struct box *box,
 		unsigned start_off;
 		unsigned end_off;
 
-		if (selected_part(box, start_idx, end_idx, &start_off, &end_off)) {
-			res = selection_copy_box(box->text + start_off,
-						 min(box->length, end_off) - start_off,
+		if ((of_document == false || box->text_node != NULL ||
+				box->text == NULL) &&
+				selected_part(box, start_idx, end_idx,
+					&start_off, &end_off)) {
+			const size_t from = min(box->length, start_off);
+			const size_t length = min(box->length, end_off) - from;
+			const char *text = box->text + from;
+			dom_string *data = NULL;
+
+			/* the box has spaces for tabs */
+			if (of_document && box->text_node != NULL &&
+					keeps_spaces(box) &&
+					css_computed_text_transform(box->style)
+					== CSS_TEXT_TRANSFORM_NONE)
+				dom_characterdata_get_data(box->text_node,
+						&data);
+			if (data != NULL) {
+				size_t at = run_to_data(box, from, data);
+
+				if (at + length <= dom_string_byte_length(data))
+					text = dom_string_data(data) + at;
+			}
+			res = selection_copy_box(text,
+						 length,
 						 box,
 						 unit_len_ctx,
 						 selstr,
 						 whitespace_text,
-						 whitespace_length);
+						 whitespace_length,
+						 end_off > box->length);
+			if (data != NULL)
+				dom_string_unref(data);
 			if (res != NSERROR_OK) {
 				return res;
 			}
@@ -421,7 +779,8 @@ selection_copy(struct box *box,
 					     selstr,
 					     before,
 					     first,
-					     false);
+					     false,
+					     of_document);
 			if (res != NSERROR_OK) {
 				return res;
 			}
@@ -454,6 +813,9 @@ static unsigned selection_label_subtree(struct box *box, unsigned idx)
 
 	if (box->text) {
 		idx += box->length + SPACE_LEN(box);
+	} else {
+		/* the space after an image, or the end of an inline element */
+		idx += SPACE_LEN(box);
 	}
 
 	while (child) {
@@ -524,7 +886,35 @@ html_textselection_copy(struct content *c,
 			      selstr,
 			      &before,
 			      &first,
+			      false,
 			      false);
+}
+
+
+/* exported interface documented in html/textselection.h */
+nserror
+html_textselection_copy_document(struct content *c,
+				 unsigned start_idx,
+				 unsigned end_idx,
+				 struct selection_string *selstr)
+{
+	html_content *html = (html_content *)c;
+	save_text_whitespace before = WHITESPACE_NONE;
+	bool first = true;
+
+	if (html->layout == NULL) {
+		return NSERROR_INVALID;
+	}
+
+	return selection_copy(html->layout,
+			      &html->unit_len_ctx,
+			      start_idx,
+			      end_idx,
+			      selstr,
+			      &before,
+			      &first,
+			      false,
+			      true);
 }
 
 

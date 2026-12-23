@@ -307,6 +307,21 @@ typedef struct html_content {
 
 	/** HTML content's own text selection object */
 	struct selection *sel;
+	/** What is selected, as script has it, or NULL; see
+	 * html/page_selection.h */
+	struct html_range *selection_range;
+	/** Where the user went, if that is in a shadow tree, whose nodes
+	 * selection_range has not; else NULL */
+	struct html_range *selection_within;
+	bool selection_backwards;	/**< The user went from its end */
+	bool selection_to_show;		/**< sel is yet to be made as that */
+	bool selection_showing;		/**< It is being */
+	bool selection_to_tell;		/**< The page is yet to be told */
+	bool selection_hidden;		/**< That of another page shows */
+	bool selection_refused;		/**< It prevented the last press */
+	/** The pointer is moved with the button pressed, or was until now */
+	bool pointer_dragged;
+	unsigned int selection_seen[2];	/**< What sel was last */
 
 	/**
 	 * Open core-handled form SELECT menu, or NULL if none

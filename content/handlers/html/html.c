@@ -85,6 +85,7 @@
 #include "html/layout.h"
 #include "html/geometry.h"
 #include "html/rebuild.h"
+#include "html/page_selection.h"
 #include "html/textselection.h"
 
 #define CHUNK 4096
@@ -1351,6 +1352,7 @@ void html_lay_out(html_content *htmlc, int width, int height)
 
 	htmlc->reflowing = false;
 	htmlc->layout_wanted = false;
+	html_selection_laid_out(htmlc);
 	if (htmlc->jsthread != NULL)
 		js_layout_changed(htmlc->jsthread);
 }
@@ -1603,6 +1605,7 @@ static void html_destroy(struct content *c)
 	guit->misc->schedule(-1, fire_resize, html);
 	guit->misc->schedule(-1, fire_load, html);
 
+	html_selection_free(html);
 	selection_destroy(html->sel);
 
 	/* Destroy forms */
@@ -1763,6 +1766,7 @@ static nserror html_close(struct content *c)
 	nserror ret = NSERROR_OK;
 
 	selection_clear(htmlc->sel, false);
+	html_selection_free(htmlc);
 
 	/* clear the html content reference to the browser window */
 	htmlc->bw = NULL;
@@ -1799,6 +1803,7 @@ static void html_clear_selection(struct content *c)
 	case HTML_SELECTION_SELF:
 		assert(html->selection_owner.none == false);
 		selection_clear(html->sel, true);
+		html_selection_hide(html);
 		break;
 	case HTML_SELECTION_CONTENT:
 		content_clear_selection(html->selection_owner.content->object);
@@ -1821,6 +1826,7 @@ static char *html_get_selection(struct content *c)
 {
 	html_content *html = (html_content *) c;
 
+	html_selection_settle(html);
 	switch (html->selection_type) {
 	case HTML_SELECTION_TEXTAREA:
 		return textarea_get_selection(html->selection_owner.textarea->

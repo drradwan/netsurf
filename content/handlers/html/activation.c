@@ -496,23 +496,39 @@ static void fire_crossing(dom_node *node, dom_node *other, dom_string *type,
 		dom_node_unref(n);
 }
 
+/** clientX and clientY are within the window */
+static void to_client(html_content *html, int *x, int *y)
+{
+	int sx = 0, sy = 0;
+
+	if (html->bw != NULL && html->bw->window != NULL &&
+			guit->window->get_scroll(html->bw->window, &sx, &sy)) {
+		*x -= sx;
+		*y -= sy;
+	}
+}
+
+/* exported interface documented in html/activation.h */
+void html_pointer_released(html_content *html, dom_node *node, int x, int y)
+{
+	if (html->pointer_dragged == false)
+		return;
+	html->pointer_dragged = false;
+	to_client(html, &x, &y);
+	fire_mouse(node, corestring_dom_mouseup, true, true, 1, x, y, NULL);
+}
+
 /* exported interface documented in html/activation.h */
 void html_pointer_events(html_content *html, dom_node *node,
 		unsigned int mouse, int x, int y, bool within, bool *follow)
 {
 	dom_node *from = html->pointer_node;
-	int sx = 0, sy = 0;
 
 	*follow = true;
 	if (node == NULL)
 		return;
 
-	/* clientX and clientY are within the window */
-	if (html->bw != NULL && html->bw->window != NULL &&
-			guit->window->get_scroll(html->bw->window, &sx, &sy)) {
-		x -= sx;
-		y -= sy;
-	}
+	to_client(html, &x, &y);
 
 	dom_node_ref(node);
 	if (node != from) {
@@ -540,9 +556,16 @@ void html_pointer_events(html_content *html, dom_node *node,
 				x, y, NULL);
 	}
 
-	if ((mouse & BROWSER_MOUSE_PRESS_1) && fire_mouse(node,
-			corestring_dom_mousedown, true, true, 1, x, y, NULL))
-		focus_by_pointer(html, node);
+	if (mouse & BROWSER_MOUSE_PRESS_1) {
+		html->selection_refused = fire_mouse(node,
+				corestring_dom_mousedown, true, true, 1, x, y,
+				NULL) == false;
+		if (html->selection_refused == false)
+			focus_by_pointer(html, node);
+	}
+
+	if (mouse & BROWSER_MOUSE_DRAG_1)
+		html->pointer_dragged = true;	/* so no click will come */
 
 	if (mouse & BROWSER_MOUSE_CLICK_1) {
 		dom_document *doc = NULL;

@@ -216,7 +216,7 @@ static void box_textarea_callback(void *data, struct textarea_msg *msg)
 			html_set_selection(html, HTML_SELECTION_TEXTAREA,
 					sel_owner,
 					msg->data.selection.read_only);
-		} else {
+		} else if (html->selection_type != HTML_SELECTION_SELF) {
 			/* The textarea now has no selection */
 			union html_selection_owner sel_owner;
 			sel_owner.none = true;

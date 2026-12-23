@@ -46,6 +46,7 @@
 #include "html/box_construct.h"
 #include "html/form_internal.h"
 #include "html/dom_event.h"
+#include "html/range.h"
 #include "html/rebuild.h"
 #include "html/image_events.h"
 #include "html/image_source.h"
@@ -622,6 +623,10 @@ static void tell_of_child(html_content *htmlc, struct dom_event *evt,
 				.added = inserted
 			};
 
+			if (inserted)
+				html_ranges_child_added(parent, m.child);
+			else
+				html_ranges_child_going(parent, m.child);
 			tell_script(htmlc, &m);
 			html_child_changed(htmlc, parent, (dom_node *) node,
 					inserted);
@@ -860,6 +865,7 @@ dom_default_action_DOMCharacterDataModified_cb(struct dom_event *evt, void *pw)
 		};
 
 		dom_mutation_event_get_prev_value(evt, &m.old);
+		html_ranges_data_changing(m.target, m.old);
 		tell_script(pw, &m);
 		if (m.old != NULL)
 			dom_string_unref(m.old);
@@ -941,6 +947,8 @@ bool html_wants_mutation(dom_mutation_what what, struct dom_node *target,
 	if (dom_node_get_node_type(target, &type) != DOM_NO_ERR)
 		return true;
 	if (htmlc->jsthread != NULL && js_observes_changes(htmlc->jsthread))
+		return true;
+	if (html_ranges_want_mutation(what, target, NULL))
 		return true;
 
 	switch (what) {

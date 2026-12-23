@@ -1127,7 +1127,10 @@ static bool construct_text(struct box_construct_ctx *ctx,
 			CSS_WHITE_SPACE_NOWRAP) {
 		char *text;
 
+		size_t begins;	/* after the space it begins with */
+
 		text = squash_whitespace(dom_string_data(content));
+		begins = strspn(dom_string_data(content), " \n\r\t");
 
 		dom_string_unref(content);
 
@@ -1179,6 +1182,8 @@ static bool construct_text(struct box_construct_ctx *ctx,
 		box->type = BOX_TEXT;
 		if (props.boxless != NULL)
 			box->text_parent = dom_node_ref(props.boxless);
+		box->text_node = dom_node_ref(ctx->n);
+		box->text_from = begins;
 
 		box->text = talloc_strdup(ctx->content->bctx, text);
 		free(text);
@@ -1301,6 +1306,8 @@ static bool construct_text(struct box_construct_ctx *ctx,
 			box->type = BOX_TEXT;
 			if (props.boxless != NULL)
 				box->text_parent = dom_node_ref(props.boxless);
+			box->text_node = dom_node_ref(ctx->n);
+			box->text_from = current - text;
 
 			box->text = talloc_strdup(ctx->content->bctx, current);
 			if (box->text == NULL) {

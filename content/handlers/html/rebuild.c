@@ -34,11 +34,13 @@
 #include "desktop/browser_private.h"
 #include "desktop/gui_internal.h"
 #include "desktop/scrollbar.h"
+#include "desktop/selection.h"
 #include "desktop/textarea.h"
 
 #include "javascript/js.h"
 
 #include "html/html.h"
+#include "html/page_selection.h"
 #include "html/private.h"
 #include "html/activation.h"
 #include "html/box.h"
@@ -2098,6 +2100,8 @@ static void check_rebuild(html_content *c)
 	hand_down(c);
 	html_object_show_kept(c);
 	lay_out_afresh(c);
+	selection_reinit(c->sel);	/* they are other boxes */
+	html_selection_laid_out(c);
 	want = describe_layout(c);
 	if (had != NULL && want != NULL) {
 		for (i = 0; had[i] == want[i] && had[i] != '\0'; i++) {
@@ -2251,11 +2255,15 @@ static nserror reflow(html_content *c)
 		c->focus_type = HTML_FOCUS_SELF;
 		c->focus_owner.self = true;
 	}
-	if (c->selection_type != HTML_SELECTION_NONE) {
+	/* What is selected in the page itself is found again when it is laid
+	 * out, and the user goes on selecting */
+	if (c->selection_type != HTML_SELECTION_NONE &&
+			c->selection_type != HTML_SELECTION_SELF) {
 		c->selection_type = HTML_SELECTION_NONE;
 		c->selection_owner.none = true;
 	}
-	if (c->drag_type != HTML_DRAG_NONE) {
+	if (c->drag_type != HTML_DRAG_NONE &&
+			c->drag_type != HTML_DRAG_SELECTION) {
 		c->drag_type = HTML_DRAG_NONE;
 		c->drag_owner.no_owner = true;
 	}

@@ -70,6 +70,8 @@ static int box_talloc_destructor(struct box *b)
 	}
 	if (b->text_parent != NULL)
 		dom_node_unref(b->text_parent);
+	if (b->text_node != NULL)
+		dom_node_unref(b->text_node);
 
 	if (b->scroll_x != NULL) {
 		data = scrollbar_get_data(b->scroll_x);
@@ -156,6 +158,8 @@ box_create(css_select_results *styles,
 	box->iframe = NULL;
 	box->node = NULL;
 	box->text_parent = NULL;
+	box->text_node = NULL;
+	box->text_from = 0;
 	box->scroll_to_x = box->scroll_to_y = 0;
 	box->inner = NULL;
 

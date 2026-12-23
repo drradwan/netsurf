@@ -24,6 +24,7 @@
 #define NETSURF_DESKTOP_SELECTION_H_
 
 #include <stdbool.h>
+#include "utils/errors.h"
 #include "netsurf/mouse.h"
 
 struct box;
@@ -163,6 +164,15 @@ bool selection_copy_to_clipboard(struct selection *s);
  * \return string of selected text, or NULL.  Ownership passed to caller.
  */
 char *selection_get_copy(struct selection *s);
+
+/** The text between two offsets, by a function that copies it; to be freed */
+char *selection_text_between(struct content *c, unsigned start, unsigned end,
+		nserror (*copy)(struct content *c, unsigned start_idx,
+			unsigned end_idx, struct selection_string *selstr));
+
+/** Its offsets, which are the same if nothing is selected */
+void selection_get_position(const struct selection *s, unsigned *start,
+		unsigned *end);
 
 
 /**
