@@ -1748,6 +1748,8 @@ static css_error style_counts_siblings(void *pw, void *node,
 {
 	if (after)
 		html_note_counted_after(node);
+	else
+		html_note_counted_before(node);
 	return node_count_siblings(pw, node, same_name, after, count);
 }
 

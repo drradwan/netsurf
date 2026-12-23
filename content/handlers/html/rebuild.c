@@ -84,6 +84,7 @@ struct node_style {
 	uint32_t generation;		/**< Of the stylesheets */
 	bool outdated;			/**< To be selected again */
 	bool outdated_below;		/**< And so for all below it */
+	bool counted_before;		/**< A rule counted what is before it */
 	bool counted_after;		/**< A rule counted what follows it */
 	bool asked_last;		/**< A rule looked if any does */
 	bool asked_last_of_type;	/**< Or any of its name */
@@ -674,6 +675,15 @@ void html_note_counted_after(dom_node *n)
 
 	if (ns != NULL)
 		ns->counted_after = true;
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_note_counted_before(dom_node *n)
+{
+	struct node_style *ns = node_style(n, true);
+
+	if (ns != NULL)
+		ns->counted_before = true;
 }
 
 /* exported interface documented in html/rebuild.h */
@@ -1298,11 +1308,20 @@ void html_child_changed(html_content *c, dom_node *parent, dom_node *child,
 		if (beside && order_matters) {
 			/* e.g. ":nth-last-child(2) + p" before the child */
 			outdate_children(parent);
-		} else if (order_matters) {
+		} else {
 			n = step_next(dom_node_ref(child));
 			while (n != NULL) {
-				if (is_element(n))
+				struct node_style *ns = is_element(n) ?
+						node_style(n, false) : NULL;
+
+				/* A rule of its own shadow root can ask too,
+				 * which those of this tree know nothing of */
+				if (ns != NULL && (order_matters ||
+						ns->counted_before)) {
 					outdate(n, true);
+					if (order_matters == false)
+						note_change(c, n, CHANGED_STYLE);
+				}
 				n = step_next(n);
 			}
 		}
