@@ -2069,10 +2069,13 @@ static void fetch_curl_done(struct curl_fetch_info *f, CURLcode result)
 		} else {
 			finished = true;
 		}
-	} else if (result == CURLE_PARTIAL_FILE) {
+	} else if (result == CURLE_PARTIAL_FILE &&
+			fetch_is_verifiable(f->fetch_handle)) {
 		/* CURLE_PARTIAL_FILE occurs if the received body of a
 		 * response is smaller than that specified in the
-		 * Content-Length header.
+		 * Content-Length header. What the user asked for shows as far
+		 * as it came; for what a page asks for that is an error, as
+		 * when the connection is reset: half a script is none.
 		 */
 		if (!f->had_headers && fetch_curl_process_headers(f))
 			; /* redirect with partial body, or similar */

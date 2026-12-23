@@ -1230,12 +1230,13 @@ static bool llcache_object_is_fresh(const llcache_object *object)
 	 *   unvalidated.
 	 *
 	 * - it has remaining lifetime or still being fetched, as far as
-	 *   its users know.
+	 *   its users know, but for one that asks as it is told.
 	 */
 	return ((cd->no_cache == LLCACHE_VALIDATE_FRESH) &&
 		((remaining_lifetime > 0) ||
 		 (object->fetch.state != LLCACHE_FETCH_COMPLETE) ||
-		 llcache_object_is_awaited(object) ||
+		 (llcache_object_is_awaited(object) &&
+		  object != llcache->telling) ||
 		 llcache_object_is_news(object)));
 }
 
