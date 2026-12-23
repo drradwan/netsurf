@@ -75,11 +75,38 @@ bool box_in_fixed(const struct box *box);
 void box_bounds(struct box *box, struct rect *r);
 
 
+/** Whether a box is painted after what is in the flow around it, in a layer
+ * (CSS 2.1 Appendix E) */
+bool box_makes_layer(const struct box *box);
+
+/** Whether that is at the window, and painted by the root */
+bool box_is_at_window(const struct box *box);
+
+/** The z-index of a box that makes a layer */
+int32_t box_layer_z(const struct box *box);
+
+/** Whether a pointer can hit a box, by its style */
+bool box_can_be_hit(const struct box *box);
+
+/**
+ * Find the layer on top of what a pointer can hit at a point
+ *
+ * \param root    Of all boxes
+ * \param sx, sy  How far the page is scrolled
+ * \param x, y    The point, in global document coordinates; updated with where
+ *                it is in the layout, which has fixed boxes where they are
+ *                when the page is not scrolled
+ * \return the box that makes it, for box_at_point()
+ */
+const struct box *box_layer_at_point(const css_unit_ctx *unit_len_ctx,
+		struct box *root, int sx, int sy, int *x, int *y);
+
 /**
  * Find the boxes at a point.
  *
  * \param  unit_len_ctx  CSS length conversion context for document.
  * \param  box      box to search children of
+ * \param  layer    only those in this layer or around it, or NULL for all
  * \param  x        point to find, in global document coordinates
  * \param  y        point to find, in global document coordinates
  * \param  box_x    position of box, in global document coordinates, updated
@@ -93,13 +120,15 @@ void box_bounds(struct box *box, struct rect *r);
  * \code
  *	struct box *box = top_of_document_to_search;
  *	int box_x = 0, box_y = 0;
+ *	const struct box *layer = box_layer_at_point(unit_len_ctx, box,
+ *			scrolled_x, scrolled_y, &x, &y);
  *
- *	while ((box = box_at_point(unit_len_ctx, box, x, y, &box_x, &box_y))) {
+ *	while ((box = box_at_point(unit_len_ctx, box, layer, x, y, &box_x, &box_y))) {
  *		// process box
  *	}
  * \endcode
  */
-struct box *box_at_point(const css_unit_ctx *unit_len_ctx, struct box *box, const int x, const int y, int *box_x, int *box_y);
+struct box *box_at_point(const css_unit_ctx *unit_len_ctx, struct box *box, const struct box *layer, const int x, const int y, int *box_x, int *box_y);
 
 
 /**

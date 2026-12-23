@@ -948,6 +948,7 @@ static dom_node *element_of(const struct box *box)
 /* exported interface documented in html/geometry.h */
 dom_node *html_element_at(html_content *c, int x, int y)
 {
+	const struct box *layer;
 	struct box *box;
 	int width, height, sx, sy, box_x = 0, box_y = 0;
 	dom_node *found;
@@ -959,13 +960,15 @@ dom_node *html_element_at(html_content *c, int x, int y)
 		return NULL;
 	html_window_scrolled(c, &sx, &sy);
 
+	x += sx;
+	y += sy;
+	layer = box_layer_at_point(&c->unit_len_ctx, c->layout, sx, sy, &x, &y);
 	found = c->layout->node;
 	for (box = c->layout; box != NULL; box = box_at_point(&c->unit_len_ctx,
-			box, x + sx, y + sy, &box_x, &box_y)) {
+			box, layer, x, y, &box_x, &box_y)) {
 		dom_node *n;
 
-		if (box->style != NULL && css_computed_visibility(
-				box->style) != CSS_VISIBILITY_VISIBLE)
+		if (box_can_be_hit(box) == false)
 			continue;
 		n = element_of(box);
 		if (n != NULL)

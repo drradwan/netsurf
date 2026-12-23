@@ -684,9 +684,15 @@ get_mouse_action_node(html_content *html,
 		      int x, int y,
 		      struct mouse_action_state *man)
 {
+	const struct box *layer;
 	struct box *box;
 	int box_x = 0;
 	int box_y = 0;
+	int sx, sy;
+
+	html_window_scrolled(html, &sx, &sy);
+	layer = box_layer_at_point(&html->unit_len_ctx, html->layout, sx, sy,
+			&x, &y);
 
 	/* initialise the mouse action state data */
 	memset(man, 0, sizeof(struct mouse_action_state));
@@ -709,9 +715,7 @@ get_mouse_action_node(html_content *html,
 		box_transform_from_page(&html->unit_len_ctx, box, &at_x, &at_y);
 
 		/* skip hidden boxes */
-		if ((box->style != NULL) &&
-		    (css_computed_visibility(box->style) ==
-		     CSS_VISIBILITY_HIDDEN)) {
+		if (box_can_be_hit(box) == false) {
 			goto next_box;
 		}
 
@@ -826,7 +830,8 @@ get_mouse_action_node(html_content *html,
 
 	next_box:
 		/* iterate to next box */
-		box = box_at_point(&html->unit_len_ctx, box, x, y, &box_x, &box_y);
+		box = box_at_point(&html->unit_len_ctx, box, layer, x, y, &box_x,
+				&box_y);
 	} while (box != NULL);
 
 	/* use of box_x, box_y, or content below this point is probably a

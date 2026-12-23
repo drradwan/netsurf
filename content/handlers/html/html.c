@@ -1849,6 +1849,16 @@ static char *html_get_selection(struct content *c)
 }
 
 
+/** box_layer_at_point() for the whole page */
+static const struct box *layer_at_point(html_content *html, int *x, int *y)
+{
+	int sx, sy;
+
+	html_window_scrolled(html, &sx, &sy);
+	return box_layer_at_point(&html->unit_len_ctx, html->layout, sx, sy,
+			x, y);
+}
+
 /**
  * Get access to any content, link URLs and objects (images) currently
  * at the given (x, y) coordinates.
@@ -1869,14 +1879,14 @@ html_get_contextual_content(struct content *c, int x, int y,
 	struct box *box = html->layout;
 	struct box *next;
 	int box_x = 0, box_y = 0;
+	const struct box *layer = layer_at_point(html, &x, &y);
 
-	while ((next = box_at_point(&html->unit_len_ctx, box, x, y,
+	while ((next = box_at_point(&html->unit_len_ctx, box, layer, x, y,
 			&box_x, &box_y)) != NULL) {
 		box = next;
 
 		/* hidden boxes are ignored */
-		if ((box->style != NULL) &&
-		    css_computed_visibility(box->style) == CSS_VISIBILITY_HIDDEN) {
+		if (box_can_be_hit(box) == false) {
 			continue;
 		}
 
@@ -1950,16 +1960,16 @@ html_scroll_at_point(struct content *c, int x, int y, int scrx, int scry)
 	struct box *box = html->layout;
 	struct box *next;
 	int box_x = 0, box_y = 0;
+	const struct box *layer = layer_at_point(html, &x, &y);
 	bool handled_scroll = false;
 
 	/* TODO: invert order; visit deepest box first */
 
-	while ((next = box_at_point(&html->unit_len_ctx, box, x, y,
+	while ((next = box_at_point(&html->unit_len_ctx, box, layer, x, y,
 			&box_x, &box_y)) != NULL) {
 		box = next;
 
-		if (box->style && css_computed_visibility(box->style) ==
-				CSS_VISIBILITY_HIDDEN)
+		if (box_can_be_hit(box) == false)
 			continue;
 
 		/* Pass into iframe */
@@ -2101,9 +2111,10 @@ static bool html_drop_file_at_point(struct content *c, int x, int y, char *file)
 	struct box *file_box = NULL;
 	struct box *text_box = NULL;
 	int box_x = 0, box_y = 0;
+	const struct box *layer = layer_at_point(html, &x, &y);
 
 	/* Scan box tree for boxes that can handle drop */
-	while ((next = box_at_point(&html->unit_len_ctx, box, x, y,
+	while ((next = box_at_point(&html->unit_len_ctx, box, layer, x, y,
 			&box_x, &box_y)) != NULL) {
 		box = next;
 

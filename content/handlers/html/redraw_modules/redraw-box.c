@@ -88,7 +88,6 @@ enum redraw_phase {
 };
 static enum redraw_phase redraw_phase = PHASE_ALL;
 
-static bool redraw_positioned(const struct box *box);
 static bool redraw_inline_group(const html_content *html, struct box *box,
 		css_fixed opacity, int x, int y,
 		const struct rect *clip, float scale,
@@ -112,41 +111,10 @@ static bool redraw_split(const struct box *box)
 	if (box->type != BOX_BLOCK || box->style == NULL ||
 			box->object != NULL || box->gadget != NULL ||
 			(box->flags & (IFRAME | IS_REPLACED)) ||
-			redraw_positioned(box))
+			box_makes_layer(box))
 		return false;
 	css_computed_opacity(box->style, &opacity);
 	return opacity >= INTTOFIX(1);
-}
-
-static bool redraw_positioned(const struct box *box)
-{
-	return box->style != NULL &&
-			(css_computed_position(box->style) !=
-					CSS_POSITION_STATIC ||
-			 box_is_transformed(box)) &&
-			(box->type == BOX_BLOCK ||
-			 box->type == BOX_INLINE_BLOCK ||
-			 box->type == BOX_TABLE ||
-			 box->type == BOX_FLEX ||
-			 box->type == BOX_INLINE_FLEX);
-}
-
-static bool redraw_fixed(const struct box *box)
-{
-	return redraw_positioned(box) && css_computed_position(box->style) ==
-			CSS_POSITION_FIXED && (box->flags & FIXED_WITHIN) == 0;
-}
-
-static int32_t redraw_z(const struct box *box)
-{
-	int32_t z = 0;
-
-	/* A transform alone makes a layer, but z-index is not for it */
-	if (css_computed_position(box->style) == CSS_POSITION_STATIC ||
-			css_computed_z_index(box->style, &z) !=
-					CSS_Z_INDEX_SET)
-		return 0;
-	return z;
 }
 
 static bool redraw_keep(struct redraw_layer *layer, struct box *box,
@@ -169,7 +137,7 @@ static bool redraw_keep(struct redraw_layer *layer, struct box *box,
 	later->y_parent = y_parent;
 	later->clip = *clip;
 	later->background = background;
-	later->z = redraw_z(box);
+	later->z = box_layer_z(box);
 	later->order = layer->count;
 	return true;
 }
@@ -181,11 +149,11 @@ static bool redraw_keep(struct redraw_layer *layer, struct box *box,
 static bool redraw_later(struct box *box, int x_parent, int y_parent,
 		const struct rect *clip, colour background)
 {
-	if (!redraw_positioned(box))
+	if (!box_makes_layer(box))
 		return false;
-	if (redraw_fixed(box) && redraw_in_fixed == 0)
+	if (box_is_at_window(box) && redraw_in_fixed == 0)
 		return true;
-	if (redraw_layer == NULL || redraw_z(box) < 0)
+	if (redraw_layer == NULL || box_layer_z(box) < 0)
 		return false;
 	/* out of memory: painted now */
 	return redraw_keep(redraw_layer, box, x_parent, y_parent, clip,
@@ -202,7 +170,7 @@ static bool redraw_keep_fixed(struct redraw_layer *layer, struct box *box,
 	struct box *c;
 
 	for (c = box->children; c != NULL; c = c->next) {
-		if (redraw_fixed(c)) {
+		if (box_is_at_window(c)) {
 			/* where its parent is: as box_coords(), but
 			 * no box around it scrolls it */
 			int px = x, py = y;
@@ -261,7 +229,7 @@ static bool redraw_child(const html_content *html, struct box *box,
 	int y = y_parent + box->y - box_scrolled_y(box);
 	bool ok;
 
-	if (redraw_positioned(c)) {
+	if (box_makes_layer(c)) {
 		/* painted once, in the phase of blocks or the whole */
 		if (phase == PHASE_INLINE ||
 				redraw_later(c, x, y, clip,
@@ -1507,11 +1475,11 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	struct redraw_layer layer = { NULL, 0, 0 };
 	struct redraw_layer *outer = redraw_layer;
 	unsigned int outer_in_fixed = redraw_in_fixed;
-	bool fixed = redraw_fixed(box);
+	bool fixed = box_is_at_window(box);
 	bool ok;
 	size_t i;
 
-	if (box->parent != NULL && !redraw_positioned(box))
+	if (box->parent != NULL && !box_makes_layer(box))
 		return redraw_box(html, box, x_parent, y_parent, clip, scale,
 				current_background_color, ctx);
 
