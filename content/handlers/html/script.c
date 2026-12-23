@@ -36,6 +36,7 @@
 #include "netsurf/content.h"
 #include "javascript/js.h"
 #include "content/content_protected.h"
+#include "content/llcache.h"
 #include "content/content_factory.h"
 #include "content/fetch.h"
 #include "content/hlcache.h"
@@ -117,6 +118,7 @@ static void html_script_run_fetched(html_content *c, unsigned int i)
 {
 	struct html_script *s = &c->scripts[i];
 	hlcache_handle *handle = s->data.handle;
+	const struct llcache_handle *fetched;
 	script_handler_t *script_handler;
 	const uint8_t *data;
 	size_t size;
@@ -130,6 +132,10 @@ static void html_script_run_fetched(html_content *c, unsigned int i)
 	if (script_handler == NULL)
 		return; /* unsupported type */
 
+	/* It, and its load event, may ask for it anew */
+	fetched = content_get_llcache_handle(hlcache_handle_get_content(handle));
+	if (fetched != NULL)
+		llcache_handle_heard(fetched);
 	data = content_get_source_data(handle, &size);
 	c->writes_ignored++;
 	html_script_run(c, s->node, script_handler, data, size,

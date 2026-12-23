@@ -111,6 +111,10 @@ typedef struct {
 	uint64_t finished;		/**< Its place among those that finished,
 					 * without an error, or 0 */
 
+	bool heard;			/**< Whether what waited for it has
+					 * begun to use it, see
+					 * llcache_handle_heard() */
+
 	uint32_t redirect_count;	/**< Count of redirects followed */
 
 	uint32_t retries_remaining;     /**< Number of times to retry on timeout */
@@ -227,13 +231,15 @@ struct llcache_s {
 	/** Whether or not our users are caught up */
 	bool all_caught_up;
 
-	/** While the users are told of what finished: the first of that, and
-	 * what they are told of now */
+	/** While the users are told of what finished: the first that did since
+	 * they were told last, and what they are told of now. One that finished
+	 * long ago can be among it, when it has a new user */
 	uint64_t telling_from;
 	const struct llcache_object *telling;
 
-	/** How many fetches have finished */
+	/** How many fetches have finished, and had when the users were last told */
 	uint64_t finished;
+	uint64_t told;
 
 
 	/* backing store elements */
@@ -1204,6 +1210,7 @@ static bool llcache_object_is_awaited(const llcache_object *object)
 static bool llcache_object_is_news(const llcache_object *object)
 {
 	return llcache->telling_from != 0 && object != llcache->telling &&
+			!object->fetch.heard &&
 			(object->http_code == 200 || object->http_code == 203) &&
 			object->fetch.finished >= llcache->telling_from;
 }
@@ -3807,11 +3814,11 @@ static void llcache_catch_up_all_users(void *ignored)
 	 * when a script ran long */
 	while ((object = llcache_next_finished(told)) != NULL) {
 		told = object->fetch.finished;
-		if (llcache->telling_from == 0)
-			llcache->telling_from = told;
+		llcache->telling_from = llcache->told + 1;
 		llcache->telling = object;
 		llcache_object_notify_users(object);
 	}
+	llcache->told = llcache->finished;
 	llcache->telling_from = 0;
 	llcache->telling = NULL;
 
@@ -4394,6 +4401,12 @@ const char *llcache_handle_get_header(const llcache_handle *handle,
 	}
 
 	return value;
+}
+
+/* See llcache.h for documentation */
+void llcache_handle_heard(const llcache_handle *handle)
+{
+	handle->object->fetch.heard = true;
 }
 
 /* See llcache.h for documentation */

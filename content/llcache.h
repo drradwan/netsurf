@@ -300,6 +300,15 @@ const char *llcache_handle_get_header(const llcache_handle *handle,
 		const char *key);
 
 /**
+ * Tell that what waited for an object begins to use it, if that is later than
+ * it was told of it, as a script whose turn comes: what asks for the object
+ * from now on, asks for it again.
+ *
+ * \param handle  Handle to the object
+ */
+void llcache_handle_heard(const llcache_handle *handle);
+
+/**
  * Determine if the same underlying object is referenced by the given handles
  *
  * \param a  First handle
