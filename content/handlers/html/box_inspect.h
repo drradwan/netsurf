@@ -158,10 +158,12 @@ int box_bar_room(const struct box *box, enum box_side side);
 /**
  * Note which scrollbars the contents of a box need, now that it is laid out
  *
+ * \param unit_len_ctx  Length conversion context
  * \param only_more  Leave those that are no longer needed
  * \return whether layout left room for other ones than that
  */
-bool box_note_bars(struct box *box, bool only_more);
+bool box_note_bars(const css_unit_ctx *unit_len_ctx, struct box *box,
+		bool only_more);
 
 
 /**

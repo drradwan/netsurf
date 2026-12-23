@@ -26,6 +26,7 @@
  */
 
 
+#include "utils/utils.h"
 #include "utils/errors.h"
 #include "utils/talloc.h"
 #include "utils/nsurl.h"
@@ -38,6 +39,7 @@
 #include "html/interaction.h"
 #include "html/box.h"
 #include "html/box_manipulate.h"
+#include "html/geometry.h"
 
 
 /**
@@ -275,6 +277,7 @@ box_handle_scrollbars(struct content *c,
 	struct html_scrollbar_data *data;
 	int visible_width, visible_height;
 	int full_width, full_height;
+	int shown_width, shown_height;	/* beside the other scrollbar */
 	nserror res;
 
 	if (!bottom && box->scroll_x != NULL) {
@@ -301,15 +304,16 @@ box_handle_scrollbars(struct content *c,
 
 	visible_width = box->width + box->padding[RIGHT] + box->padding[LEFT];
 	visible_height = box->height + box->padding[TOP] + box->padding[BOTTOM];
+	shown_width = visible_width - (right ? SCROLLBAR_WIDTH : 0);
+	shown_height = visible_height - (bottom ? SCROLLBAR_WIDTH : 0);
 
-	full_width = ((box->descendant_x1 - box->border[RIGHT].width) >
-			visible_width) ?
-			box->descendant_x1 + box->padding[RIGHT] :
-			visible_width;
-	full_height = ((box->descendant_y1 - box->border[BOTTOM].width) >
-			visible_height) ?
-			box->descendant_y1 + box->padding[BOTTOM] :
-			visible_height;
+	if (box->object != NULL) {
+		full_width = max(shown_width, box->descendant_x1);
+		full_height = max(shown_height, box->descendant_y1);
+	} else {
+		html_scroll_size(&((html_content *) c)->unit_len_ctx, box,
+				&full_width, &full_height);
+	}
 
 	if (right) {
 		if (box->scroll_y == NULL) {
@@ -322,7 +326,7 @@ box_handle_scrollbars(struct content *c,
 			res = scrollbar_create(false,
 					       visible_height,
 					       full_height,
-					       visible_height,
+					       shown_height,
 					       data,
 					       html_overflow_scroll_callback,
 					       &(box->scroll_y));
@@ -336,7 +340,7 @@ box_handle_scrollbars(struct content *c,
 		} else  {
 			scrollbar_set_extents(box->scroll_y,
 					      visible_height,
-					      visible_height,
+					      shown_height,
 					      full_height);
 		}
 	}
@@ -351,7 +355,7 @@ box_handle_scrollbars(struct content *c,
 			res = scrollbar_create(true,
 					       visible_width - (right ? SCROLLBAR_WIDTH : 0),
 					       full_width,
-					       visible_width,
+					       shown_width,
 					       data,
 					       html_overflow_scroll_callback,
 					       &box->scroll_x);
@@ -366,7 +370,7 @@ box_handle_scrollbars(struct content *c,
 			scrollbar_set_extents(box->scroll_x,
 					visible_width -
 					(right ? SCROLLBAR_WIDTH : 0),
-					visible_width, full_width);
+					shown_width, full_width);
 		}
 	}
 

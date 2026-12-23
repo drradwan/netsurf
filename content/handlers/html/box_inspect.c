@@ -39,6 +39,7 @@
 #include "html/box.h"
 #include "html/box_inspect.h"
 #include "html/object.h"
+#include "html/geometry.h"
 #include "html/transform.h"
 
 /**
@@ -972,16 +973,32 @@ int box_bar_room(const struct box *box, enum box_side side)
 
 
 /* exported interface documented in html/box_inspect.h */
-bool box_note_bars(struct box *box, bool only_more)
+bool box_note_bars(const css_unit_ctx *unit_len_ctx, struct box *box,
+		bool only_more)
 {
 	unsigned int bars = 0, had = box->flags & (BAR_RIGHT | BAR_BOTTOM);
 
 	if (can_have_bars(box)) {
-		if (box_overflow_y(box) == CSS_OVERFLOW_AUTO &&
-				box_vscrollbar_present(box))
+		bool right, bottom;
+
+		if (box->object != NULL) {
+			right = box_vscrollbar_present(box);
+			bottom = box_hscrollbar_present(box);
+		} else {
+			/* beside the scrollbars there is room for now */
+			int x1 = 0, y1 = 0;
+
+			html_contents_end(unit_len_ctx, box, &x1, &y1);
+			right = y1 > box->padding[TOP] + box->height +
+					box->padding[BOTTOM] -
+					box_bar_room(box, BOTTOM);
+			bottom = x1 > box->padding[LEFT] + box->width +
+					box->padding[RIGHT] -
+					box_bar_room(box, RIGHT);
+		}
+		if (right && box_overflow_y(box) == CSS_OVERFLOW_AUTO)
 			bars |= BAR_RIGHT;
-		if (box_overflow_x(box) == CSS_OVERFLOW_AUTO &&
-				box_hscrollbar_present(box))
+		if (bottom && box_overflow_x(box) == CSS_OVERFLOW_AUTO)
 			bars |= BAR_BOTTOM;
 	}
 	if (only_more)

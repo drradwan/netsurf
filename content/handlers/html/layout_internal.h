@@ -709,6 +709,9 @@ static inline void layout_find_dimensions(
 			/* Inadmissible */
 			*max_height = -1;
 		}
+		if (*max_height != -1)
+			layout_handle_box_sizing(unit_len_ctx, box,
+					available_width, false, max_height);
 	}
 
 	if (min_height) {
@@ -734,6 +737,9 @@ static inline void layout_find_dimensions(
 			/* Inadmissible */
 			*min_height = 0;
 		}
+		if (*min_height != 0)
+			layout_handle_box_sizing(unit_len_ctx, box,
+					available_width, false, min_height);
 	}
 
 	/* A height by the ratio goes with the width there will be */
@@ -807,7 +813,7 @@ static inline void layout_find_dimensions(
 	}
 
 	/* A scrollbar is between the padding and the border and takes its
-	 * room from a width that is given (CSS Overflow 3, 3.2) */
+	 * room from a size that is given (CSS Overflow 3, 3.2) */
 	bar = box_bar_room(box, RIGHT);
 	if (bar != 0) {
 		if (width && *width != AUTO)
@@ -819,9 +825,17 @@ static inline void layout_find_dimensions(
 		if (padding)
 			padding[RIGHT] += bar;
 	}
-	/** \todo it takes from a given height too, here the box gets higher */
-	if (padding)
-		padding[BOTTOM] += box_bar_room(box, BOTTOM);
+	bar = box_bar_room(box, BOTTOM);
+	if (bar != 0) {
+		if (height && *height != AUTO)
+			*height = max(*height - bar, 0);
+		if (max_height && *max_height != -1)
+			*max_height = max(*max_height - bar, 0);
+		if (min_height)
+			*min_height = max(*min_height - bar, 0);
+		if (padding)
+			padding[BOTTOM] += bar;
+	}
 }
 
 #endif

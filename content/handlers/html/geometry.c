@@ -539,6 +539,48 @@ static void contents_end(const css_unit_ctx *unit_len_ctx,
 }
 
 /* exported interface documented in html/geometry.h */
+void html_contents_end(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, int *x1, int *y1)
+{
+	const struct box *c;
+	int right, bottom;
+
+	contents_end(unit_len_ctx, box, x1, y1);
+	if (box->style == NULL ||
+			(box_overflow_x(box) == CSS_OVERFLOW_VISIBLE &&
+			box_overflow_y(box) == CSS_OVERFLOW_VISIBLE))
+		return;
+
+	right = box->padding[RIGHT] - box_bar_room(box, RIGHT);
+	bottom = box->padding[BOTTOM] - box_bar_room(box, BOTTOM);
+	for (c = box->children; c != NULL; c = c->next) {
+		if (is_float(c) || c->width == UNKNOWN_WIDTH ||
+				(c->style != NULL &&
+				c->type != BOX_INLINE_CONTAINER &&
+				(css_computed_position(c->style) ==
+					CSS_POSITION_ABSOLUTE ||
+				css_computed_position(c->style) ==
+					CSS_POSITION_FIXED)))
+			continue;
+		if (c->type == BOX_INLINE_CONTAINER) {
+			int cx = 0, cy = 0;
+
+			contents_end(unit_len_ctx, c, &cx, &cy);
+			*x1 = max(*x1, c->x + cx + right);
+			*y1 = max(*y1, c->y + c->height + bottom);
+		} else {
+			*x1 = max(*x1, c->x + c->padding[LEFT] + c->width +
+					c->padding[RIGHT] +
+					c->border[RIGHT].width + right);
+			*y1 = max(*y1, c->y + c->padding[TOP] + c->height +
+					c->padding[BOTTOM] +
+					c->border[BOTTOM].width +
+					max(c->margin[BOTTOM], 0) + bottom);
+		}
+	}
+}
+
+/* exported interface documented in html/geometry.h */
 void html_page_end(const css_unit_ctx *unit_len_ctx, struct box *box,
 		int x, int y, int *x1, int *y1)
 {
@@ -590,8 +632,8 @@ void html_page_end(const css_unit_ctx *unit_len_ctx, struct box *box,
 		*y1 = in_y1;
 }
 
-/** Width and height of all that can be scrolled to in a box */
-static void scroll_size(const css_unit_ctx *unit_len_ctx,
+/* exported interface documented in html/geometry.h */
+void html_scroll_size(const css_unit_ctx *unit_len_ctx,
 		const struct box *box, int *width, int *height)
 {
 	int right, bottom, x1 = 0, y1 = 0;
@@ -601,7 +643,7 @@ static void scroll_size(const css_unit_ctx *unit_len_ctx,
 	scrollbar_room(box, &right, &bottom);
 	w -= right;
 	h -= bottom;
-	contents_end(unit_len_ctx, box, &x1, &y1);
+	html_contents_end(unit_len_ctx, box, &x1, &y1);
 	*width = max(w, x1);
 	*height = max(h, y1);
 }
@@ -722,7 +764,7 @@ void html_element_metrics(html_content *c, dom_node *element,
 			box->padding[RIGHT] - right;
 	m->client_height = box->padding[TOP] + box->height +
 			box->padding[BOTTOM] - bottom;
-	scroll_size(&c->unit_len_ctx, box, &m->scroll_width, &m->scroll_height);
+	html_scroll_size(&c->unit_len_ctx, box, &m->scroll_width, &m->scroll_height);
 }
 
 /* exported interface documented in html/geometry.h */
@@ -759,7 +801,7 @@ static void scroll_box_to(html_content *c, struct box *box, int x, int y)
 	if (can_scroll(box) == false)
 		return;
 	scrollbar_room(box, &right, &bottom);
-	scroll_size(&c->unit_len_ctx, box, &width, &height);
+	html_scroll_size(&c->unit_len_ctx, box, &width, &height);
 	width -= box->padding[LEFT] + box->width + box->padding[RIGHT] - right;
 	height -= box->padding[TOP] + box->height + box->padding[BOTTOM] -
 			bottom;

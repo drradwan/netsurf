@@ -569,6 +569,24 @@ static inline bool box_is_compressible(const struct box *b)
 			unit == CSS_UNIT_PCT;
 }
 
+/** The space between a box on a line and the next, if there is one */
+static int space_beside(struct box *b, const html_content *content)
+{
+	if (b->space == UNKNOWN_WIDTH) {
+		/* beside a box that is no text it is of what it is in */
+		bool atomic = b->type == BOX_INLINE_BLOCK ||
+				b->type == BOX_INLINE_FLEX ||
+				(b->type == BOX_INLINE &&
+				lh__box_is_replace(b));
+		plot_font_style_t fstyle;
+
+		font_plot_style_from_css(&content->unit_len_ctx, atomic ?
+				b->parent->parent->style : b->style, &fstyle);
+		content->font_func->width(&fstyle, " ", 1, &b->space);
+	}
+	return b->space;
+}
+
 /**
  * Calculate minimum and maximum width of a line.
  *
@@ -652,6 +670,8 @@ layout_minmax_line(struct box *first,
 			if (min < b->min_width)
 				min = b->min_width;
 			max += b->max_width;
+			if (b->next)
+				max += space_beside(b, content);
 
 			/* however low, it makes a line */
 			*line_has_height = true;
@@ -924,6 +944,8 @@ layout_minmax_line(struct box *first,
 		 * past the closing box. */
 		if (b->inline_end)
 			b = b->inline_end;
+		if (b->next)
+			max += space_beside(b, content);
 	}
 
 	if (first_line) {
@@ -2534,6 +2556,17 @@ bool layout_table(
 }
 
 
+/** What min-height or max-height leaves for the contents, without what
+ * box-sizing has in it and a scrollbar */
+static int content_height(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, int height)
+{
+	layout_handle_box_sizing(unit_len_ctx, box,
+			box->parent != NULL ? box->parent->width : 0, false,
+			&height);
+	return max(height - box_bar_room(box, BOTTOM), 0);
+}
+
 /**
  * Manimpulate box height according to CSS min-height and max-height properties
  *
@@ -2614,6 +2647,7 @@ static bool layout_apply_minmax_height(
 					 * Section 10.5) */
 					h = FPCT_OF_INT_TOINT(value,
 						cb_height);
+					h = content_height(unit_len_ctx, box, h);
 					if (h < box->height) {
 						box->height = h;
 						updated = true;
@@ -2623,6 +2657,7 @@ static bool layout_apply_minmax_height(
 				h = FIXTOINT(css_unit_len2device_px(
 						box->style, unit_len_ctx,
 						value, unit));
+				h = content_height(unit_len_ctx, box, h);
 				if (h < box->height) {
 					box->height = h;
 					updated = true;
@@ -2644,6 +2679,7 @@ static bool layout_apply_minmax_height(
 					 * Section 10.5) */
 					h = FPCT_OF_INT_TOINT(value,
 						cb_height);
+					h = content_height(unit_len_ctx, box, h);
 					if (h > box->height) {
 						box->height = h;
 						updated = true;
@@ -2653,6 +2689,7 @@ static bool layout_apply_minmax_height(
 				h = FIXTOINT(css_unit_len2device_px(
 						box->style, unit_len_ctx,
 						value, unit));
+				h = content_height(unit_len_ctx, box, h);
 				if (h > box->height) {
 					box->height = h;
 					updated = true;
@@ -3217,6 +3254,8 @@ static int layout_line_align(struct box *first, struct box *end, int y,
 	int shift[DEPTH];
 	int depth = 0;
 	int top = 0, bottom = 0;	/* of the line, from the baseline */
+	int tallest = 0;	/* of those at the line's top or bottom, for
+				 * which it grows once the others made it */
 	int pa, pd;
 	plot_font_style_t fstyle;
 	struct box *d;
@@ -3239,6 +3278,8 @@ static int layout_line_align(struct box *first, struct box *end, int y,
 	 * and the boxes' places */
 	for (pass = 0; pass < 2; pass++) {
 		depth = 0;
+		if (pass == 1 && tallest > bottom - top)
+			bottom = top + tallest;
 		for (d = first; d != end; d = d->next) {
 			const css_computed_style *ps = parent[depth];
 			int above, below, base;
@@ -3272,10 +3313,8 @@ static int layout_line_align(struct box *first, struct box *end, int y,
 							above, below, pa, pd);
 					if (layout_vertical_top_or_bottom(
 							d->style, &at_top)) {
-						if (above + below >
-								bottom - top)
-							bottom = top +
-								above + below;
+						tallest = max(tallest,
+								above + below);
 						d->y = INT_MIN;
 						continue;
 					}
@@ -3486,7 +3525,7 @@ layout_line(struct box *first,
 					b->padding[RIGHT] +
 					b->border[RIGHT].width +
 					b->margin[RIGHT];
-			space_after = 0;
+			space_after = space_beside(b, content);
 			continue;
 		}
 
@@ -3592,8 +3631,6 @@ layout_line(struct box *first,
 			continue;
 		}
 
-		space_after = 0;
-
 		/* inline replaced, 10.3.2 and 10.6.2 */
 		assert(b->style);
 
@@ -3666,6 +3703,7 @@ layout_line(struct box *first,
 					b->inline_end->margin[RIGHT];
 			b = b->inline_end;
 		}
+		space_after = space_beside(b, content);
 	}
 
 	/* find new sides using this height */
@@ -3690,7 +3728,9 @@ layout_line(struct box *first,
 
 	NSLOG(layout, DEBUG,  "x0 %i, x1 %i, x1 - x0 %i", x0, x1, x1 - x0);
 
-	for (x = x_previous = 0, b = first; x <= x1 - x0 && b; b = b->next) {
+	for (x = x_previous = 0, b = first; b && (x <= x1 - x0 ||
+			(b->type == BOX_INLINE_END && split_box != NULL &&
+			split_box->type == BOX_INLINE_END)); b = b->next) {
 
 		NSLOG(layout, DEBUG,  "pass 2: b %p, x %i", b, x);
 
@@ -3742,22 +3782,9 @@ layout_line(struct box *first,
 			}
 
 			space_before = space_after;
-			if (b->object || b->flags & REPLACE_DIM ||
-					b->flags & IFRAME)
-				space_after = 0;
-			else if (b->text || b->type == BOX_INLINE_END) {
-				if (b->space == UNKNOWN_WIDTH) {
-					font_plot_style_from_css(
-							&content->unit_len_ctx,
-							b->style, &fstyle);
-					/** \todo handle errors */
-					font_func->width(&fstyle, " ", 1,
-							 &b->space);
-				}
-				space_after = b->space;
-			} else {
-				space_after = 0;
-			}
+			space_after = b->text || b->type != BOX_INLINE ||
+					lh__box_is_replace(b) ?
+					space_beside(b, content) : 0;
 			split_box = b;
 			move_y = true;
 			inline_count++;
@@ -3883,7 +3910,10 @@ layout_line(struct box *first,
 		}
 	}
 
-	if (x1 - x0 < x && split_box) {
+	if (x1 - x0 < x && split_box && split_box->type == BOX_INLINE_END) {
+		/* What is right of an inline's contents stays beside them */
+		move_y = true;
+	} else if (x1 - x0 < x && split_box) {
 		/* the last box went over the end */
 		size_t split = 0;
 		int w;
@@ -5460,12 +5490,6 @@ layout_absolute(struct box *box,
 				border[TOP].width - padding[TOP] -
 				padding[BOTTOM] - border[BOTTOM].width;
 		space = given;
-		if (max_height >= 0)
-			layout_handle_box_sizing(&content->unit_len_ctx, box,
-					available_width, false, &max_height);
-		if (min_height > 0)
-			layout_handle_box_sizing(&content->unit_len_ctx, box,
-					available_width, false, &min_height);
 		if (max_height >= 0 && given > max_height)
 			given = max_height;
 		given = max(given, max(min_height, 0));
@@ -6411,7 +6435,7 @@ static void layout_calculate_descendant_bboxes(
 		layout_update_descendant_bbox(unit_len_ctx, box, child, 0, 0);
 	}
 
-	if (box_note_bars(box, bars->only_more))
+	if (box_note_bars(unit_len_ctx, box, bars->only_more))
 		bars->changed = true;
 }
 

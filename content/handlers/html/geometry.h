@@ -111,4 +111,19 @@ void html_scroll_events_free(struct html_content *c);
 void html_page_end(const css_unit_ctx *unit_len_ctx, struct box *box,
 		int x, int y, int *x1, int *y1);
 
+/**
+ * Find the right and bottom ends of what is in a box, from its padding edge
+ *
+ * In one that scrolls its padding is around what is in flow (CSS Overflow 3,
+ * 2.2).
+ *
+ * \param x1, y1  Updated if that is further
+ */
+void html_contents_end(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, int *x1, int *y1);
+
+/** Find width and height of all that can be scrolled to in a box */
+void html_scroll_size(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, int *width, int *height);
+
 #endif
