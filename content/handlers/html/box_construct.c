@@ -52,6 +52,8 @@
 #include "html/box_normalise.h"
 #include "html/form_internal.h"
 #include "html/rebuild.h"
+#include "html/box_inspect.h"
+#include "html/layout_internal.h"
 
 /**
  * Context for box tree construction
@@ -1141,9 +1143,11 @@ static void space_after(struct box *box)
 	while (box != NULL && ((box->type == BOX_INLINE &&
 			box->inline_end == NULL && box->object == NULL &&
 			box->gadget == NULL &&
+			(box->text == NULL || box->length == 0) &&
 			(box->flags & (REPLACE_DIM | IFRAME | IS_REPLACED)) == 0) ||
 			box->type == BOX_FLOAT_LEFT ||
-			box->type == BOX_FLOAT_RIGHT))
+			box->type == BOX_FLOAT_RIGHT ||
+			lh__box_is_off_line(box)))
 		box = box->prev;
 	if (box != NULL)
 		box->space = UNKNOWN_WIDTH;

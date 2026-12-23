@@ -625,16 +625,19 @@ static bool keeps_line(const css_computed_style *style)
 /** Whether a box on a line is one whole, beside which it may always break */
 static bool is_atomic(const struct box *b)
 {
+	/* also the text in place of an image that is not there */
 	return b->type == BOX_INLINE_BLOCK || b->type == BOX_INLINE_FLEX ||
-			(b->type == BOX_INLINE && lh__box_is_replace(b));
+			(b->type == BOX_INLINE && (lh__box_is_replace(b) ||
+			(b->inline_end == NULL && b->text != NULL &&
+			b->length > 0)));
 }
 
 /**
  * Whether a line may break between two texts that no space is between
  *
  * Format facts: UAX #14 (LB7, LB8, LB13, LB14, LB21, LB31), by the classes of
- * the characters there: a hyphen before a word, a zero width space, and what is
- * written without spaces, from U+2E80 on.
+ * the characters there: a hyphen, or a soft one, before a word, a zero width
+ * space, and what is written without spaces, from U+2E80 on.
  */
 static bool breaks_between(const struct box *a, const struct box *b)
 {
@@ -652,7 +655,8 @@ static bool breaks_between(const struct box *a, const struct box *b)
 
 	if (last == 0x200b || next == 0x200b)
 		return true;
-	if (last == '-' || last == 0x2010 || last == 0x2013 || last == 0x2014)
+	if (last == '-' || last == 0xad || last == 0x2010 || last == 0x2013 ||
+			last == 0x2014)
 		return word;
 	for (i = 0; i < NOF_ELEMENTS(closing); i++)
 		if (next == closing[i])
@@ -720,23 +724,38 @@ static struct line_break find_break(struct box *first, struct box *b,
 		} else if (is_atomic(p)) {
 			here = !keeps_line(block);
 		} else if (p->type == BOX_INLINE) {
-			here = (p->flags & BREAK_HERE) && !keeps_line(p->style);
+			/* a <wbr> also breaks what does not wrap; only an
+			 * image that is not there has a space */
+			here = (p->flags & BREAK_HERE) ||
+					(p->space != 0 && !keeps_line(p->style));
 			empty = true;
 		} else if (p->text == NULL || p->length == 0) {
 			here = p->space != 0 && !keeps_line(p->style);
 			empty = true;
-		} else if (keeps_line(p->style) == false) {
-			here = p->space != 0 || (next->type == BOX_TEXT &&
+		} else {
+			bool wraps = !keeps_line(p->style);
+
+			/* where spaces are kept they are in the texts */
+			here = wraps && (p->space != 0 ||
+					p->text[p->length - 1] == ' ');
+			if (!here && next->type == BOX_TEXT &&
 					next->text != NULL &&
-					next->length > 0 &&
-					breaks_between(p, next));
+					next->length > 0) {
+				bool next_wraps = !keeps_line(next->style);
+
+				here = (next_wraps && next->text[0] == ' ') ||
+						((wraps || next_wraps) &&
+						breaks_between(p, next));
+			}
 		}
 		if (!here && !empty && is_atomic(next))
 			here = !keeps_line(block);
 		if (here) {
-			/* what ends there stays on the line */
+			/* what ends there stays on the line, and what is
+			 * positioned before the space */
 			while (found.box != b &&
-					found.box->type == BOX_INLINE_END)
+					(found.box->type == BOX_INLINE_END ||
+					lh__box_is_off_line(found.box)))
 				found.box = found.box->next;
 			found.where = BREAK_BEFORE;
 			return found;
@@ -778,8 +797,9 @@ static bool line_goes_on(struct box *first, struct box *b, bool beside,
 	if (beside || find_break(first, b, *from != NULL ? *from :
 			first).where != BREAK_NONE)
 		return false;
-	/* a break depends on the texts on both sides of it */
-	if (b->type == BOX_TEXT && b->text != NULL && b->length > 0)
+	/* a break depends on what is on both sides of it */
+	if ((b->type == BOX_TEXT && b->text != NULL && b->length > 0) ||
+			(is_atomic(b) && !lh__box_is_off_line(b)))
 		*from = b;
 	return true;
 }
@@ -920,8 +940,10 @@ layout_minmax_line(struct box *first,
 				max += fixed;
 				run += fixed;
 			}
-			if (b->flags & BREAK_HERE)
+			if ((b->flags & BREAK_HERE) || is_atomic(b)) {
 				run = 0;
+				beside = NULL;
+			}
 			/* empty ones make no line: see layout_has_no_line() */
 			if (fixed != 0 || frac != 0)
 				*line_has_height = true;
@@ -1015,6 +1037,15 @@ layout_minmax_line(struct box *first,
 				max += b->space;
 			}
 
+			/* what is beside it without a space stays with it,
+			 * unless a line may break between them */
+			if (beside != NULL && b->length > 0 &&
+					beside->length > 0 &&
+					(!no_wrap_box ||
+					!keeps_line(beside->style)) &&
+					breaks_between(beside, b))
+				run = 0;
+
 			if (no_wrap) {
 				/* Don't wrap due to block style,
 				 * so min is the same as max */
@@ -1034,10 +1065,6 @@ layout_minmax_line(struct box *first,
 				 * shrinking-to-fit.) */
 				/* min = widest single word, with what is
 				 * beside it without a space */
-				if (beside != NULL && b->length > 0 &&
-						beside->length > 0 &&
-						breaks_between(beside, b))
-					run = 0;
 				i = 0;
 				do {
 					for (j = i; j != b->length &&
@@ -1055,6 +1082,10 @@ layout_minmax_line(struct box *first,
 				if (b->space != 0)
 					run = 0;
 				beside = b;
+			}
+			if (is_atomic(b)) {
+				run = 0;
+				beside = NULL;
 			}
 
 			*line_has_height = true;
