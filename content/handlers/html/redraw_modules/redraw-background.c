@@ -654,17 +654,6 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 
 
 /* exported function documented in redraw-background.h */
-bool html_has_mask(const struct box *box)
-{
-	lwc_string *image = NULL;
-
-	/** \todo gradients as masks */
-	return css_computed_mask_image(box->style, &image) ==
-			CSS_BACKGROUND_IMAGE_IMAGE && image != NULL &&
-			css_is_gradient(image) == false;
-}
-
-/* exported function documented in redraw-background.h */
 bool html_redraw_mask(const struct box *box, const struct rect *edge,
 		const struct rect *clip, float scale,
 		const css_unit_ctx *unit_len_ctx,

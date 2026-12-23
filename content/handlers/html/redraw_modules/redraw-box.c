@@ -898,12 +898,13 @@ static bool redraw_box(const html_content *html, struct box *box,
 	/** \todo masks of inlines that are no images */
 	if (box != masked_box && owns_opacity(box) && box->parent != NULL &&
 			(box->type != BOX_INLINE || lh_is_replaced(box)) &&
-			ctx->plot->mask_start != NULL && html_has_mask(box)) {
+			ctx->plot->mask_start != NULL &&
+			ctx->background_images && box_has_mask(box)) {
 		const struct rect edge = { x - border_left, y - border_top,
 				x + padding_width + border_right,
 				y + padding_height + border_bottom };
 		struct box *outer = masked_box;
-		struct rect area = r;
+		struct rect area = edge;	/* nothing beyond is seen */
 		int step;
 
 		area.x0 = max(area.x0, clip->x0);

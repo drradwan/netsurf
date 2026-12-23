@@ -79,6 +79,9 @@ void box_bounds(struct box *box, struct rect *r);
  * (CSS 2.1 Appendix E) */
 bool box_makes_layer(const struct box *box);
 
+/** Whether a box is seen through a mask, also if its image is not there */
+bool box_has_mask(const struct box *box);
+
 /** Whether that is at the window, and painted by the root */
 bool box_is_at_window(const struct box *box);
 

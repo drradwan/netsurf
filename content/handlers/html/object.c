@@ -1458,7 +1458,11 @@ bool html_fetch_mask(html_content *c, nsurl *url, struct box *box)
 {
 	if (html_fetch_object(c, url, box, CONTENT_IMAGE, true) == false)
 		return false;
-	if (c->object_list != NULL && c->object_list->box == box)
+	/* no fetch began for an address of an unknown kind: then the first one
+	 * is another box's, or the background of this one */
+	if (c->object_list != NULL && c->object_list->box == box &&
+			c->object_list->background && nsurl_compare(
+			c->object_list->url, url, NSURL_WITH_FRAGMENT))
 		c->object_list->mask = true;
 	return true;
 }

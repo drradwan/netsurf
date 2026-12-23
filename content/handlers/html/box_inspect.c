@@ -648,12 +648,35 @@ void box_bounds(struct box *box, struct rect *r)
 
 
 /* exported interface documented in html/box_inspect.h */
+bool box_has_mask(const struct box *box)
+{
+	lwc_string *image = NULL;
+
+	/** \todo gradients as masks */
+	return box->style != NULL && css_computed_mask_image(box->style,
+			&image) == CSS_BACKGROUND_IMAGE_IMAGE &&
+			image != NULL && css_is_gradient(image) == false;
+}
+
+/** Whether a box is painted as a whole, with all in it: one that is faded or
+ * masked. A text or an anonymous box may have the style of such a one. */
+static bool is_group(const struct box *box)
+{
+	css_fixed opacity = INTTOFIX(1);
+
+	if (box->node == NULL && (box->flags & GENERATED) == 0)
+		return false;
+	css_computed_opacity(box->style, &opacity);
+	return opacity < INTTOFIX(1) || box_has_mask(box);
+}
+
+/* exported interface documented in html/box_inspect.h */
 bool box_makes_layer(const struct box *box)
 {
 	return box->style != NULL &&
 			(css_computed_position(box->style) !=
 					CSS_POSITION_STATIC ||
-			 box_is_transformed(box)) &&
+			 box_is_transformed(box) || is_group(box)) &&
 			(box->type == BOX_BLOCK ||
 			 box->type == BOX_INLINE_BLOCK ||
 			 box->type == BOX_TABLE ||
@@ -1270,7 +1293,7 @@ struct box *box_float_painter(const struct box *flt)
 		css_computed_opacity(box->style, &opacity);
 		if (css_computed_position(box->style) != CSS_POSITION_STATIC ||
 				box_is_transformed(box) ||
-				opacity < INTTOFIX(1))
+				opacity < INTTOFIX(1) || box_has_mask(box))
 			return box;
 	}
 	return NULL;
