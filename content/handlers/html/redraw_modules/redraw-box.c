@@ -1414,9 +1414,9 @@ static bool redraw_box(const html_content *html, struct box *box,
 		bool has_y_scroll = (overflow_y == CSS_OVERFLOW_SCROLL);
 
 		has_x_scroll |= (overflow_x == CSS_OVERFLOW_AUTO) &&
-				box_hscrollbar_present(box);
+				box_bar_room(box, BOTTOM) != 0;
 		has_y_scroll |= (overflow_y == CSS_OVERFLOW_AUTO) &&
-				box_vscrollbar_present(box);
+				box_bar_room(box, RIGHT) != 0;
 
 		res = box_handle_scrollbars((struct content *)html,
 					    box, has_x_scroll, has_y_scroll);

@@ -38,6 +38,7 @@
 #include "html/private.h"
 #include "html/box.h"
 #include "html/box_inspect.h"
+#include "html/object.h"
 #include "html/transform.h"
 
 /**
@@ -944,7 +945,10 @@ static bool can_have_bars(const struct box *box)
 	case BOX_INLINE_FLEX:
 		return box->style != NULL && box->parent != NULL &&
 				box->gadget == NULL &&
-				(box->flags & (IFRAME | IS_REPLACED)) == 0;
+				(box->flags & IFRAME) == 0 &&
+				((box->flags & IS_REPLACED) == 0 ||
+				(box->object != NULL &&
+				html_object_is_document(box->object)));
 	default:
 		return false;
 	}

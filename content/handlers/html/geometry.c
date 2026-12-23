@@ -345,10 +345,10 @@ static void scrollbar_room(const struct box *box, int *right, int *bottom)
 	if (is_wrapper(box) || box->type == BOX_TABLE || box->parent == NULL)
 		return;
 	if (y == CSS_OVERFLOW_SCROLL || (y == CSS_OVERFLOW_AUTO &&
-			box_vscrollbar_present(box)))
+			box_bar_room(box, RIGHT) != 0))
 		*right = SCROLLBAR_WIDTH;
 	if (x == CSS_OVERFLOW_SCROLL || (x == CSS_OVERFLOW_AUTO &&
-			box_hscrollbar_present(box)))
+			box_bar_room(box, BOTTOM) != 0))
 		*bottom = SCROLLBAR_WIDTH;
 }
 
