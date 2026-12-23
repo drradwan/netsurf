@@ -1088,6 +1088,7 @@ html_begin_conversion(html_content *htmlc)
 				DOM_XML_OK)
 			htmlc->xml_broken = true;
 		htmlc->parse_completed = true;
+		html_script_run_inserted(htmlc);
 	}
 	if (htmlc->parse_completed == false) {
 		NSLOG(netsurf, INFO, "Completing parse (%p)", htmlc);

@@ -1012,7 +1012,13 @@ html_process_script(void *ctx, dom_node *node)
 
 static void html_script_run_inserted_cb(void *pw)
 {
-	html_script_run_inserted(pw);
+	html_content *c = pw;
+
+	/* Those of XML are told of when their start tag is read: the rest may
+	 * be yet to come. html_begin_conversion() runs them. */
+	if (c->xml && c->parse_completed == false)
+		return;
+	html_script_run_inserted(c);
 }
 
 /* exported internal interface documented in html/private.h */
