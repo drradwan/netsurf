@@ -108,6 +108,7 @@ typedef enum {
 	PAINTS_FLOATS = 1 << 24,	/* and that box */
 	BAR_RIGHT   = 1 << 25,	/* its contents need a scrollbar on that side, */
 	BAR_BOTTOM  = 1 << 26,	/* so layout leaves room: box_bar_room() */
+	BREAK_HERE  = 1 << 29,	/* of <wbr>: a line may end there */
 	HOLDS_FIXED = 1 << 28,	/* a box at the window is or was in it, and may
 				 * be out of what it cuts */
 	GENERATED   = 1 << 27	/* of ::before or ::after: its style is its

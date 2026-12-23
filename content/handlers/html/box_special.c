@@ -2399,6 +2399,11 @@ convert_special_elements(dom_node *node,
 		res =  box_a(node, content, box, convert_children);
 		break;
 
+	case DOM_HTML_ELEMENT_TYPE_WBR:
+		box->flags |= BREAK_HERE;
+		res = true;
+		break;
+
 	case DOM_HTML_ELEMENT_TYPE_BODY:
 		res = box_body(node, content, box, convert_children);
 		break;

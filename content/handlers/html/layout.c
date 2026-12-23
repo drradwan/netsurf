@@ -50,6 +50,7 @@
 #include "utils/corestrings.h"
 #include "utils/nsurl.h"
 #include "utils/stage.h"
+#include "utils/utf8.h"
 #include "netsurf/inttypes.h"
 #include "netsurf/content.h"
 #include "netsurf/browser_window.h"
@@ -614,6 +615,196 @@ static int space_beside(struct box *b, const html_content *content)
 	return b->space;
 }
 
+static bool keeps_line(const css_computed_style *style)
+{
+	enum css_white_space_e space = css_computed_white_space(style);
+
+	return space == CSS_WHITE_SPACE_NOWRAP || space == CSS_WHITE_SPACE_PRE;
+}
+
+/** Whether a box on a line is one whole, beside which it may always break */
+static bool is_atomic(const struct box *b)
+{
+	return b->type == BOX_INLINE_BLOCK || b->type == BOX_INLINE_FLEX ||
+			(b->type == BOX_INLINE && lh__box_is_replace(b));
+}
+
+/**
+ * Whether a line may break between two texts that no space is between
+ *
+ * Format facts: UAX #14 (LB7, LB8, LB13, LB14, LB21, LB31), by the classes of
+ * the characters there: a hyphen before a word, a zero width space, and what is
+ * written without spaces, from U+2E80 on.
+ */
+static bool breaks_between(const struct box *a, const struct box *b)
+{
+	static const uint16_t closing[] = { 0x3001, 0x3002, 0x3009, 0x300b,
+			0x300d, 0x300f, 0x3011, 0x3015, 0x30fc, 0xff01, 0xff09,
+			0xff0c, 0xff0e, 0xff1a, 0xff1b, 0xff1f };
+	static const uint16_t opening[] = { 0x3008, 0x300a, 0x300c, 0x300e,
+			0x3010, 0x3014, 0xff08 };
+	size_t at = utf8_prev(a->text, a->length), i;
+	uint32_t last = utf8_to_ucs4(a->text + at, a->length - at);
+	uint32_t next = utf8_to_ucs4(b->text, b->length);
+	bool word = next >= 0x2e80 || (next >= 'a' && next <= 'z') ||
+			(next >= 'A' && next <= 'Z') ||
+			(next >= 0xc0 && next < 0x2000);
+
+	if (last == 0x200b || next == 0x200b)
+		return true;
+	if (last == '-' || last == 0x2010 || last == 0x2013 || last == 0x2014)
+		return word;
+	for (i = 0; i < NOF_ELEMENTS(closing); i++)
+		if (next == closing[i])
+			return false;
+	for (i = 0; i < NOF_ELEMENTS(opening); i++)
+		if (last == opening[i])
+			return false;
+	return (next >= 0x2e80 && (last >= 0x2e80 || last >= 0xc0 ||
+				(last >= '0' && last <= 'z'))) ||
+			(last >= 0x2e80 && (word || (next >= '0' &&
+				next <= '9')));
+}
+
+/** Where a line may break */
+struct line_break {
+	enum {
+		BREAK_NONE,	/* nowhere: all of it stays together */
+		BREAK_FLOAT,	/* not looked for beyond a float */
+		BREAK_BEFORE,	/* before a box */
+		BREAK_WITHIN	/* at a space in a text */
+	} where;
+	struct box *box;	/* that, or where what stays together begins */
+	size_t at;
+};
+
+/**
+ * Find the last place before a box that a line may break at
+ *
+ * \param first  The first box of the line
+ * \param b      The box: it is not looked into
+ * \param from   Look only back to this one, the first or one after it
+ */
+static struct line_break find_break(struct box *first, struct box *b,
+		const struct box *from)
+{
+	const css_computed_style *block = first->parent->parent->style;
+	const struct box *next = b;	/* the text, or what is one whole */
+	struct line_break found = { BREAK_NONE, b, 0 };
+	struct box *p;
+
+	if (b == first)
+		return found;
+	if (b->type == BOX_BR) {
+		found.where = BREAK_BEFORE;
+		return found;
+	}
+	for (p = b->prev; ; p = p->prev) {
+		bool here = false, empty = false;
+
+		if (lh__box_is_float_box(p)) {
+			found.where = BREAK_FLOAT;
+			return found;
+		}
+		if (lh__box_is_off_line(p)) {
+			empty = true;
+		} else if (p->type == BOX_INLINE_END) {
+			here = p->space != 0 && !keeps_line(block);
+			if (!here && lh__box_is_replace(p->inline_end)) {
+				/* its fallback is between them */
+				here = !keeps_line(block);
+				if (!here)
+					p = p->inline_end;
+			}
+			empty = true;
+		} else if (is_atomic(p)) {
+			here = !keeps_line(block);
+		} else if (p->type == BOX_INLINE) {
+			here = (p->flags & BREAK_HERE) && !keeps_line(p->style);
+			empty = true;
+		} else if (p->text == NULL || p->length == 0) {
+			here = p->space != 0 && !keeps_line(p->style);
+			empty = true;
+		} else if (keeps_line(p->style) == false) {
+			here = p->space != 0 || (next->type == BOX_TEXT &&
+					next->text != NULL &&
+					next->length > 0 &&
+					breaks_between(p, next));
+		}
+		if (!here && !empty && is_atomic(next))
+			here = !keeps_line(block);
+		if (here) {
+			/* what ends there stays on the line */
+			while (found.box != b &&
+					found.box->type == BOX_INLINE_END)
+				found.box = found.box->next;
+			found.where = BREAK_BEFORE;
+			return found;
+		}
+		if (!empty && p->type == BOX_TEXT && !keeps_line(p->style)) {
+			size_t at = p->length;
+
+			while (at > 1 && p->text[at - 1] != ' ')
+				at--;
+			if (at > 1) {
+				found.where = BREAK_WITHIN;
+				found.box = p;
+				found.at = at - 1;
+				return found;
+			}
+		}
+		found.box = p;
+		if (!empty)
+			next = p;
+		if (p == from)
+			return found;
+	}
+}
+
+/**
+ * Whether the next box is put on a line that is full: what ends there is, and
+ * all until there is a place to break at
+ *
+ * \param beside  Whether there is a float beside the line, which it can go below
+ * \param from    No place is before this one: for the next call, first NULL
+ */
+static bool line_goes_on(struct box *first, struct box *b, bool beside,
+		const struct box **from)
+{
+	if (b == first || lh__box_is_float_box(b))
+		return false;
+	if (b->type == BOX_INLINE_END && b->prev->type == BOX_INLINE_END)
+		return true;
+	if (beside || find_break(first, b, *from != NULL ? *from :
+			first).where != BREAK_NONE)
+		return false;
+	/* a break depends on the texts on both sides of it */
+	if (b->type == BOX_TEXT && b->text != NULL && b->length > 0)
+		*from = b;
+	return true;
+}
+
+/** Where the last of the boxes of a line that are before one ends */
+static int line_end_before(const struct box *first, const struct box *b)
+{
+	while (b != first) {
+		b = b->prev;
+		if (lh__box_is_float_box(b) || lh__box_is_off_line(b))
+			continue;
+		if (b->type == BOX_TEXT)
+			return b->x + b->width;
+		if (b->type == BOX_INLINE && b->inline_end != NULL)
+			return b->x + b->padding[LEFT];
+		if (b->type != BOX_BR)
+			return b->x + (b->type == BOX_INLINE_END ? 0 :
+					b->padding[LEFT] + b->width) +
+					b->padding[RIGHT] +
+					b->border[RIGHT].width +
+					b->margin[RIGHT];
+	}
+	return 0;
+}
+
 /**
  * Calculate minimum and maximum width of a line.
  *
@@ -642,6 +833,8 @@ layout_minmax_line(struct box *first,
 	struct box *block;
 	plot_font_style_t fstyle;
 	bool no_wrap;
+	int run = 0;	/* what cannot be parted from what comes next */
+	const struct box *beside = NULL;	/* the text before, in that */
 
 	assert(first->parent);
 	assert(first->parent->parent);
@@ -700,6 +893,9 @@ layout_minmax_line(struct box *first,
 			if (b->next)
 				max += space_beside(b, content);
 
+			run = 0;
+			beside = NULL;
+
 			/* however low, it makes a line */
 			*line_has_height = true;
 			continue;
@@ -720,12 +916,16 @@ layout_minmax_line(struct box *first,
 						b->style, RIGHT,
 						true, true, true,
 						&fixed, &frac);
-			if (0 < fixed)
+			if (0 < fixed) {
 				max += fixed;
+				run += fixed;
+			}
+			if (b->flags & BREAK_HERE)
+				run = 0;
 			/* empty ones make no line: see layout_has_no_line() */
 			if (fixed != 0 || frac != 0)
 				*line_has_height = true;
-			/* \todo  update min width, consider fractional extra */
+			/* \todo  consider fractional extra */
 		} else if (b->type == BOX_INLINE_END) {
 			int max_before = max;
 			fixed = frac = 0;
@@ -739,8 +939,14 @@ layout_minmax_line(struct box *first,
 						true, true, true,
 						&fixed, &frac);
 			}
-			if (0 < fixed)
+			if (0 < fixed) {
 				max += fixed;
+				run += fixed;
+			}
+			if (b->parent->flags & NEED_MIN)
+				min = max(min, run);
+			if (b->space != 0)
+				run = 0;
 
 			if (b->next) {
 				if (b->space == UNKNOWN_WIDTH) {
@@ -817,14 +1023,21 @@ layout_minmax_line(struct box *first,
 			} else if (no_wrap_box) {
 				/* This inline box can't be wrapped,
 				 * for min, consider box's width */
-				if (min < b->width)
-					min = b->width;
+				run += b->width;
+				if (min < run)
+					min = run;
+				beside = b;
 
 			} else if (b->parent->flags & NEED_MIN) {
 				/* If we care what the minimum width is,
 				 * calculate it.  (It's only needed if we're
 				 * shrinking-to-fit.) */
-				/* min = widest single word */
+				/* min = widest single word, with what is
+				 * beside it without a space */
+				if (beside != NULL && b->length > 0 &&
+						beside->length > 0 &&
+						breaks_between(beside, b))
+					run = 0;
 				i = 0;
 				do {
 					for (j = i; j != b->length &&
@@ -832,10 +1045,16 @@ layout_minmax_line(struct box *first,
 						;
 					font_func->width(&fstyle, b->text + i,
 							 j - i, &width);
-					if (min < width)
-						min = width;
+					run += width;
+					if (min < run)
+						min = run;
+					if (j != b->length)
+						run = 0;
 					i = j + 1;
 				} while (j != b->length);
+				if (b->space != 0)
+					run = 0;
+				beside = b;
 			}
 
 			*line_has_height = true;
@@ -845,6 +1064,8 @@ layout_minmax_line(struct box *first,
 
 		/* inline replaced, 10.3.2 and 10.6.2 */
 		assert(b->style);
+		run = 0;
+		beside = NULL;
 
 		bs = css_computed_box_sizing(block->style);
 
@@ -2886,6 +3107,34 @@ layout_text_box_split(html_content *content,
 
 
 /**
+ * End a line at a place it may break at
+ *
+ * \param at  Its box is then the first of the next line
+ * \param x   Updated to where the line ends
+ * \return  true on success, false on memory exhaustion
+ */
+static bool line_cut(struct box *first, struct line_break *at, int *x,
+		html_content *content)
+{
+	if (at->where == BREAK_WITHIN) {
+		plot_font_style_t fstyle;
+		int width;
+
+		font_plot_style_from_css(&content->unit_len_ctx,
+				at->box->style, &fstyle);
+		content->font_func->width(&fstyle, at->box->text, at->at,
+				&width);
+		if (!layout_text_box_split(content, &fstyle, at->box, at->at,
+				width))
+			return false;
+		at->box = at->box->next;
+	}
+	*x = line_end_before(first, at->box);
+	return true;
+}
+
+
+/**
  * Compute dimensions of box, margins, paddings, and borders for a floating
  * element using shrink-to-fit. Also used for inline-blocks.
  *
@@ -3472,6 +3721,8 @@ layout_line(struct box *first,
 	bool move_y = false;
 	bool place_below = false;
 	int space_before = 0, space_after = 0;
+	const struct box *whole = NULL;	/* see line_goes_on() */
+	bool beside;
 	unsigned int inline_count = 0;
 	unsigned int i;
 	const struct gui_layout_table *font_func = content->font_func;
@@ -3520,7 +3771,9 @@ layout_line(struct box *first,
 	NSLOG(layout, DEBUG,  "x0 %i, x1 %i, x1 - x0 %i", x0, x1, x1 - x0);
 
 
-	for (x = 0, b = first; x <= x1 - x0 && b != 0; b = b->next) {
+	for (x = 0, b = first; b != 0 && (x <= x1 - x0 || line_goes_on(first, b,
+			left != NULL || right != NULL, &whole));
+			b = b->next) {
 		int min_width, max_width, min_height, max_height;
 
 		assert(lh__box_is_inline_content(b));
@@ -3736,6 +3989,9 @@ layout_line(struct box *first,
 		space_after = space_beside(b, content);
 	}
 
+	/* the same for the boxes that are placed as for those measured */
+	beside = left != NULL || right != NULL;
+
 	/* find new sides using this height */
 	x0 = cx;
 	x1 = cx + *width;
@@ -3758,9 +4014,9 @@ layout_line(struct box *first,
 
 	NSLOG(layout, DEBUG,  "x0 %i, x1 %i, x1 - x0 %i", x0, x1, x1 - x0);
 
+	whole = NULL;
 	for (x = x_previous = 0, b = first; b && (x <= x1 - x0 ||
-			(b->type == BOX_INLINE_END && split_box != NULL &&
-			split_box->type == BOX_INLINE_END)); b = b->next) {
+			line_goes_on(first, b, beside, &whole)); b = b->next) {
 
 		NSLOG(layout, DEBUG,  "pass 2: b %p, x %i", b, x);
 
@@ -3941,12 +4197,25 @@ layout_line(struct box *first,
 	}
 
 	if (x1 - x0 < x && split_box && split_box->type == BOX_INLINE_END) {
-		/* What is right of an inline's contents stays beside them */
+		/* What is right of an inline's contents stays beside them, and
+		 * so does what is beside that */
+		struct line_break before = { BREAK_NONE, NULL, 0 };
+
+		if (b != NULL && !lh__box_is_float_box(b))
+			before = find_break(first, b, first);
+		if (before.where == BREAK_WITHIN ||
+				(before.where == BREAK_BEFORE &&
+				before.box != b)) {
+			if (!line_cut(first, &before, &x, content))
+				return false;
+			b = before.box;
+		}
 		move_y = true;
 	} else if (x1 - x0 < x && split_box) {
 		/* the last box went over the end */
 		size_t split = 0;
 		int w;
+		struct line_break before = { BREAK_NONE, NULL, 0 };
 		bool no_wrap = css_computed_white_space(
 				split_box->style) == CSS_WHITE_SPACE_NOWRAP ||
 				css_computed_white_space(
@@ -3990,6 +4259,17 @@ layout_line(struct box *first,
 		      left,
 		      right,
 		      inline_count);
+
+		if (split == 0 || x1 - x0 < x + space_before + w) {
+			before = find_break(first, split_box,
+					first);
+			if (before.where == BREAK_NONE) {
+				/* all from the first on stays together */
+				inline_count = 1;
+				if (left || right)
+					split_box = before.box;
+			}
+		}
 
 		if ((split == 0 || x1 - x0 < x + space_before + w) &&
 				!left && !right && inline_count == 1) {
@@ -4043,8 +4323,14 @@ layout_line(struct box *first,
 
 		} else if (split == 0 || x1 - x0 < x + space_before + w) {
 			/* first word of box doesn't fit so leave box for next
-			 * line */
-			b = split_box;
+			 * line, and what is beside it without a space */
+			if (before.where == BREAK_FLOAT) {
+				b = split_box;
+			} else {
+				if (!line_cut(first, &before, &x, content))
+					return false;
+				b = before.box;
+			}
 
 			NSLOG(layout, DEBUG,  "leaving for next line");
 

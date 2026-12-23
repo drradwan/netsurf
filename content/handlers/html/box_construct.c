@@ -1131,6 +1131,25 @@ box_text_transform(char *s, unsigned int len, enum css_text_transform_e tt)
 
 
 /**
+ * There is a space after a box, on its line
+ *
+ * One that an inline begins with is before that: layout knows of none at its
+ * start, and one that a line begins with is not seen.
+ */
+static void space_after(struct box *box)
+{
+	while (box != NULL && ((box->type == BOX_INLINE &&
+			box->inline_end == NULL && box->object == NULL &&
+			box->gadget == NULL &&
+			(box->flags & (REPLACE_DIM | IFRAME | IS_REPLACED)) == 0) ||
+			box->type == BOX_FLOAT_LEFT ||
+			box->type == BOX_FLOAT_RIGHT))
+		box = box->prev;
+	if (box != NULL)
+		box->space = UNKNOWN_WIDTH;
+}
+
+/**
  * Construct the box tree for an XML text node.
  *
  * \param  ctx  Tree construction context
@@ -1178,8 +1197,7 @@ static bool construct_text(struct box_construct_ctx *ctx,
 			if (props.inline_container != NULL) {
 				assert(props.inline_container->last != NULL);
 
-				props.inline_container->last->space =
-						UNKNOWN_WIDTH;
+				space_after(props.inline_container->last);
 			}
 
 			free(text);
@@ -1247,7 +1265,7 @@ static bool construct_text(struct box_construct_ctx *ctx,
 			memmove(box->text, &box->text[1], box->length);
 
 			if (box->prev != NULL)
-				box->prev->space = UNKNOWN_WIDTH;
+				space_after(box->prev);
 		}
 	} else {
 		/* white-space: pre */
