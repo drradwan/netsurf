@@ -483,6 +483,9 @@ struct box {
 	 */
 	struct hlcache_handle *background;
 
+	/** Image of its mask, or NULL if it is not there */
+	struct hlcache_handle *mask;
+
 
 	/**
 	 * Object in this box (usually an image), or NULL if none.

@@ -119,6 +119,8 @@ struct content_html_object {
 	/** Bitmap of acceptable content types */
 	content_type permitted_types;
 	bool background;  /**< This object is a background image. */
+	bool mask;	/**< of a mask; background is set too, as it has no
+			 * say in the layout either */
 	bool active; /**< Counted in the parent's active fetches. */
 	bool loading; /**< Has yet to arrive. */
 	bool early; /**< An image that told of itself before that. */

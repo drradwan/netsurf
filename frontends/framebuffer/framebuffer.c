@@ -1474,6 +1474,139 @@ framebuffer_plot_group_transform_end(const struct redraw_context *ctx,
 }
 
 
+/** Something that is seen as far as a mask is opaque */
+struct fb_mask {
+	struct rect area;	/**< in the surface's coordinates */
+	uint32_t *had;		/**< before; behind it as many of what is masked
+				 * and of the mask on black */
+	int step;
+	struct fb_mask *outer;
+};
+static struct fb_mask *fb_masks = NULL;
+
+/* Safety limit; pixels of all that are in each other; source: one as large as
+ * the TV's screen of 1920x1080, with small ones in it; larger: a page that has
+ * many in each other takes the TV's memory (12 bytes each), smaller: a large
+ * one is seen as if it had no mask. fb_masks_refused counts those it bound. */
+#define FB_MASK_PIXELS (2 * 1920 * 1080)
+static size_t fb_mask_pixels = 0;
+static unsigned int fb_masks_refused = 0;
+
+static uint32_t *surface_row(uint8_t *ptr, int linelen, int y);
+
+static nserror framebuffer_plot_mask_start(const struct redraw_context *ctx,
+		const struct rect *area)
+{
+	enum nsfb_format_e format;
+	struct fb_mask *mask;
+	struct rect r = *area;
+	int width, height, linelen, y, w;
+	size_t n;
+	uint8_t *ptr;
+
+	nsfb_get_geometry(nsfb, &width, &height, &format);
+	if (format != NSFB_FMT_XRGB8888)
+		return NSERROR_NOT_IMPLEMENTED;
+	if (fb_group_depth > 0) {
+		const struct fb_group *group = &fb_groups[fb_group_depth - 1];
+
+		r.x0 -= group->tx0;
+		r.y0 -= group->ty0;
+		r.x1 -= group->tx0;
+		r.y1 -= group->ty0;
+	}
+	if (r.x0 < 0) r.x0 = 0;
+	if (r.y0 < 0) r.y0 = 0;
+	if (r.x1 > width) r.x1 = width;
+	if (r.y1 > height) r.y1 = height;
+	w = r.x1 - r.x0;
+	if (w <= 0 || r.y1 <= r.y0)
+		return NSERROR_INVALID;
+	n = (size_t) w * (r.y1 - r.y0);
+	if (fb_mask_pixels + n > FB_MASK_PIXELS) {
+		if (fb_masks_refused++ == 0)
+			NSLOG(netsurf, WARNING, "a mask is too large");
+		return NSERROR_NOMEM;
+	}
+	mask = calloc(1, sizeof(*mask));
+	if (mask == NULL)
+		return NSERROR_NOMEM;
+	mask->had = malloc(n * 3 * sizeof(uint32_t));
+	if (mask->had == NULL) {
+		free(mask);
+		return NSERROR_NOMEM;
+	}
+	mask->area = r;
+	nsfb_get_buffer(nsfb, &ptr, &linelen);
+	for (y = r.y0; y < r.y1; y++)
+		memcpy(mask->had + (size_t) (y - r.y0) * w,
+				surface_row(ptr, linelen, y) + r.x0,
+				w * sizeof(uint32_t));
+	fb_mask_pixels += n;
+	mask->outer = fb_masks;
+	fb_masks = mask;
+	return NSERROR_OK;
+}
+
+/** Keep what is there and go on on black, and the second time on white */
+static nserror framebuffer_plot_mask_step(const struct redraw_context *ctx)
+{
+	struct fb_mask *mask = fb_masks;
+	const struct rect *r = &mask->area;
+	const int w = r->x1 - r->x0;
+	uint32_t *to = mask->had + (size_t) w * (r->y1 - r->y0) * ++mask->step;
+	int linelen, y;
+	uint8_t *ptr;
+
+	nsfb_get_buffer(nsfb, &ptr, &linelen);
+	for (y = r->y0; y < r->y1; y++, to += w) {
+		uint32_t *row = surface_row(ptr, linelen, y) + r->x0;
+
+		memcpy(to, row, w * sizeof(uint32_t));
+		memset(row, mask->step == 1 ? 0 : 0xff, w * sizeof(uint32_t));
+	}
+	return NSERROR_OK;
+}
+
+static nserror framebuffer_plot_mask_end(const struct redraw_context *ctx)
+{
+	struct fb_mask *mask = fb_masks;
+	const struct rect *r = &mask->area;
+	const int w = r->x1 - r->x0;
+	const size_t n = (size_t) w * (r->y1 - r->y0);
+	const uint32_t *had = mask->had;
+	int linelen, x, y;
+	uint8_t *ptr;
+
+	nsfb_get_buffer(nsfb, &ptr, &linelen);
+	for (y = r->y0; y < r->y1; y++) {
+		uint32_t *row = surface_row(ptr, linelen, y) + r->x0;
+
+		for (x = 0; x < w; x++, had++) {
+			const uint32_t shown = had[n];
+			/* green, which is at the same place in both orders of
+			 * bytes; on white less black is what shows through */
+			const uint32_t white = (row[x] >> 8) & 0xff;
+			const uint32_t black = (had[2 * n] >> 8) & 0xff;
+			uint32_t in = 255 - (white > black ? white - black : 0);
+
+			in += in >> 7;
+			/* bytes alike, as in fill_blended() */
+			row[x] = ((((shown & 0xff00ff) * in + (*had &
+					0xff00ff) * (256 - in)) >> 8) &
+					0xff00ff) |
+				((((shown >> 8) & 0xff00ff) * in + ((*had >>
+					8) & 0xff00ff) * (256 - in)) &
+					0xff00ff00);
+		}
+	}
+	fb_mask_pixels -= n;
+	fb_masks = mask->outer;
+	free(mask->had);
+	free(mask);
+	return NSERROR_OK;
+}
+
 /** What was at the corners of a shape before something was plotted in it */
 struct fb_round {
 	struct round_rect shape;	/**< in the surface's coordinates */
@@ -1695,6 +1828,9 @@ const struct plotter_table fb_plotters = {
 	.group_transform_again = framebuffer_plot_group_transform_again,
 	.group_transform_end = framebuffer_plot_group_transform_end,
 	.pixels = framebuffer_plot_pixels,
+	.mask_start = framebuffer_plot_mask_start,
+	.mask_step = framebuffer_plot_mask_step,
+	.mask_end = framebuffer_plot_mask_end,
 	.round_start = framebuffer_plot_round_start,
 	.round_end = framebuffer_plot_round_end,
 	.option_knockout = true,

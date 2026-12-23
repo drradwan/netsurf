@@ -21,6 +21,12 @@ bool html_redraw_background(int x, int y, struct box *box, float scale,
         const css_unit_ctx *unit_len_ctx,
         const struct redraw_context *ctx,
         const html_content *html);
+/** Whether a box is seen through a mask, also if its image is not there */
+bool html_has_mask(const struct box *box);
+/** Plot the image of a box's mask, where that is on its border box */
+bool html_redraw_mask(const struct box *box, const struct rect *edge,
+        const struct rect *clip, float scale,
+        const css_unit_ctx *unit_len_ctx, const struct redraw_context *ctx);
 bool html_redraw_inline_background(int x, int y, struct box *box,
         float scale, const struct rect *clip, struct rect b,
         bool first, bool last, colour *background_colour,

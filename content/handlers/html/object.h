@@ -47,6 +47,9 @@ struct css_unit_ctx;
  */
 bool html_fetch_object(struct html_content *c, struct nsurl *url, struct box *box, content_type permitted_types, bool background);
 
+/** Start a fetch for the image of a box's mask, as html_fetch_object() */
+bool html_fetch_mask(struct html_content *c, struct nsurl *url, struct box *box);
+
 /**
  * Detach all objects from a box tree that is about to be replaced
  *

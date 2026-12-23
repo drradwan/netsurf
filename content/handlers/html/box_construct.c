@@ -298,6 +298,23 @@ box_extract_properties(dom_node *n, html_content *content,
 }
 
 
+/** Start the fetch of the image a box is masked with, if there is one */
+static void fetch_mask(html_content *c, struct box *box)
+{
+	lwc_string *image = NULL;
+	nsurl *url;
+
+	if (box->style == NULL || css_computed_mask_image(box->style, &image) !=
+			CSS_BACKGROUND_IMAGE_IMAGE || image == NULL ||
+			css_is_gradient(image) ||
+			nsoption_bool(background_images) == false ||
+			nsurl_create(lwc_string_data(image), &url) !=
+			NSERROR_OK)
+		return;
+	html_fetch_mask(c, url, box);
+	nsurl_unref(url);
+}
+
 /**
  * Construct the box required for a generated element.
  *
@@ -354,6 +371,7 @@ construct_generate(dom_node *n,
 	if (gen == NULL)
 		return;
 	gen->flags |= GENERATED;
+	fetch_mask(content, gen);
 	gen->type = box_map[computed_display];
 	if (gen->type == BOX_TABLE)
 		gen->type = BOX_BLOCK;	/* \todo a table without rows */
@@ -868,6 +886,8 @@ construct_element(struct box_construct_ctx *ctx,
 			nsurl_unref(url);
 		}
 	}
+
+	fetch_mask(ctx->content, box);
 
 	if (*convert_children)
 		box->flags |= CONVERT_CHILDREN;

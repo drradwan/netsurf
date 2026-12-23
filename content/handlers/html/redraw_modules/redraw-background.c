@@ -120,6 +120,12 @@ static int background_side(const css_computed_style *style,
 			size, unit)));
 }
 
+static void size_of_image(struct hlcache_handle *image,
+		const struct box *background, const css_unit_ctx *unit_len_ctx,
+		uint8_t type, css_fixed w, css_unit w_unit, css_fixed h,
+		css_unit h_unit, int area_width, int area_height, int *width,
+		int *height);
+
 /**
  * The size a background image has by background-size (CSS Backgrounds 3, 2.9)
  *
@@ -133,14 +139,25 @@ static void background_size(const struct box *background,
 		const css_unit_ctx *unit_len_ctx,
 		int area_width, int area_height, int *width, int *height)
 {
-	const int own_width = html_object_width(unit_len_ctx,
-			background->background);
-	const int own_height = html_object_height(unit_len_ctx,
-			background->background);
 	css_fixed w = 0, h = 0;
 	css_unit w_unit = CSS_UNIT_PX, h_unit = CSS_UNIT_PX;
 	const uint8_t type = css_computed_background_size(background->style,
 			&w, &w_unit, &h, &h_unit);
+
+	size_of_image(background->background, background, unit_len_ctx, type,
+			w, w_unit, h, h_unit, area_width, area_height,
+			width, height);
+}
+
+/** The same for any image, by such a size */
+static void size_of_image(struct hlcache_handle *image,
+		const struct box *background, const css_unit_ctx *unit_len_ctx,
+		uint8_t type, css_fixed w, css_unit w_unit, css_fixed h,
+		css_unit h_unit, int area_width, int area_height, int *width,
+		int *height)
+{
+	const int own_width = html_object_width(unit_len_ctx, image);
+	const int own_height = html_object_height(unit_len_ctx, image);
 	float across, down;
 
 	*width = own_width;
@@ -635,3 +652,73 @@ bool html_redraw_inline_background(int x, int y, struct box *box,
 	return true;
 }
 
+
+/* exported function documented in redraw-background.h */
+bool html_has_mask(const struct box *box)
+{
+	lwc_string *image = NULL;
+
+	/** \todo gradients as masks */
+	return css_computed_mask_image(box->style, &image) ==
+			CSS_BACKGROUND_IMAGE_IMAGE && image != NULL &&
+			css_is_gradient(image) == false;
+}
+
+/* exported function documented in redraw-background.h */
+bool html_redraw_mask(const struct box *box, const struct rect *edge,
+		const struct rect *clip, float scale,
+		const css_unit_ctx *unit_len_ctx,
+		const struct redraw_context *ctx)
+{
+	const uint8_t repeat = css_computed_mask_repeat(box->style);
+	const int area_width = lroundf((edge->x1 - edge->x0) / scale);
+	const int area_height = lroundf((edge->y1 - edge->y0) / scale);
+	struct content_redraw_data data;
+	struct rect r = { max(clip->x0, edge->x0), max(clip->y0, edge->y0),
+			min(clip->x1, edge->x1), min(clip->y1, edge->y1) };
+	css_fixed w = 0, h = 0, across = 0, down = 0;
+	css_unit w_unit = CSS_UNIT_PX, h_unit = CSS_UNIT_PX;
+	uint8_t type;
+	int width, height, x, y;
+
+	if (box->mask == NULL)
+		return true;	/* nothing of it is seen */
+	type = css_computed_mask_size(box->style, &w, &w_unit, &h, &h_unit);
+	size_of_image(box->mask, box, unit_len_ctx, type, w, w_unit, h, h_unit,
+			area_width, area_height, &width, &height);
+	if (width <= 0 || height <= 0)
+		return true;
+	css_computed_mask_position(box->style, &across, &w_unit, &down,
+			&h_unit);
+	x = w_unit == CSS_UNIT_PCT ? (area_width - width) * FIXTOFLT(across) /
+			100 : FIXTOFLT(css_unit_len2device_px(box->style,
+			unit_len_ctx, across, w_unit));
+	y = h_unit == CSS_UNIT_PCT ? (area_height - height) * FIXTOFLT(down) /
+			100 : FIXTOFLT(css_unit_len2device_px(box->style,
+			unit_len_ctx, down, h_unit));
+
+	data.x = edge->x0 + (int) (x * scale);
+	data.y = edge->y0 + (int) (y * scale);
+	data.width = ceilf(width * scale);
+	data.height = ceilf(height * scale);
+	data.background_colour = 0;
+	data.scale = scale;
+	data.repeat_x = repeat == CSS_BACKGROUND_REPEAT_REPEAT ||
+			repeat == CSS_BACKGROUND_REPEAT_REPEAT_X;
+	data.repeat_y = repeat == CSS_BACKGROUND_REPEAT_REPEAT ||
+			repeat == CSS_BACKGROUND_REPEAT_REPEAT_Y;
+	if (data.repeat_x == false) {
+		r.x0 = max(r.x0, data.x);
+		r.x1 = min(r.x1, data.x + data.width);
+	}
+	if (data.repeat_y == false) {
+		r.y0 = max(r.y0, data.y);
+		r.y1 = min(r.y1, data.y + data.height);
+	}
+	if (r.x0 >= r.x1 || r.y0 >= r.y1)
+		return true;
+	if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
+		return false;
+	content_redraw(box->mask, &data, &r, ctx);
+	return true;
+}

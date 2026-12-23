@@ -373,12 +373,32 @@ static void redraw_background(html_content *c, struct box *box)
 }
 
 
+/** Give an object that came to its box, for what it is there */
+static void object_done(const struct content_html_object *o,
+		hlcache_handle *object)
+{
+	if (o->mask)
+		o->box->mask = object;
+	else
+		html_object_done(o->box, object, o->background);
+}
+
+/** Have a box without an object that did not come */
+static void object_failed(const struct content_html_object *o, html_content *c)
+{
+	if (o->mask && o->box != NULL)
+		o->box->mask = NULL;	/* it hides all */
+	else
+		html_object_failed(o->box, c, o->background);
+}
+
+
 /** Whether the box of an object shows it already, though it was still loading */
 static bool is_shown_early(const struct content_html_object *o,
 		const hlcache_handle *object)
 {
-	return o->early && object == (o->background ? o->box->background :
-			o->box->object);
+	return o->early && object == (o->mask ? o->box->mask : o->background ?
+			o->box->background : o->box->object);
 }
 
 
@@ -455,7 +475,7 @@ html_object_callback(hlcache_handle *object,
 			o->content = NULL;
 			html_object_will_tell(o, false);
 			html_object_arrived(c, o);
-			html_object_failed(box, c, o->background);
+			object_failed(o, c);
 			break;
 		}
 		if (c->base.status != CONTENT_STATUS_LOADING && c->bw != NULL)
@@ -484,7 +504,7 @@ html_object_callback(hlcache_handle *object,
 							box->height : 0);
 
 			/* Adjust parent content for new object size */
-			html_object_done(box, object, o->background);
+			object_done(o, object);
 			if (o->background == false &&
 					(box->flags & REPLACE_DIM) == 0)
 				c->layout_wanted = true;
@@ -508,7 +528,9 @@ html_object_callback(hlcache_handle *object,
 			changed.redraw.height = content_get_height(object);
 			goto redraw;
 		}
-		html_object_done(box, object, o->background);
+		object_done(o, object);
+		if (o->mask)
+			redraw_background(c, box);
 		if (o->background == false && (box->flags & REPLACE_DIM) == 0)
 			c->layout_wanted = true;
 
@@ -551,7 +573,7 @@ html_object_callback(hlcache_handle *object,
 		html_object_will_tell(o, false);
 		html_object_arrived(c, o);
 
-		html_object_failed(box, c, o->background);
+		object_failed(o, c);
 		if (o->early && o->background)
 			redraw_background(c, box);
 
@@ -564,7 +586,7 @@ shown_early:
 			/* The first that is known of it is its size */
 			o->early = true;
 			all = true;
-			html_object_done(box, object, o->background);
+			object_done(o, object);
 			if (o->background == false &&
 					(box->flags & REPLACE_DIM) == 0) {
 				c->layout_wanted = true;
@@ -588,6 +610,10 @@ redraw:
 
 			box_coords(box, &x, &y);
 
+			if (o->mask) {
+				redraw_background(c, box);
+				break;
+			}
 			if (object == box->background) {
 				/* Redraw request is for background */
 				css_fixed hpos = 0, vpos = 0;
@@ -1000,7 +1026,9 @@ nserror html_object_abort_objects(html_content *htmlc)
 		default:
 			if (object->box != NULL &&
 					is_shown_early(object, object->content)) {
-				if (object->background)
+				if (object->mask)
+					object->box->mask = NULL;
+				else if (object->background)
 					object->box->background = NULL;
 				else
 					object->box->object = NULL;
@@ -1137,8 +1165,7 @@ void html_object_show_kept(html_content *html)
 		object->kept = false;
 		if (object->box != NULL && object->content != NULL &&
 				(object->loading == false || object->early))
-			html_object_done(object->box, object->content,
-					object->background);
+			object_done(object, object->content);
 	}
 }
 
@@ -1174,6 +1201,7 @@ static bool html_object_keep(html_content *c, nsurl *url, struct box *box,
 	object->kept = true;
 	object->box = box;
 	object->background = background;
+	object->mask = false;
 	if (object->node != NULL) {
 		/* an element that heard its load does not again */
 		dom_node *node = html_object_element(box, background);
@@ -1258,6 +1286,7 @@ html_fetch_object(html_content *c,
 	object->box = box;
 	object->permitted_types = permitted_types;
 	object->background = background;
+	object->mask = false;
 	object->url = nsurl_ref(url);
 	object->loading = true;
 
@@ -1422,4 +1451,14 @@ struct dom_document *html_object_get_document(struct dom_node *element,
 		return o->document;
 	}
 	return NULL;
+}
+
+/* exported interface documented in html/object.h */
+bool html_fetch_mask(html_content *c, nsurl *url, struct box *box)
+{
+	if (html_fetch_object(c, url, box, CONTENT_IMAGE, true) == false)
+		return false;
+	if (c->object_list != NULL && c->object_list->box == box)
+		c->object_list->mask = true;
+	return true;
 }

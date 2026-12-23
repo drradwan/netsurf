@@ -1059,6 +1059,30 @@ knockout_plot_pixels(const struct redraw_context *ctx,
 }
 
 static nserror
+knockout_plot_mask_start(const struct redraw_context *ctx,
+		const struct rect *area)
+{
+	if (real_plot.mask_start == NULL)
+		return NSERROR_NOT_IMPLEMENTED;
+	knockout_plot_flush(ctx);
+	return real_plot.mask_start(ctx, area);
+}
+
+static nserror
+knockout_plot_mask_step(const struct redraw_context *ctx)
+{
+	knockout_plot_flush(ctx);
+	return real_plot.mask_step(ctx);
+}
+
+static nserror
+knockout_plot_mask_end(const struct redraw_context *ctx)
+{
+	knockout_plot_flush(ctx);
+	return real_plot.mask_end(ctx);
+}
+
+static nserror
 knockout_plot_round_start(const struct redraw_context *ctx,
 		const struct round_rect *shape, const struct rect *clip)
 {
@@ -1150,6 +1174,9 @@ const struct plotter_table knockout_plotters = {
 	.group_transform_again = knockout_plot_group_transform_again,
 	.group_transform_end = knockout_plot_group_transform_end,
 	.pixels = knockout_plot_pixels,
+	.mask_start = knockout_plot_mask_start,
+	.mask_step = knockout_plot_mask_step,
+	.mask_end = knockout_plot_mask_end,
 	.round_start = knockout_plot_round_start,
 	.round_end = knockout_plot_round_end,
 	.flush = knockout_plot_flush,

@@ -409,6 +409,27 @@ struct plotter_table {
 			int x, int y, const colour *c, int n);
 
 	/**
+	 * Start of what is seen only as far as a mask is opaque
+	 *
+	 * optional, may be NULL. What is masked is plotted first, then
+	 * mask_step(), the mask, mask_step(), and the same mask again: how
+	 * opaque it is is known from how the two differ, one is on black and
+	 * one on white. mask_end() puts it all together.
+	 *
+	 * \param ctx The current redraw context.
+	 * \param area What is masked is plotted only within this
+	 * \return NSERROR_OK if it was started, else an error: neither of the
+	 *         others must be called.
+	 */
+	nserror (*mask_start)(
+			const struct redraw_context *ctx,
+			const struct rect *area);
+	nserror (*mask_step)(
+			const struct redraw_context *ctx);
+	nserror (*mask_end)(
+			const struct redraw_context *ctx);
+
+	/**
 	 * Start of what is seen only within a shape with rounded corners
 	 *
 	 * optional, may be NULL. All that is plotted until round_end() has to be

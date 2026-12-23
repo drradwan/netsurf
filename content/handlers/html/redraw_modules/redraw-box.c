@@ -50,6 +50,8 @@
 /* the box whose opacity group is being plotted: the box is plotted a
  * second time, into its group, and that pass must not open one again */
 static struct box *opacity_group_box = NULL;
+/* the one that is painted now to be seen through its mask */
+static struct box *masked_box = NULL;
 /* the one that is painted flat now, to be put through its transform */
 static struct box *transformed_box = NULL;
 
@@ -890,6 +892,44 @@ static bool redraw_box(const html_content *html, struct box *box,
 				return plotted;
 			}
 			/* not started: the box is painted opaque below */
+		}
+	}
+
+	/** \todo masks of inlines that are no images */
+	if (box != masked_box && owns_opacity(box) && box->parent != NULL &&
+			(box->type != BOX_INLINE || lh_is_replaced(box)) &&
+			ctx->plot->mask_start != NULL && html_has_mask(box)) {
+		const struct rect edge = { x - border_left, y - border_top,
+				x + padding_width + border_right,
+				y + padding_height + border_bottom };
+		struct box *outer = masked_box;
+		struct rect area = r;
+		int step;
+
+		area.x0 = max(area.x0, clip->x0);
+		area.y0 = max(area.y0, clip->y0);
+		area.x1 = min(area.x1, clip->x1);
+		area.y1 = min(area.y1, clip->y1);
+		if (area.x0 >= area.x1 || area.y0 >= area.y1 ||
+				box->mask == NULL)
+			return true;
+		if (ctx->plot->clip(ctx, clip) == NSERROR_OK &&
+				ctx->plot->mask_start(ctx, &area) ==
+				NSERROR_OK) {
+			masked_box = box;
+			plotted = html_redraw_box(html, box, x_parent, y_parent,
+					&area, scale, current_background_color,
+					ctx);
+			masked_box = outer;
+			for (step = 0; step < 2; step++) {
+				ctx->plot->mask_step(ctx);
+				plotted &= html_redraw_mask(box, &edge, &area,
+						scale, &html->unit_len_ctx,
+						ctx);
+			}
+			ctx->plot->mask_end(ctx);
+			return plotted && ctx->plot->clip(ctx, clip) ==
+					NSERROR_OK;
 		}
 	}
 
