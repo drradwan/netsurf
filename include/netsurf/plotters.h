@@ -418,12 +418,14 @@ struct plotter_table {
 	 *
 	 * \param ctx The current redraw context.
 	 * \param shape Where that is
+	 * \param clip Nothing outside of this is plotted till the end
 	 * \return NSERROR_OK if it was started, else an error: round_end() must
 	 *         not be called, and corners are square.
 	 */
 	nserror (*round_start)(
 			const struct redraw_context *ctx,
-			const struct round_rect *shape);
+			const struct round_rect *shape,
+			const struct rect *clip);
 	nserror (*round_end)(
 			const struct redraw_context *ctx);
 

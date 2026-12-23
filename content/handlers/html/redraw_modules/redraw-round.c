@@ -90,6 +90,31 @@ static colour faded(colour c, int part)
 	return opacity == 0 ? NS_TRANSPARENT : (c & 0xffffff) | ((colour) (255 - opacity) << 24);
 }
 
+/** Whether a pixel is in one of the corners before this one too */
+static bool in_earlier(const struct rect *corner, int i, int x, int y)
+{
+	while (i-- > 0)
+		if (x >= corner[i].x0 && x < corner[i].x1 &&
+				y >= corner[i].y0 && y < corner[i].y1)
+			return true;
+	return false;
+}
+
+/** The side of a border that a place is of: they meet on the lines between the
+ * corners of both of its shapes */
+static int side_of(const struct rect *e, const int width[4], float x, float y)
+{
+	const float from[4] = { [TOP] = y - e->y0, [RIGHT] = e->x1 - x,
+			[BOTTOM] = e->y1 - y, [LEFT] = x - e->x0 };
+	int side, best = TOP;
+
+	for (side = 1; side < 4; side++)
+		if (from[side] * width[best] < from[best] * width[side] ||
+				(width[best] == 0 && width[side] > 0))
+			best = side;
+	return best;
+}
+
 /* exported interface documented in redraw-round.h */
 bool html_redraw_round_border(const struct round_rect *shape,
 		const struct box_border border[4], const int width[4],
@@ -129,9 +154,6 @@ bool html_redraw_round_border(const struct round_rect *shape,
 		return false;
 
 	for (i = 0; i < 4; i++) {
-		const bool is_left = i == 0 || i == 3, is_top = i < 2;
-		const int side = is_left ? LEFT : RIGHT;
-		const int end = is_top ? TOP : BOTTOM;
 		const int x1 = min(corner[i].x1, clip->x1);
 		const int y1 = min(corner[i].y1, clip->y1);
 
@@ -143,23 +165,17 @@ bool html_redraw_round_border(const struct round_rect *shape,
 				colour now = NS_TRANSPARENT;
 
 				if (x < x1) {
-					const int part = round_rect_coverage(
-							shape, x, y) -
+					const int part = in_earlier(corner, i,
+							x, y) ? 0 :
+						round_rect_coverage(shape,
+							x, y) -
 						round_rect_coverage(&inside,
 							x, y);
-					/* they meet on the line between the
-					 * corners of both shapes */
-					const float across = is_left ?
-							x + 0.5f - e->x0 :
-							e->x1 - x - 0.5f;
-					const float down = is_top ?
-							y + 0.5f - e->y0 :
-							e->y1 - y - 0.5f;
 
 					if (part > 0)
-						now = faded(across * width[end] <
-							down * width[side] ?
-							c[side] : c[end], part);
+						now = faded(c[side_of(e, width,
+							x + 0.5f, y + 0.5f)],
+							part);
 				}
 				if (x == x1 || now != had) {
 					if (!plot(ctx, clip, had, from, y, x,
@@ -175,11 +191,24 @@ bool html_redraw_round_border(const struct round_rect *shape,
 }
 
 /* exported interface documented in redraw-round.h */
-bool html_round_start(const struct round_rect *shape,
+void html_round_background(const struct round_rect *shape,
+		const struct box_border border[4], const int width[4],
+		struct round_rect *background)
+{
+	int less[4], side;
+
+	for (side = 0; side < 4; side++)
+		less[side] = width[side] >= 2 && (border[side].c >> 24) == 0xff;
+	html_round_inside(shape, less, background);
+}
+
+/* exported interface documented in redraw-round.h */
+bool html_round_start(const struct round_rect *shape, const struct rect *clip,
 		const struct redraw_context *ctx)
 {
 	return shape != NULL && ctx->plot->round_start != NULL &&
-			ctx->plot->round_start(ctx, shape) == NSERROR_OK;
+			ctx->plot->round_start(ctx, shape, clip) ==
+			NSERROR_OK;
 }
 
 /* exported interface documented in redraw-round.h */

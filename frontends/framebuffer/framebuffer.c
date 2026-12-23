@@ -1479,9 +1479,32 @@ struct fb_round {
 	struct round_rect shape;	/**< in the surface's coordinates */
 	struct rect corner[4];		/**< of it, within the surface */
 	uint32_t *had[4];
+	size_t pixels;			/**< of all four */
 	struct fb_round *outer;
 };
 static struct fb_round *fb_rounds = NULL;
+
+/* Safety limit; pixels kept for all shapes within each other; source: two
+ * circles as large as the TV's screen of 1920x1080; larger: a page that has
+ * many in each other takes the TV's memory (4 bytes each), smaller: the inner
+ * ones of such a page stay square. fb_rounds_refused counts those it bound. */
+#define FB_ROUND_PIXELS (2 * 1920 * 1080)
+static size_t fb_round_pixels = 0;
+static unsigned int fb_rounds_refused = 0;
+
+/** Whether a pixel is at an earlier corner of a shape too */
+static bool at_earlier_corner(const struct fb_round *round, int corner, int x,
+		int y)
+{
+	while (corner-- > 0) {
+		const struct rect *r = &round->corner[corner];
+
+		if (round->had[corner] != NULL && x >= r->x0 && x < r->x1 &&
+				y >= r->y0 && y < r->y1)
+			return true;
+	}
+	return false;
+}
 
 static uint32_t *surface_row(uint8_t *ptr, int linelen, int y)
 {
@@ -1542,12 +1565,13 @@ static nserror framebuffer_plot_pixels(const struct redraw_context *ctx,
  * is put back over it.
  */
 static nserror framebuffer_plot_round_start(const struct redraw_context *ctx,
-		const struct round_rect *shape)
+		const struct round_rect *shape, const struct rect *clip)
 {
+	struct rect seen = *clip;
 	enum nsfb_format_e format;
 	struct fb_round *round;
 	int width, height, linelen, i, y;
-	size_t width_of_row;
+	size_t width_of_row, pixels;
 	uint8_t *ptr;
 
 	nsfb_get_geometry(nsfb, &width, &height, &format);
@@ -1564,22 +1588,41 @@ static nserror framebuffer_plot_round_start(const struct redraw_context *ctx,
 		round->shape.edge.y0 -= group->ty0;
 		round->shape.edge.x1 -= group->tx0;
 		round->shape.edge.y1 -= group->ty0;
+		seen.x0 -= group->tx0;
+		seen.y0 -= group->ty0;
+		seen.x1 -= group->tx0;
+		seen.y1 -= group->ty0;
 	}
+	if (seen.x0 < 0) seen.x0 = 0;
+	if (seen.y0 < 0) seen.y0 = 0;
+	if (seen.x1 > width) seen.x1 = width;
+	if (seen.y1 > height) seen.y1 = height;
 	nsfb_get_buffer(nsfb, &ptr, &linelen);
 	for (i = 0; i < 4; i++) {
 		struct rect *r = &round->corner[i];
 
 		*r = round_rect_corner(&round->shape, i);
-		if (r->x0 < 0) r->x0 = 0;
-		if (r->y0 < 0) r->y0 = 0;
-		if (r->x1 > width) r->x1 = width;
-		if (r->y1 > height) r->y1 = height;
+		if (r->x0 < seen.x0) r->x0 = seen.x0;
+		if (r->y0 < seen.y0) r->y0 = seen.y0;
+		if (r->x1 > seen.x1) r->x1 = seen.x1;
+		if (r->y1 > seen.y1) r->y1 = seen.y1;
 		if (r->x0 >= r->x1 || r->y0 >= r->y1)
 			continue;
+		pixels = (size_t) (r->x1 - r->x0) * (r->y1 - r->y0);
+		if (fb_round_pixels + pixels > FB_ROUND_PIXELS) {
+			if (fb_rounds_refused++ == 0)
+				NSLOG(netsurf, WARNING,
+				      "round corners within others: too many pixels");
+			continue;
+		}
 		width_of_row = (size_t) (r->x1 - r->x0) * sizeof(uint32_t);
 		/* one that there is no memory for stays square */
-		round->had[i] = malloc(width_of_row * (r->y1 - r->y0));
-		for (y = r->y0; round->had[i] != NULL && y < r->y1; y++)
+		round->had[i] = malloc(pixels * sizeof(uint32_t));
+		if (round->had[i] == NULL)
+			continue;
+		round->pixels += pixels;
+		fb_round_pixels += pixels;
+		for (y = r->y0; y < r->y1; y++)
 			memcpy(round->had[i] + (y - r->y0) * (r->x1 - r->x0),
 					surface_row(ptr, linelen, y) + r->x0,
 					width_of_row);
@@ -1610,7 +1653,8 @@ static nserror framebuffer_plot_round_end(const struct redraw_context *ctx)
 			for (x = r->x0; x < r->x1; x++, had++) {
 				uint32_t in, out = 256;
 
-				if (row[x] == *had)
+				if (row[x] == *had || at_earlier_corner(round,
+						i, x, y))
 					continue;
 				in = round_rect_coverage(&round->shape, x, y);
 				if (in == 256)
@@ -1625,8 +1669,10 @@ static nserror framebuffer_plot_round_end(const struct redraw_context *ctx)
 					0xff00ff00);
 			}
 		}
-		free(round->had[i]);
 	}
+	for (i = 0; i < 4; i++)
+		free(round->had[i]);
+	fb_round_pixels -= round->pixels;
 	fb_rounds = round->outer;
 	free(round);
 	return NSERROR_OK;

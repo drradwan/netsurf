@@ -1060,12 +1060,12 @@ knockout_plot_pixels(const struct redraw_context *ctx,
 
 static nserror
 knockout_plot_round_start(const struct redraw_context *ctx,
-		const struct round_rect *shape)
+		const struct round_rect *shape, const struct rect *clip)
 {
 	if (real_plot.round_start == NULL)
 		return NSERROR_NOT_IMPLEMENTED;
 	knockout_plot_flush(ctx);
-	return real_plot.round_start(ctx, shape);
+	return real_plot.round_start(ctx, shape, clip);
 }
 
 static nserror

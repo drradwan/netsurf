@@ -34,8 +34,20 @@ bool html_redraw_round_border(const struct round_rect *shape,
 		const struct box_border border[4], const int width[4],
 		const struct rect *clip, const struct redraw_context *ctx);
 
-/** Begin what is seen only in a shape, if there is one: for html_round_end() */
-bool html_round_start(const struct round_rect *shape,
+/**
+ * The shape for the background of a box that has a border
+ *
+ * Under an opaque border it ends before that does: it would show through the
+ * edge of its curve.
+ */
+void html_round_background(const struct round_rect *shape,
+		const struct box_border border[4], const int width[4],
+		struct round_rect *background);
+
+/** Begin what is seen only in a shape, if there is one: for html_round_end()
+ *
+ * \param clip  Nothing outside of this is plotted till then */
+bool html_round_start(const struct round_rect *shape, const struct rect *clip,
 		const struct redraw_context *ctx);
 void html_round_end(bool started, const struct redraw_context *ctx);
 
