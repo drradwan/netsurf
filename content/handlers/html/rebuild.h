@@ -111,6 +111,9 @@ void html_shadow_styles_free(struct html_content *c);
 /** Note that a rule counted what comes after an element, see node_count_siblings */
 void html_note_counted_after(dom_node *n);
 
+/** Note that a rule looked whether an element, or one of its name, is the last */
+void html_note_asked_last(dom_node *n, bool same_name);
+
 /** Note that a rule looked whether an element is empty */
 void html_note_asked_empty(dom_node *n);
 

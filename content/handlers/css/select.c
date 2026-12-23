@@ -79,6 +79,10 @@ static css_error node_is_empty(void *pw, void *node, bool *match);
 static css_error style_counts_siblings(void *pw, void *node,
 		bool same_name, bool after, int32_t *count);
 static css_error style_asks_empty(void *pw, void *node, bool *match);
+static css_error node_is_last(void *pw, void *node, bool same_name,
+		bool *match);
+static css_error style_asks_last(void *pw, void *node, bool same_name,
+		bool *match);
 static css_error node_is_link(void *pw, void *node, bool *match);
 static css_error node_is_hover(void *pw, void *node, bool *match);
 static css_error node_is_active(void *pw, void *node, bool *match);
@@ -160,6 +164,7 @@ static css_select_handler selection_handler = {
 	style_kept_answer,
 	style_has_answer,
 	style_container,
+	style_asks_last,
 };
 
 /** Leave an address as it is written: a declaration is kept as text, to be read
@@ -471,6 +476,7 @@ css_error nscss_query_match(nscss_query *query, dom_node *node,
 	query_handler.node_is_visited = query_node_is_visited;
 	query_handler.node_count_siblings = node_count_siblings;
 	query_handler.node_is_empty = node_is_empty;
+	query_handler.node_is_last = node_is_last;
 	query_handler.node_is_scope = query_node_is_scope;
 	query_handler.node_shadow_host = NULL;
 	query_handler.node_kept_answer = NULL;
@@ -1627,6 +1633,33 @@ css_error node_count_siblings(void *pw, void *n, bool same_name,
 	return CSS_OK;
 }
 
+/** Whether no element, or none of the same name, comes after a node */
+static css_error node_is_last(void *pw, void *n, bool same_name, bool *match)
+{
+	dom_node *node = dom_node_ref(n), *next;
+	dom_string *name = NULL;
+
+	if (same_name && (dom_node_get_node_name(node, &name) != DOM_NO_ERR ||
+			name == NULL)) {
+		dom_node_unref(node);
+		return CSS_NOMEM;
+	}
+	*match = true;
+	while (node != NULL && *match) {
+		next = NULL;
+		dom_node_get_next_sibling(node, &next);
+		dom_node_unref(node);
+		node = next;
+		if (node_count_siblings_check(node, same_name, name) != 0)
+			*match = false;
+	}
+	if (node != NULL)
+		dom_node_unref(node);
+	if (name != NULL)
+		dom_string_unref(name);
+	return CSS_OK;
+}
+
 /** The first element from a node on, whose reference is given up: the tree
  * holds it */
 static void *element_from(dom_node *n)
@@ -1716,6 +1749,14 @@ static css_error style_counts_siblings(void *pw, void *node,
 	if (after)
 		html_note_counted_after(node);
 	return node_count_siblings(pw, node, same_name, after, count);
+}
+
+/** node_is_last for a style, which is outdated when that changes */
+static css_error style_asks_last(void *pw, void *node, bool same_name,
+		bool *match)
+{
+	html_note_asked_last(node, same_name);
+	return node_is_last(pw, node, same_name, match);
 }
 
 /** node_is_empty for a style, which is outdated when the node fills */

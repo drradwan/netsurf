@@ -85,6 +85,8 @@ struct node_style {
 	bool outdated;			/**< To be selected again */
 	bool outdated_below;		/**< And so for all below it */
 	bool counted_after;		/**< A rule counted what follows it */
+	bool asked_last;		/**< A rule looked if any does */
+	bool asked_last_of_type;	/**< Or any of its name */
 	bool asked_empty;		/**< A rule looked if it is empty */
 	bool to_ask;			/**< Listed in to_ask */
 	unsigned char changes;		/**< Of enum change, while listed */
@@ -482,6 +484,9 @@ static void outdate_children(dom_node *n)
 	}
 }
 
+/** How many styles were selected or composed since this was told, for the log */
+static unsigned int styled;
+
 /** Select the styles of an element, or compose those selected before */
 static css_select_results *make_style(html_content *c, dom_node *n,
 		css_select_results *parent, bool select)
@@ -493,6 +498,7 @@ static css_select_results *make_style(html_content *c, dom_node *n,
 	nscss_select_ctx ctx;
 	uint32_t *shared;
 
+	styled++;
 	ctx.ctx = select_ctx_of(c, n, &shared);
 	ctx.quirks = (c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
 	ctx.base_url = c->base_url;
@@ -668,6 +674,17 @@ void html_note_counted_after(dom_node *n)
 
 	if (ns != NULL)
 		ns->counted_after = true;
+}
+
+/* exported interface documented in html/rebuild.h */
+void html_note_asked_last(dom_node *n, bool same_name)
+{
+	struct node_style *ns = node_style(n, true);
+
+	if (ns != NULL && same_name)
+		ns->asked_last_of_type = true;
+	else if (ns != NULL)
+		ns->asked_last = true;
 }
 
 /* exported interface documented in html/rebuild.h */
@@ -1160,6 +1177,23 @@ void html_state_changed(html_content *c, dom_node *element, const char *pseudo)
 		outdate_scope(c, element, scope, CHANGED_STYLE);
 }
 
+/** Whether two elements are of the same type, as :last-of-type compares */
+static bool same_name(dom_node *a, dom_node *b)
+{
+	dom_string *of_a = NULL, *of_b = NULL;
+	bool same;
+
+	dom_node_get_node_name(a, &of_a);
+	dom_node_get_node_name(b, &of_b);
+	same = of_a != NULL && of_b != NULL &&
+			dom_string_caseless_isequal(of_a, of_b);
+	if (of_a != NULL)
+		dom_string_unref(of_a);
+	if (of_b != NULL)
+		dom_string_unref(of_b);
+	return same;
+}
+
 /** What is in an element changed: its boxes, and :empty */
 static void contents_changed(html_content *c, dom_node *parent)
 {
@@ -1195,6 +1229,7 @@ void html_child_changed(html_content *c, dom_node *parent, dom_node *child,
 		"last-of-type", "only-of-type", "nth-last-of-type"
 	};
 	bool order_matters = true, beside = false;
+	bool nearest = true, nearest_of_type = true;
 	dom_node *n;
 	size_t i;
 
@@ -1238,12 +1273,24 @@ void html_child_changed(html_content *c, dom_node *parent, dom_node *child,
 		while (n != NULL) {
 			struct node_style *ns = node_style(n, false);
 			dom_node *previous = NULL;
+			bool counts = is_element(n);
+			bool counts_of_type = counts && nearest_of_type &&
+					same_name(n, child);
 
-			if (ns != NULL && ns->counted_after) {
+			/* What is the last can only be another where nothing
+			 * else is between it and the child */
+			if (ns != NULL && (ns->counted_after ||
+					(ns->asked_last && counts && nearest) ||
+					(ns->asked_last_of_type &&
+					counts_of_type))) {
 				outdate(n, true);
 				if (beside)
 					order_matters = true;
 			}
+			if (counts)
+				nearest = false;
+			if (counts_of_type)
+				nearest_of_type = false;
 			dom_node_get_previous_sibling(n, &previous);
 			dom_node_unref(n);
 			n = previous;
@@ -2227,9 +2274,11 @@ static nserror reflow(html_content *c)
 	/* iframes that came, went or got a new src, once laid out */
 	if (c->bw != NULL)
 		browser_window_sync_iframes(c->bw);
-	NSLOG(netsurf, INFO, "rebuilt %s%u: boxes %d ms, layout %d ms",
-			all ? "all " : "", all ? 1 : count,
-			(int) (made - start), (int) (laid_out - made));
+	NSLOG(netsurf, INFO,
+			"rebuilt %s%u: boxes %d ms, layout %d ms, styled %u",
+			all ? "all " : "", all ? 1 : count, (int) (made - start),
+			(int) (laid_out - made), styled);
+	styled = 0;
 
 	if (c->visible_select_menu != NULL &&
 			c->visible_select_menu->box == NULL)
