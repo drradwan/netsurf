@@ -66,7 +66,9 @@ struct redraw_later {
 	struct rect clip;
 	colour background;
 	int32_t z;
-	size_t order;
+	size_t order;	/* in the tree: the fixed ones after one, its own */
+	size_t kept;
+	const struct box *within;	/* a fixed one: whose layer it is in */
 };
 struct redraw_layer {
 	struct redraw_later *boxes;
@@ -77,6 +79,9 @@ static struct redraw_layer *redraw_layer = NULL;
  * the root paints, at the window, as the boxes around them may be scrolled
  * or clipped away (CSS 2.1 9.6.1) */
 static unsigned int redraw_in_fixed = 0;
+/* those the root has kept: each is painted in the layer it is in, if that is
+ * painted, else in its turn by the root */
+static struct redraw_layer *redraw_fixed = NULL;
 
 /* CSS 2.1 Appendix E steps 4, 5 and 7: in what a float container paints,
  * the backgrounds and borders of its in-flow blocks come first, then its
@@ -140,8 +145,9 @@ static bool redraw_keep(struct redraw_layer *layer, struct box *box,
 	later->y_parent = y_parent;
 	later->clip = *clip;
 	later->background = background;
-	later->z = box_layer_z(box);
-	later->order = layer->count;
+	later->z = box_root_z(box);
+	later->order = later->kept = layer->count;
+	later->within = NULL;
 	return true;
 }
 
@@ -163,12 +169,31 @@ static bool redraw_later(struct box *box, int x_parent, int y_parent,
 			background);
 }
 
+/** How many of the first boxes of a layer come before one in the tree */
+static size_t redraw_kept_before(const struct redraw_layer *layer,
+		size_t count, const struct box *box)
+{
+	size_t low = 0;
+
+	while (low < count) {
+		size_t middle = low + (count - low) / 2;
+
+		if (box_is_before(layer->boxes[middle].box, box))
+			low = middle + 1;
+		else
+			count = middle;
+	}
+	return low;
+}
+
 /**
  * Keep the fixed boxes in the tree under a box which are not in another.
- * (x, y) is where the page's origin is, at a scroll of 0.
+ * (x, y) is where the page's origin is, at a scroll of 0, and count how many
+ * the layer had kept that are not fixed.
  */
 static bool redraw_keep_fixed(struct redraw_layer *layer, struct box *box,
-		int x, int y, const struct rect *clip, colour background)
+		int x, int y, const struct rect *clip, colour background,
+		size_t count)
 {
 	struct box *c;
 
@@ -188,10 +213,38 @@ static bool redraw_keep_fixed(struct redraw_layer *layer, struct box *box,
 			}
 			if (!redraw_keep(layer, c, px, py, clip, background))
 				return false;
+			layer->boxes[layer->count - 1].order =
+					redraw_kept_before(layer, count, c);
+			layer->boxes[layer->count - 1].within =
+					box_fixed_layer(c);
 		} else if (!redraw_keep_fixed(layer, c, x, y, clip,
-				background)) {
+				background, count)) {
 			return false;
 		}
+	}
+	return true;
+}
+
+/** Take the fixed boxes that are in the layer of a box from the root */
+static bool redraw_take_fixed(struct redraw_layer *layer,
+		const struct box *box)
+{
+	size_t i, count = layer->count;
+
+	for (i = 0; redraw_fixed != NULL && i < redraw_fixed->count; i++) {
+		struct redraw_later *later = &redraw_fixed->boxes[i];
+
+		if (later->within != box)
+			continue;
+		if (!redraw_keep(layer, later->box, later->x_parent,
+				later->y_parent, &later->clip,
+				later->background))
+			return false;
+		layer->boxes[layer->count - 1].z = box_layer_z(later->box);
+		layer->boxes[layer->count - 1].order =
+				redraw_kept_before(layer, count, later->box);
+		later->box = NULL;
+		later->within = NULL;
 	}
 	return true;
 }
@@ -203,7 +256,9 @@ static int redraw_later_cmp(const void *a, const void *b)
 	if (la->z != lb->z)
 		return la->z < lb->z ? -1 : 1;
 	/* tree order */
-	return la->order < lb->order ? -1 : la->order > lb->order;
+	if (la->order != lb->order)
+		return la->order < lb->order ? -1 : 1;
+	return la->kept < lb->kept ? -1 : la->kept > lb->kept;
 }
 
 /**
@@ -1750,6 +1805,7 @@ bool html_redraw_box(const html_content *html, struct box *box,
 {
 	struct redraw_layer layer = { NULL, 0, 0 };
 	struct redraw_layer *outer = redraw_layer;
+	struct redraw_layer *outer_fixed = redraw_fixed;
 	unsigned int outer_in_fixed = redraw_in_fixed;
 	bool fixed = box_is_at_window(box);
 	bool ok, cut;
@@ -1759,8 +1815,10 @@ bool html_redraw_box(const html_content *html, struct box *box,
 		return redraw_box(html, box, x_parent, y_parent, clip, scale,
 				current_background_color, ctx);
 
-	if (box->parent == NULL)
+	if (box->parent == NULL) {
 		redraw_in_fixed = 0;
+		redraw_fixed = NULL;
+	}
 	redraw_layer = &layer;
 	if (fixed)
 		redraw_in_fixed++;
@@ -1773,7 +1831,11 @@ bool html_redraw_box(const html_content *html, struct box *box,
 
 		html_window_scrolled((html_content *) html, &sx, &sy);
 		ok = redraw_keep_fixed(&layer, box, x_parent + sx,
-				y_parent + sy, clip, current_background_color);
+				y_parent + sy, clip, current_background_color,
+				layer.count);
+		redraw_fixed = &layer;
+	} else if (ok && box->parent != NULL) {
+		ok = redraw_take_fixed(&layer, box);
 	}
 
 	if (layer.count > 1)
@@ -1787,6 +1849,8 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	for (i = 0; ok && i < layer.count; i++) {
 		struct redraw_later *later = &layer.boxes[i];
 
+		if (later->box == NULL)
+			continue;	/* painted in the layer it is in */
 		ok = html_redraw_box(html, later->box,
 				later->x_parent, later->y_parent,
 				&later->clip, scale, later->background, ctx);
@@ -1794,6 +1858,7 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	html_round_end(cut, ctx);
 	free(layer.boxes);
 	redraw_layer = outer;
+	redraw_fixed = outer_fixed;
 	redraw_in_fixed = outer_in_fixed;
 	return ok;
 }

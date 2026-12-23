@@ -314,6 +314,24 @@ box_move_xy(struct box *b, enum box_walk_dir dir, int *x, int *y)
 
 
 /**
+ * Where a box is for box_move_xy(), after what is in it: there it was moved by
+ * its scroll, and a box at the window is not where the boxes around it are
+ */
+static void box_leave_xy(struct box *b, int *x, int *y, bool scrolled)
+{
+	if (scrolled) {
+		*x += box_scrolled_x(b);
+		*y += box_scrolled_y(b);
+	}
+	if (box_is_at_window(b) && b->parent != NULL) {
+		box_coords(b->parent, x, y);
+		*x += b->x - box_scrolled_x(b->parent);
+		*y += b->y - box_scrolled_y(b->parent);
+	}
+}
+
+
+/**
  * Itterator for walking to next box in interaction order
  *
  * \param b	box to find next box from
@@ -334,6 +352,7 @@ box_next_xy(struct box *b, int *x, int *y, bool skip_children)
 
 	if (skip_children) {
 		/* Caller is not interested in any kind of children */
+		box_leave_xy(b, x, y, false);
 		goto skip_children;
 	}
 
@@ -355,6 +374,7 @@ box_next_xy(struct box *b, int *x, int *y, bool skip_children)
 		*y = ty;
 		return n;
 	}
+	box_leave_xy(b, x, y, true);
 
  skip_children:
 	tx = *x; ty = *y;
@@ -379,6 +399,7 @@ box_next_xy(struct box *b, int *x, int *y, bool skip_children)
 	while (b) {
 		while (!b->next && b->parent) {
 			b = box_move_xy(b, BOX_WALK_PARENT, x, y);
+			box_leave_xy(b, x, y, true);
 			if (box_is_float(b)) {
 				/* Go on to next float, if there is one */
 				goto skip_children;
@@ -399,6 +420,7 @@ box_next_xy(struct box *b, int *x, int *y, bool skip_children)
 
 		} else if (b->parent) {
 			b = box_move_xy(b, BOX_WALK_PARENT, x, y);
+			box_leave_xy(b, x, y, true);
 			if (box_is_float(b)) {
 				/* Go on to next float, if there is one */
 				goto skip_children;
@@ -597,13 +619,14 @@ box_nearest_text_box(const css_unit_ctx *unit_len_ctx,
 /* Exported function documented in html/box.h */
 void box_coords(struct box *box, int *x, int *y)
 {
-	bool fixed = box_in_fixed(box);
+	/* what is around a box at the window does not scroll it */
+	bool fixed = false;
 
 	*x = box->x;
 	*y = box->y;
 	while (box->parent) {
 		if (box_is_at_window(box))
-			fixed = false;
+			fixed = true;
 		if (box_is_float(box)) {
 			assert(box->float_container);
 			box = box->float_container;
@@ -704,19 +727,92 @@ int32_t box_layer_z(const struct box *box)
 	return z;
 }
 
+/* exported interface documented in html/box_inspect.h */
+int32_t box_root_z(const struct box *box)
+{
+	int32_t z = box_layer_z(box), own = z, around;
+	const struct box *b;
+
+	if (!box_is_at_window(box))
+		return z;
+	for (b = box->parent; b != NULL && b->parent != NULL; b = b->parent) {
+		if (box_is_at_window(b))
+			return own;	/* it is in that one's layer */
+		if (box_makes_layer(b) && css_computed_position(b->style) !=
+					CSS_POSITION_STATIC &&
+				css_computed_z_index(b->style, &around) ==
+					CSS_Z_INDEX_SET)
+			z = around;
+	}
+	return z;
+}
+
+/* exported interface documented in html/box_inspect.h */
+bool box_is_before(const struct box *a, const struct box *b)
+{
+	const struct box *up, *next;
+	unsigned int da = 0, db = 0;
+
+	for (up = a; up->parent != NULL; up = up->parent)
+		da++;
+	for (up = b; up->parent != NULL; up = up->parent)
+		db++;
+	if (a == b)
+		return false;
+	for (; da > db; da--) {
+		a = a->parent;
+		if (a == b)
+			return false;	/* in b */
+	}
+	for (; db > da; db--) {
+		b = b->parent;
+		if (a == b)
+			return true;	/* b is in a */
+	}
+	while (a->parent != b->parent) {
+		a = a->parent;
+		b = b->parent;
+	}
+	/* from both at once: the nearer end is found first */
+	for (up = a->next, next = b->next; ; up = up->next, next = next->next) {
+		if (up == b || next == NULL)
+			return true;
+		if (next == a || up == NULL)
+			return false;
+	}
+}
+
+/* exported interface documented in html/box_inspect.h */
+const struct box *box_fixed_layer(const struct box *box)
+{
+	const struct box *b, *layer = NULL;
+	int32_t z = box_layer_z(box), around;
+
+	for (b = box->parent; b->parent != NULL; b = b->parent) {
+		if (box_is_at_window(b))
+			return layer != NULL ? layer : b;
+		if (b->style == NULL)
+			continue;
+		if (is_group(b) || box_overflow_x(b) != CSS_OVERFLOW_VISIBLE ||
+				box_overflow_y(b) != CSS_OVERFLOW_VISIBLE)
+			layer = NULL, z = -1;	/* go on: a fixed one? */
+		if (z >= 0 && layer == NULL && box_makes_layer(b) &&
+				(z == 0 || (css_computed_position(b->style) !=
+					CSS_POSITION_STATIC &&
+				css_computed_z_index(b->style, &around) ==
+					CSS_Z_INDEX_SET)))
+			layer = b;
+	}
+	return layer != NULL ? layer : b;
+}
+
 /** The box whose layer a box is painted in, as html_redraw_box() has it */
 static const struct box *layer_around(const struct box *box)
 {
 	const struct box *b;
 
-	if (box_is_at_window(box)) {
-		/* in another fixed one's, or in the root's */
-		for (b = box->parent; b != NULL && b->parent != NULL;
-				b = b->parent)
-			if (box_is_at_window(b))
-				return b;
-		return b;
-	}
+	if (box_is_at_window(box))
+		return box_fixed_layer(box);
 	for (b = box->parent; b != NULL && b->parent != NULL; b = b->parent)
 		if (box_makes_layer(b))
 			return b;
@@ -784,12 +880,12 @@ static bool is_over(const struct box *layer, const struct box *before,
 		layer = layer_around(layer);
 		before = layer_around(before);
 	}
-	za = box_layer_z(upper);
-	zb = box_layer_z(lower);
+	za = layer->parent == NULL ? box_root_z(upper) : box_layer_z(upper);
+	zb = layer->parent == NULL ? box_root_z(lower) : box_layer_z(lower);
 	if (za != zb)
 		return za > zb;
-	/* the root keeps its fixed ones after the others */
-	return box_is_at_window(upper) || box_is_at_window(lower) == false;
+	/* what is fixed is looked at after the rest, wherever in the tree */
+	return box_is_before(lower, upper);
 }
 
 /* exported interface documented in html/box_inspect.h */
@@ -857,6 +953,30 @@ static bool is_of_layer(const struct box *box, const struct box *layer)
 	return false;
 }
 
+/** Whether a box around one that holds a fixed box cuts it away at a point:
+ * box_at_point() has gone into it only for the fixed one */
+static bool is_cut_away(const css_unit_ctx *unit_len_ctx,
+		const struct box *box, int x, int y)
+{
+	struct box *b;
+	bool physically;
+
+	if (box->parent == NULL || (box->parent->flags & HOLDS_FIXED) == 0)
+		return false;
+	while (!box_is_at_window(box) && box->parent != NULL) {
+		int at_x = x, at_y = y, bx, by;
+
+		b = box_is_float(box) ? box->float_container : box->parent;
+		box_coords(b, &bx, &by);
+		if (!box_transform_from_page(unit_len_ctx, b, &at_x, &at_y) ||
+				!box_contains_point(unit_len_ctx, b,
+					at_x - bx, at_y - by, &physically))
+			return true;
+		box = b;
+	}
+	return false;
+}
+
 /* Exported function documented in html/box.h */
 struct box *
 box_at_point(const css_unit_ctx *unit_len_ctx,
@@ -873,6 +993,8 @@ box_at_point(const css_unit_ctx *unit_len_ctx,
 	while ((box = box_next_xy(box, box_x, box_y, skip_children))) {
 		int at_x = x, at_y = y;
 
+		if (box_is_at_window(box))
+			box_coords(box, box_x, box_y);
 		if (box_transform_from_page(unit_len_ctx, box, &at_x, &at_y) &&
 				box_contains_point(unit_len_ctx, box,
 						at_x - *box_x, at_y - *box_y,
@@ -881,9 +1003,14 @@ box_at_point(const css_unit_ctx *unit_len_ctx,
 			*box_y -= box_scrolled_y(box);
 
 			if (physically && (layer == NULL ||
-					is_of_layer(box, layer)))
+					is_of_layer(box, layer)) &&
+					!is_cut_away(unit_len_ctx, box, x, y))
 				return box;
 
+			skip_children = false;
+		} else if (box->flags & HOLDS_FIXED) {
+			*box_x -= box_scrolled_x(box);
+			*box_y -= box_scrolled_y(box);
 			skip_children = false;
 		} else {
 			skip_children = true;

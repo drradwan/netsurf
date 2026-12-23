@@ -5880,6 +5880,14 @@ static bool position_in(struct box *box, struct box *viewport, int vx, int vy,
 			vx + box->x, vy + box->y, content);
 }
 
+/** Tell the boxes around a fixed one of it: see box_at_point() */
+static void hold_fixed(struct box *box)
+{
+	for (; box != NULL && (box->flags & HOLDS_FIXED) == 0;
+			box = box->parent)
+		box->flags |= HOLDS_FIXED;
+}
+
 /**
  * Recursively layout and position absolutely positioned boxes.
  *
@@ -5922,6 +5930,7 @@ layout_position_absolute(struct box *box,
 				} else {
 					c->flags &= ~FIXED_WITHIN;
 					content->layout_has_fixed = true;
+					hold_fixed(c->parent);
 				}
 				if (!layout_absolute(c, viewport,
 						vx, vy, content))

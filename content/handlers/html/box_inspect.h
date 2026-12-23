@@ -88,6 +88,24 @@ bool box_is_at_window(const struct box *box);
 /** The z-index of a box that makes a layer */
 int32_t box_layer_z(const struct box *box);
 
+/**
+ * The z-index a layer has among those of the layer it is painted in
+ *
+ * A fixed box is painted by the root, but goes with the box around it that has
+ * a z-index, if one has: with the outermost, which is among the root's.
+ */
+int32_t box_root_z(const struct box *box);
+
+/**
+ * The box whose layer a fixed one is painted in: the one it is written in, or
+ * if it has a z-index, the nearest that has one too. It is the root's if a box
+ * around it would cut it off or fade it as a part of itself.
+ */
+const struct box *box_fixed_layer(const struct box *box);
+
+/** Whether a box comes before another in the tree; one it is in does */
+bool box_is_before(const struct box *a, const struct box *b);
+
 /** Whether a pointer can hit a box, by its style */
 bool box_can_be_hit(const struct box *box);
 
