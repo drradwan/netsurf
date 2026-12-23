@@ -249,8 +249,10 @@ static float before(float at)
 	return table[(int) ((at / DEVIATIONS + 1) * STEPS / 2 + 0.5f)];
 }
 
-/* Confidence; larger: corners take long, smaller: they have steps */
-#define FILTER_ROWS 12
+/* Confidence; how many rows stand for the curves at one end of a shape; larger:
+ * corners take long, smaller: they have steps */
+#define CURVE_ROWS 4
+#define FILTER_ROWS (2 * CURVE_ROWS + 1)
 
 /** What the filter shows at a row: some rows of the shape, and how much of each */
 struct filter {
@@ -277,29 +279,43 @@ static float side_at(const struct round_rect *s, float y, bool left)
 	return radius[0] * (1 - sqrtf(1 - down * down));
 }
 
-static void set_filter(struct filter *f, const struct round_rect *s, bool round,
-		float y)
+/** Add n rows that stand for what is between two heights of the shape */
+static void add_rows(struct filter *f, const struct round_rect *s, float y,
+		float from, float to, int n)
+{
+	int i;
+
+	if (from >= to)
+		return;
+	for (i = 0; i < n; i++) {
+		const float a = from + (to - from) * i / n;
+		const float b = from + (to - from) * (i + 1) / n;
+		const float weight = before((b - y) / f->deviation) -
+				before((a - y) / f->deviation);
+
+		if (weight <= 0)
+			continue;
+		f->weight[f->n] = weight;
+		f->left[f->n] = s->edge.x0 + side_at(s, (a + b) / 2, true);
+		f->right[f->n++] = s->edge.x1 -
+				side_at(s, (a + b) / 2, false);
+	}
+}
+
+static void set_filter(struct filter *f, const struct round_rect *s, float y)
 {
 	const float reach = DEVIATIONS * f->deviation;
 	const float from = fmaxf(s->edge.y0, y - reach);
 	const float to = fminf(s->edge.y1, y + reach);
-	int i;
+	/* between the curves all rows are alike: one is enough */
+	const float top = s->edge.y0 + fmaxf(s->radius[0][1], s->radius[1][1]);
+	const float bottom = fmaxf(top, s->edge.y1 - fmaxf(s->radius[2][1],
+			s->radius[3][1]));
 
 	f->n = 0;
-	if (from >= to)
-		return;
-	f->n = round ? FILTER_ROWS : 1;
-	for (i = 0; i < f->n; i++) {
-		const float a = from + (to - from) * i / f->n;
-		const float b = from + (to - from) * (i + 1) / f->n;
-
-		f->weight[i] = before((b - y) / f->deviation) -
-				before((a - y) / f->deviation);
-		f->left[i] = s->edge.x0 + (round ?
-				side_at(s, (a + b) / 2, true) : 0);
-		f->right[i] = s->edge.x1 - (round ?
-				side_at(s, (a + b) / 2, false) : 0);
-	}
+	add_rows(f, s, y, from, fminf(to, top), CURVE_ROWS);
+	add_rows(f, s, y, fmaxf(from, top), fminf(to, bottom), 1);
+	add_rows(f, s, y, fmaxf(from, bottom), to, CURVE_ROWS);
 }
 
 static float filtered(const struct filter *f, float x)
@@ -350,7 +366,9 @@ static bool plot_shadow(const struct round_rect *box,
 	struct rect to = inset ? *b : (struct rect) { s->x0 - reach,
 			s->y0 - reach, s->x1 + reach, s->y1 + reach };
 	struct filter f = { .deviation = blur / 2 };
-	bool round = false, box_round = false, ok = true;
+	/* the rows, and columns, of the box that no corner is in */
+	struct rect full = *b;
+	bool box_round = false, ok = true;
 	/* Between these a row, or a pixel in it, is as the one before */
 	int same_y0 = s->y0, same_y1 = s->y1, same_x0 = s->x0, same_x1 = s->x1;
 	int i, x, y, width;
@@ -368,7 +386,6 @@ static bool plot_shadow(const struct round_rect *box,
 		const struct rect k = round_rect_corner(shadow, i);
 
 		if (shadow->radius[i][0] > 0) {
-			round = true;
 			if (i == 0 || i == 3)
 				same_x0 = max(same_x0, k.x1);
 			else
@@ -378,7 +395,19 @@ static bool plot_shadow(const struct round_rect *box,
 			else
 				same_y1 = min(same_y1, k.y0);
 		}
-		box_round |= box->radius[i][0] > 0;
+		if (box->radius[i][0] > 0) {
+			const struct rect own = round_rect_corner(box, i);
+
+			box_round = true;
+			if (i == 0 || i == 3)
+				full.x0 = max(full.x0, own.x1);
+			else
+				full.x1 = min(full.x1, own.x0);
+			if (i < 2)
+				full.y0 = max(full.y0, own.y1);
+			else
+				full.y1 = min(full.y1, own.y0);
+		}
 	}
 	same_x0 += reach;
 	same_y0 += reach;
@@ -390,7 +419,7 @@ static bool plot_shadow(const struct round_rect *box,
 	for (y = to.y0; part != NULL && row != NULL && ok && y < to.y1; y++) {
 		if (y == to.y0 || y <= same_y0 || y >= same_y1) {
 			if (reach > 0)
-				set_filter(&f, shadow, round, y + 0.5f);
+				set_filter(&f, shadow, y + 0.5f);
 			for (x = to.x0; x < to.x1; x++) {
 				int in;
 
@@ -410,16 +439,24 @@ static bool plot_shadow(const struct round_rect *box,
 					y >= b->y0 && y < b->y1;
 			int shown = part[x - to.x0];
 
-			if (within && box_round) {
-				const int in = round_rect_coverage(box, x, y);
+			if (within && inset == false && ((y >= full.y0 &&
+					y < full.y1) || (x >= full.x0 &&
+					x < full.x1))) {
+				/* nothing till the box ends, or its corner
+				 * begins */
+				const int end = y >= full.y0 && y < full.y1 ?
+						b->x1 : full.x1;
 
-				shown = shown * (inset ? in : 256 - in) / 256;
-			} else if (within && !inset) {
-				/* nothing till the box ends */
-				for (; x < to.x1 && x < b->x1; x++)
+				for (; x < to.x1 && x < end; x++)
 					row[x - to.x0] = NS_TRANSPARENT;
 				x--;
 				continue;
+			} else if (within && box_round && (y < full.y0 ||
+					y >= full.y1) && (x < full.x0 ||
+					x >= full.x1)) {
+				const int in = round_rect_coverage(box, x, y);
+
+				shown = shown * (inset ? in : 256 - in) / 256;
 			}
 			row[x - to.x0] = x > to.x0 && shown == 0 ?
 					NS_TRANSPARENT : faded(c, shown);
@@ -449,10 +486,25 @@ int html_shadow_reach(const css_computed_style *style,
 	return ceilf(reach);
 }
 
+/** The radius of a corner whose box grows (6.1.1): one that is nearly none
+ * stays so */
+static float spread_radius(float radius, float spread)
+{
+	const float less = spread > 0 && radius < spread ?
+			radius / spread - 1 : 0;
+
+	return radius + spread * (1 + less * less * less);
+}
+
+/* Safety limit; source: what design systems stack is below 10; larger: a page
+ * with a thousand large ones stops the window for seconds, smaller: some of a
+ * drawing made of them are missing */
+#define MAX_SHADOWS 64
+
 /** Plot those from pos on, from the last to the one there */
 static bool plot_shadows(const css_computed_style *style,
 		const css_unit_ctx *unit_len_ctx, lwc_string *shadows,
-		size_t pos, const struct round_rect *shape, bool inside,
+		size_t pos, int n, const struct round_rect *shape, bool inside,
 		const struct rect *clip, float scale,
 		const struct redraw_context *ctx)
 {
@@ -460,10 +512,10 @@ static bool plot_shadows(const css_computed_style *style,
 	css_box_shadow s;
 	int i, x, y, spread;
 
-	if (css_box_shadow_next(style, unit_len_ctx, shadows, &pos, &s) ==
-			false)
+	if (n == MAX_SHADOWS || css_box_shadow_next(style, unit_len_ctx,
+			shadows, &pos, &s) == false)
 		return true;
-	if (plot_shadows(style, unit_len_ctx, shadows, pos, shape, inside, clip,
+	if (plot_shadows(style, unit_len_ctx, shadows, pos, n + 1, shape, inside, clip,
 			scale, ctx) == false)
 		return false;
 	if (s.inset != inside || nscss_color_is_transparent(s.color))
@@ -486,8 +538,8 @@ static bool plot_shadows(const css_computed_style *style,
 	for (i = 0; i < 4; i++) {
 		const bool any = shape->radius[i][0] > 0 &&
 				to.edge.x1 > to.edge.x0;
-		const float rx = shape->radius[i][0] + spread;
-		const float ry = shape->radius[i][1] + spread;
+		const float rx = spread_radius(shape->radius[i][0], spread);
+		const float ry = spread_radius(shape->radius[i][1], spread);
 
 		to.radius[i][0] = any && rx > 0 && ry > 0 ? rx : 0;
 		to.radius[i][1] = any && rx > 0 && ry > 0 ? ry : 0;
@@ -506,6 +558,6 @@ bool html_redraw_shadows(const css_computed_style *style,
 	lwc_string *shadows = NULL;
 
 	return css_computed_box_shadow(style, &shadows) == false ||
-			plot_shadows(style, unit_len_ctx, shadows, 0, shape,
+			plot_shadows(style, unit_len_ctx, shadows, 0, 0, shape,
 				inside, clip, scale, ctx);
 }

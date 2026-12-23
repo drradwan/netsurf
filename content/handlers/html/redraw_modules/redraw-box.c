@@ -619,7 +619,8 @@ static bool redraw_inline_part(const html_content *html, struct box *box,
 		[LEFT] = first ? box->border[LEFT].width * scale : 0
 	};
 	struct round_rect shape = { .edge = *b };
-	struct round_rect inside;
+	struct round_rect inside, whole;
+	struct rect seen;
 	const bool round = html_round_box(box->style, &html->unit_len_ctx, b,
 			scale, first, last, &shape);
 	struct round_rect back;
@@ -632,8 +633,19 @@ static bool redraw_inline_part(const html_content *html, struct box *box,
 	} else {
 		memset(shape.radius, 0, sizeof(shape.radius));
 	}
-	if (html_redraw_shadows(box->style, &html->unit_len_ctx, &shape, false,
-			clip, scale, ctx) == false)
+	/* it goes on where the inline does, in another line */
+	whole = shape;
+	seen = *clip;
+	if (first == false) {
+		whole.edge.x0 -= 2 * ceilf(box->ink * scale);
+		seen.x0 = max(seen.x0, b->x0);
+	}
+	if (last == false) {
+		whole.edge.x1 += 2 * ceilf(box->ink * scale);
+		seen.x1 = min(seen.x1, b->x1);
+	}
+	if (html_redraw_shadows(box->style, &html->unit_len_ctx, &whole, false,
+			&seen, scale, ctx) == false)
 		return false;
 	cut = html_round_start(round ? &back : NULL, clip, ctx);
 	ok = html_redraw_inline_background(x, y, box, scale, &shown, *b,
@@ -679,7 +691,8 @@ static bool redraw_box(const html_content *html, struct box *box,
 	struct round_rect outside, inside;	/* of the border box and in it */
 	const struct round_rect *round = NULL;
 	struct rect inked;
-	bool shaped = false;
+	bool shaped = false, clipped;
+	lwc_string *shadows = NULL;
 	int border_width[4];
 	const struct plotter_table *plot = ctx->plot;
 	int x, y;
@@ -997,7 +1010,12 @@ static bool redraw_box(const html_content *html, struct box *box,
 				(box->type == BOX_TABLE ||
 				is_of_collapsed(box) == false);
 	}
-	if (shaped && (ctx->plot->clip(ctx, clip) != NSERROR_OK ||
+	/* a clip rect takes these too, and is found below */
+	clipped = box->style != NULL && css_computed_position(box->style) ==
+			CSS_POSITION_ABSOLUTE && css_computed_clip(box->style,
+			&css_rect) == CSS_CLIP_RECT;
+	if (shaped && !clipped &&
+			(ctx->plot->clip(ctx, clip) != NSERROR_OK ||
 			html_redraw_shadows(box->style, &html->unit_len_ctx,
 				&outside, false, clip, scale, ctx) == false))
 		return false;
@@ -1049,6 +1067,10 @@ static bool redraw_box(const html_content *html, struct box *box,
 				(ctx->plot->group_end(ctx) == NSERROR_OK));
 		/* clip to it */
 		if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
+			return false;
+		if (shaped && html_redraw_shadows(box->style,
+				&html->unit_len_ctx, &outside, false, &r, scale,
+				ctx) == false)
 			return false;
 
 	} else if (box->type == BOX_BLOCK || box->type == BOX_INLINE_BLOCK ||
@@ -1175,7 +1197,8 @@ static bool redraw_box(const html_content *html, struct box *box,
 
 	/* backgrounds and borders for non-replaced inlines */
 	if (box->style && box->type == BOX_INLINE && box->inline_end &&
-			(html_redraw_box_has_background(box) || box->ink > 0 ||
+			(html_redraw_box_has_background(box) ||
+			css_computed_box_shadow(box->style, &shadows) ||
 			border_top || border_right ||
 			border_bottom || border_left)) {
 		/* inline backgrounds and borders span other boxes and may
