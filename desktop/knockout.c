@@ -1049,6 +1049,23 @@ knockout_plot_group_transform_start(const struct redraw_context *ctx,
 }
 
 static nserror
+knockout_plot_round_start(const struct redraw_context *ctx,
+		const struct round_rect *shape)
+{
+	if (real_plot.round_start == NULL)
+		return NSERROR_NOT_IMPLEMENTED;
+	knockout_plot_flush(ctx);
+	return real_plot.round_start(ctx, shape);
+}
+
+static nserror
+knockout_plot_round_end(const struct redraw_context *ctx)
+{
+	knockout_plot_flush(ctx);
+	return real_plot.round_end(ctx);
+}
+
+static nserror
 knockout_plot_group_transform_again(const struct redraw_context *ctx)
 {
 	knockout_plot_flush(ctx);
@@ -1122,6 +1139,8 @@ const struct plotter_table knockout_plotters = {
 	.group_transform_start = knockout_plot_group_transform_start,
 	.group_transform_again = knockout_plot_group_transform_again,
 	.group_transform_end = knockout_plot_group_transform_end,
+	.round_start = knockout_plot_round_start,
+	.round_end = knockout_plot_round_end,
 	.flush = knockout_plot_flush,
 	.path = knockout_plot_path,
 	.option_knockout = true,

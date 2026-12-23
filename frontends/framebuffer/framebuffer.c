@@ -36,6 +36,7 @@
 #include "utils/utf8.h"
 #include "netsurf/browser_window.h"
 #include "netsurf/plotters.h"
+#include "netsurf/round_rect.h"
 #include "netsurf/bitmap.h"
 
 #include "framebuffer/gui.h"
@@ -1473,6 +1474,117 @@ framebuffer_plot_group_transform_end(const struct redraw_context *ctx,
 }
 
 
+/** What was at the corners of a shape before something was plotted in it */
+struct fb_round {
+	struct round_rect shape;	/**< in the surface's coordinates */
+	struct rect corner[4];		/**< of it, within the surface */
+	uint32_t *had[4];
+	struct fb_round *outer;
+};
+static struct fb_round *fb_rounds = NULL;
+
+static uint32_t *surface_row(uint8_t *ptr, int linelen, int y)
+{
+	return (uint32_t *) (void *) (ptr + y * linelen);
+}
+
+/**
+ * Start of what is seen only within a shape with rounded corners
+ *
+ * It is plotted on the surface as it is, and at the end what was at the corners
+ * is put back over it.
+ */
+static nserror framebuffer_plot_round_start(const struct redraw_context *ctx,
+		const struct round_rect *shape)
+{
+	enum nsfb_format_e format;
+	struct fb_round *round;
+	int width, height, linelen, i, y;
+	size_t width_of_row;
+	uint8_t *ptr;
+
+	nsfb_get_geometry(nsfb, &width, &height, &format);
+	if (format != NSFB_FMT_XRGB8888)
+		return NSERROR_NOT_IMPLEMENTED;
+	round = calloc(1, sizeof(*round));
+	if (round == NULL)
+		return NSERROR_NOMEM;
+	round->shape = *shape;
+	if (fb_group_depth > 0) {
+		const struct fb_group *group = &fb_groups[fb_group_depth - 1];
+
+		round->shape.edge.x0 -= group->tx0;
+		round->shape.edge.y0 -= group->ty0;
+		round->shape.edge.x1 -= group->tx0;
+		round->shape.edge.y1 -= group->ty0;
+	}
+	nsfb_get_buffer(nsfb, &ptr, &linelen);
+	for (i = 0; i < 4; i++) {
+		struct rect *r = &round->corner[i];
+
+		*r = round_rect_corner(&round->shape, i);
+		if (r->x0 < 0) r->x0 = 0;
+		if (r->y0 < 0) r->y0 = 0;
+		if (r->x1 > width) r->x1 = width;
+		if (r->y1 > height) r->y1 = height;
+		if (r->x0 >= r->x1 || r->y0 >= r->y1)
+			continue;
+		width_of_row = (size_t) (r->x1 - r->x0) * sizeof(uint32_t);
+		/* one that there is no memory for stays square */
+		round->had[i] = malloc(width_of_row * (r->y1 - r->y0));
+		for (y = r->y0; round->had[i] != NULL && y < r->y1; y++)
+			memcpy(round->had[i] + (y - r->y0) * (r->x1 - r->x0),
+					surface_row(ptr, linelen, y) + r->x0,
+					width_of_row);
+	}
+	round->outer = fb_rounds;
+	fb_rounds = round;
+	return NSERROR_OK;
+}
+
+static nserror framebuffer_plot_round_end(const struct redraw_context *ctx)
+{
+	struct fb_round *round = fb_rounds;
+	int linelen, i, x, y;
+	uint8_t *ptr;
+
+	if (round == NULL)
+		return NSERROR_INVALID;
+	nsfb_get_buffer(nsfb, &ptr, &linelen);
+	for (i = 0; i < 4; i++) {
+		const struct rect *r = &round->corner[i];
+		const uint32_t *had = round->had[i];
+
+		if (had == NULL)
+			continue;
+		for (y = r->y0; y < r->y1; y++) {
+			uint32_t *row = surface_row(ptr, linelen, y);
+
+			for (x = r->x0; x < r->x1; x++, had++) {
+				uint32_t in, out = 256;
+
+				if (row[x] == *had)
+					continue;
+				in = round_rect_coverage(&round->shape, x, y);
+				if (in == 256)
+					continue;
+				out -= in;
+				/* bytes alike, as in fill_blended() */
+				row[x] = ((((row[x] & 0xff00ff) * in +
+						(*had & 0xff00ff) * out) >>
+						8) & 0xff00ff) |
+					((((row[x] >> 8) & 0xff00ff) * in +
+					((*had >> 8) & 0xff00ff) * out) &
+					0xff00ff00);
+			}
+		}
+		free(round->had[i]);
+	}
+	fb_rounds = round->outer;
+	free(round);
+	return NSERROR_OK;
+}
+
 /** framebuffer plot operation table */
 const struct plotter_table fb_plotters = {
 	.clip = framebuffer_plot_clip,
@@ -1489,6 +1601,8 @@ const struct plotter_table fb_plotters = {
 	.group_transform_start = framebuffer_plot_group_transform_start,
 	.group_transform_again = framebuffer_plot_group_transform_again,
 	.group_transform_end = framebuffer_plot_group_transform_end,
+	.round_start = framebuffer_plot_round_start,
+	.round_end = framebuffer_plot_round_end,
 	.option_knockout = true,
 };
 

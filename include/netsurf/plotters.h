@@ -31,6 +31,7 @@
 
 struct bitmap;
 struct rect;
+struct round_rect;
 struct plotter_table;
 
 typedef unsigned long bitmap_flags_t;
@@ -391,6 +392,25 @@ struct plotter_table {
 			const struct rect *to,
 			const double from[3][3],
 			const struct rect *edge);
+
+	/**
+	 * Start of what is seen only within a shape with rounded corners
+	 *
+	 * optional, may be NULL. All that is plotted until round_end() has to be
+	 * within the shape's rectangle, by the clip; its corners are taken out
+	 * at the end. These can be within each other and within groups, and
+	 * groups within them.
+	 *
+	 * \param ctx The current redraw context.
+	 * \param shape Where that is
+	 * \return NSERROR_OK if it was started, else an error: round_end() must
+	 *         not be called, and corners are square.
+	 */
+	nserror (*round_start)(
+			const struct redraw_context *ctx,
+			const struct round_rect *shape);
+	nserror (*round_end)(
+			const struct redraw_context *ctx);
 
 	/**
 	 * Only used internally by the knockout code. Must be NULL in

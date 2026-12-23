@@ -45,6 +45,7 @@
 #include "html/transform.h"
 
 #include "html/redraw_modules/redraw-box.h"
+#include "html/redraw_modules/redraw-round.h"
 
 /* the box whose opacity group is being plotted: the box is plotted a
  * second time, into its group, and that pass must not open one again */
@@ -571,6 +572,47 @@ static bool redraw_transformed(const html_content *html, struct box *box,
 	return true;
 }
 
+/** Whether an inline is an image or a control, and no run of what is in it */
+static bool lh_is_replaced(const struct box *box)
+{
+	return box->object != NULL || box->gadget != NULL ||
+			(box->flags & (IFRAME | REPLACE_DIM)) != 0;
+}
+
+/**
+ * Paint the background and borders of an inline on one of its lines
+ *
+ * \param p     What shows of that, of the border box b
+ * \param clip  Is set again
+ */
+static bool redraw_inline_part(const html_content *html, struct box *box,
+		int x, int y, const struct rect *p, const struct rect *b,
+		const struct rect *clip, bool first, bool last, float scale,
+		colour *background_colour, const struct redraw_context *ctx)
+{
+	const int width[4] = {
+		[TOP] = box->border[TOP].width * scale,
+		[RIGHT] = last ? box->border[RIGHT].width * scale : 0,
+		[BOTTOM] = box->border[BOTTOM].width * scale,
+		[LEFT] = first ? box->border[LEFT].width * scale : 0
+	};
+	struct round_rect shape;
+	const bool round = html_round_box(box->style, &html->unit_len_ctx, b,
+			scale, first, last, &shape);
+	const bool cut = html_round_start(round ? &shape : NULL, ctx);
+	const bool ok = html_redraw_inline_background(x, y, box, scale, p, *b,
+			first, last, background_colour, &html->unit_len_ctx,
+			html, ctx);
+
+	html_round_end(cut, ctx);
+	if (ok == false || ctx->plot->clip(ctx, clip) != NSERROR_OK)
+		return false;
+	return round ? html_redraw_round_border(&shape, box->border, width,
+				clip, ctx) :
+			html_redraw_inline_borders(box, *b, clip, scale, first,
+				last, ctx);
+}
+
 
 /**
  * Recursively draw a box.
@@ -594,6 +636,9 @@ static bool redraw_box(const html_content *html, struct box *box,
 		colour current_background_color,
 		const struct redraw_context *ctx)
 {
+	struct round_rect outside, inside;	/* of the border box and in it */
+	const struct round_rect *round = NULL;
+	int border_width[4];
 	const struct plotter_table *plot = ctx->plot;
 	int x, y;
 	int width, height;
@@ -899,6 +944,28 @@ static bool redraw_box(const html_content *html, struct box *box,
 			return false;
 	}
 
+	/* the shape of what is not an inline over several lines */
+	border_width[TOP] = border_top;
+	border_width[RIGHT] = border_right;
+	border_width[BOTTOM] = border_bottom;
+	border_width[LEFT] = border_left;
+	if (box->style != NULL && box->parent != NULL &&
+			box->type != BOX_TEXT && box->type != BOX_INLINE_END &&
+			box->type != BOX_BR && (box->type != BOX_INLINE ||
+			lh_is_replaced(box))) {
+		const struct rect edge = { x - border_left,
+				y - border_top + cap_above_px,
+				x + padding_width + border_right,
+				y + padding_height + border_bottom -
+				cap_below_px };
+
+		if (html_round_box(box->style, &html->unit_len_ctx, &edge,
+				scale, true, true, &outside)) {
+			round = &outside;
+			html_round_inside(round, border_width, &inside);
+		}
+	}
+
 	/* background colour and image for block level content and replaced
 	 * inlines */
 
@@ -948,10 +1015,14 @@ static bool redraw_box(const html_content *html, struct box *box,
 		/* valid clipping rectangles only */
 		if ((p.x0 < p.x1) && (p.y0 < p.y1)) {
 			/* plot background */
-			if (!html_redraw_background(x, y + cap_above_px,
+			bool cut = html_round_start(round, ctx);
+			bool ok = html_redraw_background(x, y + cap_above_px,
 					box, scale, &p,
 					&current_background_color, bg_box,
-					&html->unit_len_ctx, ctx, html))
+					&html->unit_len_ctx, ctx, html);
+
+			html_round_end(cut, ctx);
+			if (ok == false)
 				return false;
 			/* restore previous graphics window */
 			if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
@@ -970,7 +1041,12 @@ static bool redraw_box(const html_content *html, struct box *box,
 	       box->gadget->type == GADGET_TEXTBOX ||
 	       box->gadget->type == GADGET_PASSWORD))) &&
 	    (border_top || border_right || border_bottom || border_left)) {
-		if (!html_redraw_borders(box, x_parent, y_parent + cap_above,
+		if (round != NULL) {
+			if (!html_redraw_round_border(round, box->border,
+					border_width, &r, ctx))
+				return false;
+		} else if (!html_redraw_borders(box, x_parent,
+				y_parent + cap_above,
 				padding_width, padding_height - cap_above_px -
 				cap_below_px, &r, scale, ctx))
 			return false;
@@ -1027,17 +1103,9 @@ static bool redraw_box(const html_content *html, struct box *box,
 			if ((ib->flags & NEW_LINE) && ib != box) {
 				/* inline element has wrapped, plot background
 				 * and borders */
-				if (!html_redraw_inline_background(
-						x, y, box, scale, &p, b,
-						first, false,
-						&current_background_color,
-						&html->unit_len_ctx, html, ctx))
-					return false;
-				/* restore previous graphics window */
-				if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
-					return false;
-				if (!html_redraw_inline_borders(box, b, &r,
-						scale, first, false, ctx))
+				if (!redraw_inline_part(html, box, x, y, &p, &b,
+						&r, first, false, scale,
+						&current_background_color, ctx))
 					return false;
 				/* reset coords */
 				b.x0 = ib_x - ib_b_left;
@@ -1062,15 +1130,8 @@ static bool redraw_box(const html_content *html, struct box *box,
 		}
 		/* plot background and borders for last rectangle of
 		 * the inline */
-		if (!html_redraw_inline_background(x, ib_y, box, scale, &p, b,
-				first, true, &current_background_color,
-				&html->unit_len_ctx, html, ctx))
-			return false;
-		/* restore previous graphics window */
-		if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
-			return false;
-		if (!html_redraw_inline_borders(box, b, &r, scale, first, true,
-				ctx))
+		if (!redraw_inline_part(html, box, x, ib_y, &p, &b, &r, first,
+				true, scale, &current_background_color, ctx))
 			return false;
 
 	}
@@ -1284,7 +1345,7 @@ static bool redraw_box(const html_content *html, struct box *box,
 
 		/* Tighten clip for non-fill object-fit */
 		struct rect obj_r = r;
-		bool obj_clip_set = false;
+		bool obj_clip_set = false, cut = false, shown;
 		if (box->style && css_computed_object_fit(box->style) !=
 				CSS_OBJECT_FIT_FILL) {
 			int cx0 = x + padding_left;
@@ -1301,7 +1362,21 @@ static bool redraw_box(const html_content *html, struct box *box,
 			}
 		}
 
-		if (!content_redraw(box->object, &obj_data, &obj_r, ctx)) {
+		if (round != NULL) {
+			/* an image goes as far as the padding, whose curve is
+			 * as much smaller */
+			const int gap[4] = { padding_top,
+				padding_width - padding_left - width,
+				padding_height - padding_top - height,
+				padding_left };
+			struct round_rect image;
+
+			html_round_inside(&inside, gap, &image);
+			cut = html_round_start(&image, ctx);
+		}
+		shown = content_redraw(box->object, &obj_data, &obj_r, ctx);
+		html_round_end(cut, ctx);
+		if (!shown) {
 			/* Show image fail */
 			/* Unicode (U+FFFC) 'OBJECT REPLACEMENT CHARACTER' */
 			const char *obj = "\xef\xbf\xbc";
@@ -1379,8 +1454,12 @@ static bool redraw_box(const html_content *html, struct box *box,
 			(box->gadget->type == GADGET_TEXTAREA ||
 			box->gadget->type == GADGET_PASSWORD ||
 			box->gadget->type == GADGET_TEXTBOX)) {
+		bool cut = html_round_start(round != NULL ? &inside : NULL,
+				ctx);
+
 		textarea_redraw(box->gadget->data.text.ta, x, y,
 				current_background_color, scale, &r, ctx);
+		html_round_end(cut, ctx);
 
 	} else if (box->text) {
 		if (!html_redraw_text_box(html, box, x, y, &r, scale,
@@ -1388,8 +1467,16 @@ static bool redraw_box(const html_content *html, struct box *box,
 			return false;
 
 	} else {
-		if (!html_redraw_box_children(html, box, x_parent, y_parent, &r,
-				scale, current_background_color, ctx))
+		bool cut = html_round_start(round != NULL &&
+				(overflow_x != CSS_OVERFLOW_VISIBLE ||
+				overflow_y != CSS_OVERFLOW_VISIBLE) ?
+				&inside : NULL, ctx);
+		bool ok = html_redraw_box_children(html, box, x_parent,
+				y_parent, &r, scale, current_background_color,
+				ctx);
+
+		html_round_end(cut, ctx);
+		if (ok == false)
 			return false;
 	}
 
@@ -1461,6 +1548,36 @@ static bool redraw_box(const html_content *html, struct box *box,
 
 
 
+/** Begin what is seen only within the padding edge of a box, if its corners
+ * are round */
+static bool start_within(const html_content *html, const struct box *box,
+		int x_parent, int y_parent, float scale,
+		const struct redraw_context *ctx)
+{
+	const int x = x_parent + box->x, y = y_parent + box->y;
+	const struct rect edge = {
+		(x - box->border[LEFT].width) * scale,
+		(y - box->border[TOP].width) * scale,
+		(x + box->padding[LEFT] + box->width + box->padding[RIGHT] +
+				box->border[RIGHT].width) * scale,
+		(y + box->padding[TOP] + box->height + box->padding[BOTTOM] +
+				box->border[BOTTOM].width) * scale
+	};
+	const int width[4] = {
+		[TOP] = box->border[TOP].width * scale,
+		[RIGHT] = box->border[RIGHT].width * scale,
+		[BOTTOM] = box->border[BOTTOM].width * scale,
+		[LEFT] = box->border[LEFT].width * scale
+	};
+	struct round_rect outside, inside;
+
+	if (html_round_box(box->style, &html->unit_len_ctx, &edge, scale, true,
+			true, &outside) == false)
+		return false;
+	html_round_inside(&outside, width, &inside);
+	return html_round_start(&inside, ctx);
+}
+
 /**
  * Recursively draw a box, the positioned ones in it after the rest.
  *
@@ -1476,7 +1593,7 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	struct redraw_layer *outer = redraw_layer;
 	unsigned int outer_in_fixed = redraw_in_fixed;
 	bool fixed = box_is_at_window(box);
-	bool ok;
+	bool ok, cut;
 	size_t i;
 
 	if (box->parent != NULL && !box_makes_layer(box))
@@ -1503,6 +1620,10 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	if (layer.count > 1)
 		qsort(layer.boxes, layer.count, sizeof *layer.boxes,
 				redraw_later_cmp);
+	cut = layer.count > 0 && box->parent != NULL && box->style != NULL &&
+			(box_overflow_x(box) != CSS_OVERFLOW_VISIBLE ||
+			box_overflow_y(box) != CSS_OVERFLOW_VISIBLE) &&
+			start_within(html, box, x_parent, y_parent, scale, ctx);
 	for (i = 0; ok && i < layer.count; i++) {
 		struct redraw_later *later = &layer.boxes[i];
 
@@ -1510,6 +1631,7 @@ bool html_redraw_box(const html_content *html, struct box *box,
 				later->x_parent, later->y_parent,
 				&later->clip, scale, later->background, ctx);
 	}
+	html_round_end(cut, ctx);
 	free(layer.boxes);
 	redraw_layer = outer;
 	redraw_in_fixed = outer_in_fixed;
