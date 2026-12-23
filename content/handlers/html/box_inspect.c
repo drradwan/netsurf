@@ -512,7 +512,8 @@ box_nearer_text_box(struct box *box,
  * \return true if mouse point is inside text_box
  */
 static bool
-box_nearest_text_box(struct box *box,
+box_nearest_text_box(const css_unit_ctx *unit_len_ctx,
+		     struct box *box,
 		     int bx, int by,
 		     int fx, int fy,
 		     int x, int y,
@@ -525,6 +526,9 @@ box_nearest_text_box(struct box *box,
 	int c_bx, c_by;
 	int c_fx, c_fy;
 	bool in_box = false;
+
+	/* Places in a transformed box are those it was laid out with */
+	box_transform_from_around(unit_len_ctx, box, &x, &y);
 
 	if (*nearest == NULL) {
 		*nr_xd = INT_MAX / 2; /* displacement of 'nearest so far' */
@@ -575,7 +579,7 @@ box_nearest_text_box(struct box *box,
 						tx, ty, nr_xd, nr_yd))
 					return true;
 			}
-			if (box_nearest_text_box(child, c_bx, c_by,
+			if (box_nearest_text_box(unit_len_ctx, child, c_bx, c_by,
 						 c_fx, c_fy,
 						 x, y, dir, nearest, tx, ty,
 						 nr_xd, nr_yd))
@@ -952,9 +956,11 @@ box_pick_text_box(struct html_content *html,
 	fx = bx;
 	fy = by;
 
-	if (!box_nearest_text_box(box, bx, by, fx, fy, x, y,
+	if (!box_nearest_text_box(&html->unit_len_ctx, box, bx, by, fx, fy, x, y,
 				  dir, &text_box, &tx, &ty, &nr_xd, &nr_yd)) {
 		if (text_box && text_box->text && !text_box->object) {
+			box_transform_from_page(&html->unit_len_ctx, text_box,
+					&x, &y);
 			int w = (text_box->padding[LEFT] +
 				 text_box->width +
 				 text_box->padding[RIGHT]);
@@ -972,6 +978,8 @@ box_pick_text_box(struct html_content *html,
 			if (y > y1) y = y1;
 			if (x > x1) x = x1;
 		}
+	} else {
+		box_transform_from_page(&html->unit_len_ctx, text_box, &x, &y);
 	}
 
 	/* return coordinates relative to box */

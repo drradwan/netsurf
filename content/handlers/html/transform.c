@@ -604,18 +604,13 @@ void box_transform_to_page(const css_unit_ctx *unit_len_ctx, struct box *box,
 	}
 }
 
-/** As box_transform_from_page(), without rounding on the way */
-static bool from_page(const css_unit_ctx *unit_len_ctx, struct box *box,
+/** Take a point through the transform of one box; false if nothing shows there */
+static bool from_around(const css_unit_ctx *unit_len_ctx, struct box *box,
 		double *x, double *y)
 {
 	struct box_transform t, back;
 	int box_x, box_y;
 
-	if (box == NULL)
-		return true;
-	/* the outermost first */
-	if (from_page(unit_len_ctx, box->parent, x, y) == false)
-		return false;
 	if (box_is_transformed(box) == false)
 		return true;
 	box_coords(box, &box_x, &box_y);
@@ -623,6 +618,15 @@ static bool from_page(const css_unit_ctx *unit_len_ctx, struct box *box,
 		return true;
 	return box_transform_invert(&t, &back) &&
 			box_transform_point(&back, *x, *y, x, y);
+}
+
+/** As box_transform_from_page(), without rounding on the way */
+static bool from_page(const css_unit_ctx *unit_len_ctx, struct box *box,
+		double *x, double *y)
+{
+	/* the outermost first */
+	return box == NULL || (from_page(unit_len_ctx, box->parent, x, y) &&
+			from_around(unit_len_ctx, box, x, y));
 }
 
 /* exported function documented in html/transform.h */
@@ -642,4 +646,29 @@ bool box_transform_from_page(const css_unit_ctx *unit_len_ctx,
 	*x = to_pixels(floor(at_x));
 	*y = to_pixels(floor(at_y));
 	return true;
+}
+
+/* exported function documented in html/transform.h */
+void box_transform_from_around(const css_unit_ctx *unit_len_ctx,
+		struct box *box, int *x, int *y)
+{
+	double at_x = *x + 0.5, at_y = *y + 0.5;
+
+	if (box_is_transformed(box) &&
+			from_around(unit_len_ctx, box, &at_x, &at_y)) {
+		*x = to_pixels(floor(at_x));
+		*y = to_pixels(floor(at_y));
+	}
+}
+
+/* exported function documented in html/transform.h */
+void box_transform_into(const css_unit_ctx *unit_len_ctx, struct box *box,
+		int *x, int *y)
+{
+	int box_x, box_y;
+
+	box_transform_from_page(unit_len_ctx, box, x, y);
+	box_coords(box, &box_x, &box_y);
+	*x -= box_x;
+	*y -= box_y;
 }

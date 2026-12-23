@@ -670,6 +670,11 @@ static void gui_quit(void)
 	framebuffer_finalise();
 }
 
+/* Perception target: how far, in pixels, the pointer moves with its button down
+ * or between two clicks before that is meant. Source: what the drag took before.
+ * Fails if larger: short drags are clicks; if smaller: a hand that shakes drags */
+#define DRAG_FROM 5
+
 /* called back when click in browser window */
 static int
 fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
@@ -683,6 +688,7 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	static struct {
 		enum { CLICK_SINGLE, CLICK_DOUBLE, CLICK_TRIPLE } type;
 		uint64_t time;
+		int x, y;
 	} last_click;
 
 	if (cbi->event->type != NSFB_EVENT_KEY_DOWN &&
@@ -790,9 +796,12 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		}
 
 		/* Determine if it's a double or triple click, allowing
-		 * 0.5 seconds (500ms) between clicks
+		 * 0.5 seconds (500ms) between clicks, and as far apart as
+		 * is no drag yet
 		 */
 		if ((time_now < (last_click.time + 500)) &&
+		    abs(x - last_click.x) <= DRAG_FROM &&
+		    abs(y - last_click.y) <= DRAG_FROM &&
 		    (cbi->event->value.keycode != NSFB_KEY_MOUSE_4) &&
 		    (cbi->event->value.keycode != NSFB_KEY_MOUSE_5)) {
 			if (last_click.type == CLICK_SINGLE) {
@@ -817,6 +826,8 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		}
 
 		last_click.time = time_now;
+		last_click.x = x;
+		last_click.y = y;
 
 		break;
 	default:
@@ -837,8 +848,8 @@ fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	int y = cbi->y + bwidget->scrolly;
 
 	if (gui_drag.state == GUI_DRAG_PRESSED &&
-			(abs(x - gui_drag.x) > 5 ||
-			 abs(y - gui_drag.y) > 5)) {
+			(abs(x - gui_drag.x) > DRAG_FROM ||
+			 abs(y - gui_drag.y) > DRAG_FROM)) {
 		/* Drag started */
 		if (gui_drag.button == 1) {
 			browser_window_mouse_click(gw->bw,

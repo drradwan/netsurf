@@ -42,6 +42,7 @@
 #include "netsurf/browser_window.h"
 #include "netsurf/keypress.h"
 #include "content/content.h"
+#include "html/html.h"
 
 #include "desktop/browser_private.h"
 #include "desktop/textinput.h"
@@ -56,30 +57,47 @@ void browser_window_place_caret(struct browser_window *bw, int x, int y,
 		int height, const struct rect *clip)
 {
 	struct browser_window *root_bw;
-	int pos_x = 0;
-	int pos_y = 0;
+	struct browser_window *in;
+	struct rect line = { x * bw->scale, y * bw->scale, x * bw->scale,
+			(y + height) * bw->scale };
 	struct rect cr;
 	struct rect *crp = NULL;
 
 	/* Find top level browser window */
 	root_bw = browser_window_get_root(bw);
-	browser_window_get_position(bw, true, &pos_x, &pos_y);
 
-	x = x * bw->scale + pos_x;
-	y = y * bw->scale + pos_y;
-
+	memset(&cr, 0, sizeof(cr));
 	if (clip != NULL) {
 		cr = *clip;
+		crp = &cr;
+	}
+	/* Out through the frames, each of which may be in a transformed box */
+	for (in = bw; in != NULL; in = in->parent) {
+		int pos_x, pos_y;
+
+		browser_window_get_position(in, false, &pos_x, &pos_y);
+		line.x0 += pos_x;
+		line.y0 += pos_y;
+		line.x1 += pos_x;
+		line.y1 += pos_y;
 		cr.x0 += pos_x;
 		cr.y0 += pos_y;
 		cr.x1 += pos_x;
 		cr.y1 += pos_y;
-		crp = &cr;
+		if (in->browser_window_type == BROWSER_WINDOW_IFRAME &&
+				in->parent != NULL) {
+			html_rect_from_box(in->parent->current_content,
+					in->box, &line);
+			if (crp != NULL)
+				html_rect_from_box(in->parent->current_content,
+						in->box, crp);
+		}
 	}
 
 	/** \todo intersect with bw viewport */
 
-	guit->window->place_caret(root_bw->window, x, y, height * bw->scale, crp);
+	guit->window->place_caret(root_bw->window, line.x0, line.y0,
+			line.y1 - line.y0, crp);
 
 	/* Set focus browser window */
 	root_bw->focus = bw;

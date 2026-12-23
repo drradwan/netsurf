@@ -190,6 +190,17 @@ struct content_html_iframe {
 nserror html_init(void);
 
 /**
+ * Take a point of a page to where it would be if no transform had moved it from
+ * a box, as that of a frame; nothing if the content is no HTML
+ */
+void html_point_in_box(struct hlcache_handle *h, struct box *box,
+		int *x, int *y);
+
+/** The other way: take a rectangle within a box to where it shows on the page */
+void html_rect_from_box(struct hlcache_handle *h, struct box *box,
+		struct rect *r);
+
+/**
  * redraw a specific box
  *
  * used by core browser

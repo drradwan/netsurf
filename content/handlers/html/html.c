@@ -1503,6 +1503,26 @@ static void html_reformat(struct content *c, int width, int height)
  * \param  box  box to redraw
  */
 
+/* exported function documented in html/html.h */
+void html_rect_from_box(struct hlcache_handle *h, struct box *box,
+		struct rect *r)
+{
+	if (h != NULL && box != NULL && content_get_type(h) == CONTENT_HTML)
+		box_transform_to_page(&((html_content *)
+				hlcache_handle_get_content(h))->unit_len_ctx,
+				box, NULL, 0, r);
+}
+
+/* exported function documented in html/html.h */
+void html_point_in_box(struct hlcache_handle *h, struct box *box,
+		int *x, int *y)
+{
+	if (h != NULL && box != NULL && content_get_type(h) == CONTENT_HTML)
+		box_transform_from_page(&((html_content *)
+				hlcache_handle_get_content(h))->unit_len_ctx,
+				box, x, y);
+}
+
 void html_redraw_a_box(hlcache_handle *h, struct box *box)
 {
 	html_content *html = (html_content *) hlcache_handle_get_content(h);
@@ -2139,7 +2159,6 @@ static bool html_drop_file_at_point(struct content *c, int x, int y, char *file)
 		char *utf8_buff;
 		nserror ret;
 		unsigned int size;
-		int bx, by;
 
 		/* Open file */
 		fp = fopen(file, "rb");
@@ -2202,9 +2221,9 @@ static bool html_drop_file_at_point(struct content *c, int x, int y, char *file)
 		size = strlen(utf8_buff);
 
 		/* Simulate a click over the input box, to place caret */
-		box_coords(text_box, &bx, &by);
+		box_transform_into(&html->unit_len_ctx, text_box, &x, &y);
 		textarea_mouse_action(text_box->gadget->data.text.ta,
-				BROWSER_MOUSE_PRESS_1, x - bx, y - by);
+				BROWSER_MOUSE_PRESS_1, x, y);
 
 		/* Paste the file as text */
 		textarea_drop_text(text_box->gadget->data.text.ta,

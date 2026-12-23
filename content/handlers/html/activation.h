@@ -118,10 +118,12 @@ void html_reset(dom_node *form);
  * \param mouse   the buttons
  * \param x       page coordinate
  * \param y       page coordinate
+ * \param within  the pointer is on a page within the node, a frame's: that has
+ *                the events, but for those of coming to the node and leaving it
  * \param follow  updated with false if the default action is prevented
  */
 void html_pointer_events(struct html_content *html, dom_node *node,
-		unsigned int mouse, int x, int y, bool *follow);
+		unsigned int mouse, int x, int y, bool within, bool *follow);
 
 /** Fire input and change after the user changed a control at once */
 void html_fire_input_change(dom_node *node);

@@ -2211,6 +2211,19 @@ browser_window_mouse_drag_end(struct browser_window *bw,
 	}
 }
 
+/* exported function documented in netsurf/browser_window.h */
+void browser_window_take_focus(struct browser_window *bw)
+{
+	struct browser_window *root_bw = browser_window_get_root(bw);
+
+	if (bw != root_bw->focus) {
+		browser_window_remove_caret(bw, false);
+		browser_window_set_selection(bw, false, true);
+		root_bw->focus = bw;
+	}
+}
+
+
 /**
  * Process mouse click event
  *
@@ -2315,13 +2328,9 @@ browser_window_mouse_click_internal(struct browser_window *bw,
 	case CONTENT_HTML:
 	case CONTENT_TEXTPLAIN:
 		{
-			/* Give bw focus */
-			struct browser_window *root_bw = browser_window_get_root(bw);
-			if (bw != root_bw->focus) {
-				browser_window_remove_caret(bw, false);
-				browser_window_set_selection(bw, false, true);
-				root_bw->focus = bw;
-			}
+			/* A page knows whether the click is for a frame in it */
+			if (content_get_type(c) != CONTENT_HTML)
+				browser_window_take_focus(bw);
 
 			/* Pass mouse action to content */
 			content_mouse_action(c, bw, mouse, x, y);
@@ -2347,6 +2356,27 @@ browser_window_mouse_click_internal(struct browser_window *bw,
 
 
 /**
+ * Take a point of a window to one of a window that is within it, through all
+ * those between them, as clicks go
+ */
+static void browser_window_point_in(struct browser_window *from,
+		struct browser_window *bw, int *x, int *y)
+{
+	int pos_x, pos_y;
+
+	if (bw == from || bw == NULL)
+		return;
+	browser_window_point_in(from, bw->parent, x, y);
+	if (bw->browser_window_type == BROWSER_WINDOW_IFRAME &&
+			bw->parent != NULL)
+		html_point_in_box(bw->parent->current_content, bw->box, x, y);
+	browser_window_get_position(bw, false, &pos_x, &pos_y);
+	*x -= pos_x / bw->scale;
+	*y -= pos_y / bw->scale;
+}
+
+
+/**
  * Process mouse movement event
  *
  * \param bw The browsing context receiving the event
@@ -2367,23 +2397,9 @@ browser_window_mouse_track_internal(struct browser_window *bw,
 		/* This is the root browser window and there's an active drag
 		 * in a sub window.
 		 * Pass the mouse action straight on to that bw. */
-		struct browser_window *drag_bw = bw->drag.window;
-		int off_x = 0;
-		int off_y = 0;
-
-		browser_window_get_position(drag_bw, true, &off_x, &off_y);
-
-		if (drag_bw->browser_window_type == BROWSER_WINDOW_FRAME) {
-			browser_window_mouse_track_internal(drag_bw,
-							    mouse,
-							    x - off_x,
-							    y - off_y);
-
-		} else if (drag_bw->browser_window_type == BROWSER_WINDOW_IFRAME) {
-			browser_window_mouse_track_internal(drag_bw, mouse,
-							    x - off_x / bw->scale,
-							    y - off_y / bw->scale);
-		}
+		browser_window_point_in(bw, bw->drag.window, &x, &y);
+		browser_window_mouse_track_internal(bw->drag.window, mouse,
+				x, y);
 		return;
 	}
 

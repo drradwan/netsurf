@@ -97,6 +97,16 @@ void box_transform_to_page(const css_unit_ctx *unit_len_ctx, struct box *box,
 bool box_transform_from_page(const css_unit_ctx *unit_len_ctx,
 		struct box *box, int *x, int *y);
 
+/** The same for the transform of this box alone, the point being already as if
+ * those of the boxes around it were none. One that cannot show stays as it is */
+void box_transform_from_around(const css_unit_ctx *unit_len_ctx,
+		struct box *box, int *x, int *y);
+
+/** Take a point of the page to one from the corner of a box, as box_coords() says
+ * it, for what handles clicks in there. One that cannot show stays as it is */
+void box_transform_into(const css_unit_ctx *unit_len_ctx, struct box *box,
+		int *x, int *y);
+
 /** How far layout moves a transformed box */
 void box_transform_shift(const css_unit_ctx *unit_len_ctx,
 		const struct box *box, int *x, int *y);

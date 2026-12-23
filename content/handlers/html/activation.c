@@ -498,7 +498,7 @@ static void fire_crossing(dom_node *node, dom_node *other, dom_string *type,
 
 /* exported interface documented in html/activation.h */
 void html_pointer_events(html_content *html, dom_node *node,
-		unsigned int mouse, int x, int y, bool *follow)
+		unsigned int mouse, int x, int y, bool within, bool *follow)
 {
 	dom_node *from = html->pointer_node;
 	int sx = 0, sy = 0;
@@ -528,6 +528,10 @@ void html_pointer_events(html_content *html, dom_node *node,
 		fire_crossing(node, from, corestring_dom_mouseenter, x, y);
 		if (from != NULL)
 			dom_node_unref(from);
+	}
+	if (within) {
+		dom_node_unref(node);
+		return;
 	}
 	if (x != html->pointer_x || y != html->pointer_y) {
 		html->pointer_x = x;

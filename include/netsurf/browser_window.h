@@ -626,6 +626,14 @@ void browser_window_set_drag_type(struct browser_window *bw,
 		browser_drag_type type, const struct rect *rect);
 
 /**
+ * Give a browser window the keys, and take the caret and the selection from the
+ * one that had them
+ *
+ * \param bw  The window, or that of a frame, which was clicked
+ */
+void browser_window_take_focus(struct browser_window *bw);
+
+/**
  * Get type of any current drag for a browser window
  *
  * \param  bw     browser window to set the type of the current drag for

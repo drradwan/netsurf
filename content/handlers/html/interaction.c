@@ -61,6 +61,7 @@
 #include "html/imagemap.h"
 #include "html/geometry.h"
 #include "html/interaction.h"
+#include "html/transform.h"
 
 /**
  * Get pointer shape for given box
@@ -176,25 +177,25 @@ static browser_pointer_shape get_pointer_shape(struct box *box, bool imagemap)
  * \param y	y ordinate
  */
 
-static void html_box_drag_start(struct box *box, int x, int y)
+static void html_box_drag_start(html_content *html, struct box *box,
+		int x, int y)
 {
-	int box_x, box_y;
 	int scroll_mouse_x, scroll_mouse_y;
 
-	box_coords(box, &box_x, &box_y);
+	box_transform_into(&html->unit_len_ctx, box, &x, &y);
 
 	if (box->scroll_x != NULL) {
-		scroll_mouse_x = x - box_x ;
-		scroll_mouse_y = y - (box_y + box->padding[TOP] +
+		scroll_mouse_x = x;
+		scroll_mouse_y = y - (box->padding[TOP] +
 				box->height + box->padding[BOTTOM] -
 				SCROLLBAR_WIDTH);
 		scrollbar_start_content_drag(box->scroll_x,
 				scroll_mouse_x, scroll_mouse_y);
 	} else if (box->scroll_y != NULL) {
-		scroll_mouse_x = x - (box_x + box->padding[LEFT] +
+		scroll_mouse_x = x - (box->padding[LEFT] +
 				box->width + box->padding[RIGHT] -
 				SCROLLBAR_WIDTH);
-		scroll_mouse_y = y - box_y;
+		scroll_mouse_y = y;
 
 		scrollbar_start_content_drag(box->scroll_y,
 				scroll_mouse_x, scroll_mouse_y);
@@ -303,29 +304,30 @@ html__image_coords_dom_user_data_handler(dom_node_operation operation,
  * \param  y	   coordinate of mouse
  */
 static void
-html_overflow_scroll_drag_end(struct scrollbar *scrollbar,
+html_overflow_scroll_drag_end(html_content *html,
+			      struct scrollbar *scrollbar,
 			      browser_mouse_state mouse,
 			      int x, int y)
 {
-	int scroll_mouse_x, scroll_mouse_y, box_x, box_y;
+	int scroll_mouse_x, scroll_mouse_y;
 	struct html_scrollbar_data *data = scrollbar_get_data(scrollbar);
 	struct box *box;
 
 	box = data->box;
-	box_coords(box, &box_x, &box_y);
+	box_transform_into(&html->unit_len_ctx, box, &x, &y);
 
 	if (scrollbar_is_horizontal(scrollbar)) {
-		scroll_mouse_x = x - box_x;
-		scroll_mouse_y = y - (box_y + box->padding[TOP] +
+		scroll_mouse_x = x;
+		scroll_mouse_y = y - (box->padding[TOP] +
 				box->height + box->padding[BOTTOM] -
 				SCROLLBAR_WIDTH);
 		scrollbar_mouse_drag_end(scrollbar, mouse,
 				scroll_mouse_x, scroll_mouse_y);
 	} else {
-		scroll_mouse_x = x - (box_x + box->padding[LEFT] +
+		scroll_mouse_x = x - (box->padding[LEFT] +
 				box->width + box->padding[RIGHT] -
 				SCROLLBAR_WIDTH);
-		scroll_mouse_y = y - box_y;
+		scroll_mouse_y = y;
 		scrollbar_mouse_drag_end(scrollbar, mouse,
 				scroll_mouse_x, scroll_mouse_y);
 	}
@@ -464,8 +466,6 @@ mouse_action_drag_scrollbar(html_content *html,
 	struct scrollbar *scr;
 	struct html_scrollbar_data *data;
 	struct box *box;
-	int box_x = 0;
-	int box_y = 0;
 	const char *status;
 	int scroll_mouse_x = 0, scroll_mouse_y = 0;
 	scrollbar_mouse_status scrollbar_status;
@@ -474,18 +474,18 @@ mouse_action_drag_scrollbar(html_content *html,
 
 	if (!mouse) {
 		/* drag end: scrollbar */
-		html_overflow_scroll_drag_end(scr, mouse, x, y);
+		html_overflow_scroll_drag_end(html, scr, mouse, x, y);
 	}
 
 	data = scrollbar_get_data(scr);
 
 	box = data->box;
 
-	box_coords(box, &box_x, &box_y);
+	box_transform_into(&html->unit_len_ctx, box, &x, &y);
 
 	if (scrollbar_is_horizontal(scr)) {
-		scroll_mouse_x = x - box_x ;
-		scroll_mouse_y = y - (box_y + box->padding[TOP] +
+		scroll_mouse_x = x;
+		scroll_mouse_y = y - (box->padding[TOP] +
 				      box->height + box->padding[BOTTOM] -
 				      SCROLLBAR_WIDTH);
 		scrollbar_status = scrollbar_mouse_action(scr,
@@ -493,10 +493,10 @@ mouse_action_drag_scrollbar(html_content *html,
 							  scroll_mouse_x,
 							  scroll_mouse_y);
 	} else {
-		scroll_mouse_x = x - (box_x + box->padding[LEFT] +
+		scroll_mouse_x = x - (box->padding[LEFT] +
 				      box->width + box->padding[RIGHT] -
 				      SCROLLBAR_WIDTH);
-		scroll_mouse_y = y - box_y;
+		scroll_mouse_y = y;
 
 		scrollbar_status = scrollbar_mouse_action(scr,
 							  mouse,
@@ -528,8 +528,6 @@ mouse_action_drag_textarea(html_content *html,
 			    int x, int y)
 {
 	struct box *box;
-	int box_x = 0;
-	int box_y = 0;
 
 	box = html->drag_owner.textarea;
 
@@ -538,11 +536,11 @@ mouse_action_drag_textarea(html_content *html,
 	       box->gadget->type == GADGET_PASSWORD ||
 	       box->gadget->type == GADGET_TEXTBOX);
 
-	box_coords(box, &box_x, &box_y);
+	box_transform_into(&html->unit_len_ctx, box, &x, &y);
 	textarea_mouse_action(box->gadget->data.text.ta,
 			      mouse,
-			      x - box_x,
-			      y - box_y);
+			      x,
+			      y);
 
 	/* TODO: Set appropriate statusbar message */
 	return NSERROR_OK;
@@ -559,17 +557,15 @@ mouse_action_drag_content(html_content *html,
 			  int x, int y)
 {
 	struct box *box;
-	int box_x = 0;
-	int box_y = 0;
 
 	box = html->drag_owner.content;
 	assert(box->object != NULL);
 
-	box_coords(box, &box_x, &box_y);
+	box_transform_into(&html->unit_len_ctx, box, &x, &y);
 	content_mouse_track(box->object,
 			    bw, mouse,
-			    x - box_x,
-			    y - box_y);
+			    x,
+			    y);
 	return NSERROR_OK;
 }
 
@@ -598,8 +594,8 @@ struct mouse_action_state {
 	/** html object */
 	struct {
 		struct box *box;
-		int pos_x;
-		int pos_y;
+		int x;	/**< the point, from its corner */
+		int y;
 	} html_object;
 
 	/** non html object */
@@ -607,6 +603,8 @@ struct mouse_action_state {
 
 	/** iframe */
 	struct browser_window *iframe;
+	int iframe_x;	/**< the point, as if no transform had moved it */
+	int iframe_y;
 
 	/** link either from href or imagemap */
 	struct {
@@ -620,8 +618,8 @@ struct mouse_action_state {
 	struct {
 		struct form_control *control;
 		struct box *box;
-		int box_x;
-		int box_y;
+		int x;	/**< the point, from its corner */
+		int y;
 		const char *target;
 	} gadget;
 
@@ -641,7 +639,7 @@ struct mouse_action_state {
 	/** text in box */
 	struct {
 		struct box *box;
-		int box_x;
+		int x;	/**< the point, from its left */
 	} text;
 };
 
@@ -654,8 +652,7 @@ struct mouse_action_state {
  *
  * box - deepest box at point
  * html_object_box - html object
- * html_object_pos_x - html object
- * html_object_pos_y - html object
+ * html_object_x, html_object_y - html object
  * object - non html object
  * iframe - iframe
  * url - href or imagemap
@@ -664,8 +661,7 @@ struct mouse_action_state {
  * imagemap - imagemap
  * gadget - gadget
  * gadget_box - gadget
- * gadget_box_x - gadget
- * gadget_box_y - gadget
+ * gadget_x, gadget_y - gadget
  * title - title
  * pointer
  *
@@ -679,7 +675,7 @@ struct mouse_action_state {
  * scroll_mouse_y - inside padding box stops decent
  *
  * text_box - text box
- * text_box_x - text_box
+ * text_x - text_box
  */
 static nserror
 get_mouse_action_node(html_content *html,
@@ -705,6 +701,11 @@ get_mouse_action_node(html_content *html,
 	box_y = box->margin[TOP];
 
 	do {
+		/* The point as if no transform had moved it from the box */
+		int at_x = x, at_y = y;
+
+		box_transform_from_page(&html->unit_len_ctx, box, &at_x, &at_y);
+
 		/* skip hidden boxes */
 		if ((box->style != NULL) &&
 		    (css_computed_visibility(box->style) ==
@@ -721,8 +722,8 @@ get_mouse_action_node(html_content *html,
 		if (box->object) {
 			if (content_get_type(box->object) == CONTENT_HTML) {
 				man->html_object.box = box;
-				man->html_object.pos_x = box_x;
-				man->html_object.pos_y = box_y;
+				man->html_object.x = at_x - box_x;
+				man->html_object.y = at_y - box_y;
 			} else {
 				man->object = box->object;
 			}
@@ -730,6 +731,8 @@ get_mouse_action_node(html_content *html,
 
 		if (box->iframe) {
 			man->iframe = box->iframe;
+			man->iframe_x = at_x;
+			man->iframe_y = at_y;
 		}
 
 		if (box->href) {
@@ -744,7 +747,7 @@ get_mouse_action_node(html_content *html,
 						     box->usemap,
 						     box_x,
 						     box_y,
-						     x, y,
+						     at_x, at_y,
 						     &man->link.target);
 			man->link.box = box;
 			man->link.is_imagemap = true;
@@ -753,8 +756,8 @@ get_mouse_action_node(html_content *html,
 		if (box->gadget) {
 			man->gadget.control = box->gadget;
 			man->gadget.box = box;
-			man->gadget.box_x = box_x;
-			man->gadget.box_y = box_y;
+			man->gadget.x = at_x - box_x;
+			man->gadget.y = at_y - box_y;
 			if (box->gadget->form) {
 				man->gadget.target = box->gadget->form->target;
 			}
@@ -786,29 +789,29 @@ get_mouse_action_node(html_content *html,
 			padding_bottom = padding_top + box->padding[TOP] +
 					box->height + box->padding[BOTTOM];
 
-			if ((x > padding_left) &&
-			    (x < padding_right) &&
-			    (y > padding_top) &&
-			    (y < padding_bottom)) {
+			if ((at_x > padding_left) &&
+			    (at_x < padding_right) &&
+			    (at_y > padding_top) &&
+			    (at_y < padding_bottom)) {
 				/* mouse inside padding box */
 
 				if ((box->scroll_y != NULL) &&
-				    (x > (padding_right - SCROLLBAR_WIDTH))) {
+				    (at_x > (padding_right - SCROLLBAR_WIDTH))) {
 					/* mouse above vertical box scroll */
 
 					man->scroll.bar = box->scroll_y;
-					man->scroll.mouse_x = x - (padding_right - SCROLLBAR_WIDTH);
-					man->scroll.mouse_y = y - padding_top;
+					man->scroll.mouse_x = at_x - (padding_right - SCROLLBAR_WIDTH);
+					man->scroll.mouse_y = at_y - padding_top;
 					break;
 
 				} else if ((box->scroll_x != NULL) &&
-					   (y > (padding_bottom -
+					   (at_y > (padding_bottom -
 							SCROLLBAR_WIDTH))) {
 					/* mouse above horizontal box scroll */
 
 					man->scroll.bar = box->scroll_x;
-					man->scroll.mouse_x = x - padding_left;
-					man->scroll.mouse_y = y - (padding_bottom - SCROLLBAR_WIDTH);
+					man->scroll.mouse_x = at_x - padding_left;
+					man->scroll.mouse_y = at_y - (padding_bottom - SCROLLBAR_WIDTH);
 					break;
 				}
 			}
@@ -816,7 +819,7 @@ get_mouse_action_node(html_content *html,
 
 		if (box->text && !box->object) {
 			man->text.box = box;
-			man->text.box_x = box_x;
+			man->text.x = at_x - box_x;
 		}
 
 	next_box:
@@ -893,8 +896,8 @@ gadget_mouse_action(html_content *html,
 			if (coords == NULL) {
 				return NSERROR_OK;
 			}
-			coords->x = x - mas->gadget.box_x;
-			coords->y = y - mas->gadget.box_y;
+			coords->x = mas->gadget.x;
+			coords->y = mas->gadget.y;
 			if (dom_node_set_user_data(
 				mas->gadget.control->node,
 				corestring_dom___ns_key_image_coords_node_data,
@@ -949,8 +952,8 @@ gadget_mouse_action(html_content *html,
 
 		ta_status = textarea_mouse_action(mas->gadget.control->data.text.ta,
 						  mouse,
-						  x - mas->gadget.box_x,
-						  y - mas->gadget.box_y);
+						  mas->gadget.x,
+						  mas->gadget.y);
 
 		if (ta_status & TEXTAREA_MOUSE_EDITOR) {
 			mas->result.pointer = get_pointer_shape(mas->gadget.box, false);
@@ -1008,13 +1011,13 @@ iframe_mouse_action(struct browser_window *bw,
 	    mouse & BROWSER_MOUSE_CLICK_2) {
 		browser_window_mouse_click(mas->iframe,
 					   mouse,
-					   (x * scale) - pos_x,
-					   (y * scale) - pos_y);
+					   (mas->iframe_x * scale) - pos_x,
+					   (mas->iframe_y * scale) - pos_y);
 	} else {
 		browser_window_mouse_track(mas->iframe,
 					   mouse,
-					   (x * scale) - pos_x,
-					   (y * scale) - pos_y);
+					   (mas->iframe_x * scale) - pos_x,
+					   (mas->iframe_y * scale) - pos_y);
 	}
 	mas->result.action = ACTION_NOSEND;
 
@@ -1050,14 +1053,14 @@ html_object_mouse_action(html_content *html,
 		content_mouse_action(mas->html_object.box->object,
 				     bw,
 				     mouse,
-				     x - mas->html_object.pos_x,
-				     y - mas->html_object.pos_y);
+				     mas->html_object.x,
+				     mas->html_object.y);
 	} else {
 		content_mouse_track(mas->html_object.box->object,
 				    bw,
 				    mouse,
-				    x - mas->html_object.pos_x,
-				    y - mas->html_object.pos_y);
+				    mas->html_object.x,
+				    mas->html_object.y);
 	}
 
 	mas->result.action = ACTION_NOSEND;
@@ -1231,7 +1234,7 @@ default_mouse_action(html_content *html,
 		guit->layout->position(&fstyle,
 				       mas->text.box->text,
 				       mas->text.box->length,
-				       x - mas->text.box_x,
+				       mas->text.x,
 				       &idx,
 				       &pixel_offset);
 
@@ -1295,7 +1298,7 @@ default_mouse_action(html_content *html,
 			if (mas->drag_candidate == NULL) {
 				browser_window_page_drag_start(bw, x, y);
 			} else {
-				html_box_drag_start(mas->drag_candidate, x, y);
+				html_box_drag_start(html, mas->drag_candidate, x, y);
 			}
 			mas->result.pointer = BROWSER_POINTER_MOVE;
 		}
@@ -1309,7 +1312,7 @@ default_mouse_action(html_content *html,
 			if (mas->drag_candidate == NULL) {
 				browser_window_page_drag_start(bw, x, y);
 			} else {
-				html_box_drag_start(mas->drag_candidate, x, y);
+				html_box_drag_start(html, mas->drag_candidate, x, y);
 			}
 			mas->result.pointer = BROWSER_POINTER_MOVE;
 		}
@@ -1317,6 +1320,20 @@ default_mouse_action(html_content *html,
 
 
 	return default_mouse_action_focus(html, mouse);
+}
+
+
+/**
+ * whether what is at the pointer is a page of its own, which gets the action
+ */
+static bool goes_within(const struct mouse_action_state *mas,
+		browser_mouse_state mouse)
+{
+	return (mouse & (BROWSER_MOUSE_CLICK_4 | BROWSER_MOUSE_CLICK_5)) == 0 &&
+			mas->scroll.bar == NULL && mas->gadget.control == NULL &&
+			(mas->object == NULL ||
+			 (mouse & BROWSER_MOUSE_MOD_2) == 0) &&
+			(mas->iframe != NULL || mas->html_object.box != NULL);
 }
 
 
@@ -1334,18 +1351,37 @@ mouse_action_drag_none(html_content *html,
 	union content_msg_data msg_data;
 	lwc_string *path;
 
-	/**
-	 * computed state
-	 *
-	 * not on heap to avoid allocation or stack because it is large
-	 */
-	static struct mouse_action_state mas;
+	/* Each its own: a click in a frame comes here again for the page in it */
+	struct mouse_action_state mas;
+	dom_node *node;
 	nsurl *link_url = NULL;
+	bool within;	/* it goes to a page in this one */
 
 	res = get_mouse_action_node(html, x, y, &mas);
 	if (res != NSERROR_OK) {
 		return res;
 	}
+	within = goes_within(&mas, mouse);
+	if (within && (mouse & BROWSER_MOUSE_PRESS_1) &&
+			html_focused(html) != NULL) {
+		/* What has the focus here loses it before that page takes the
+		 * caret. Its handlers may change the boxes */
+		html_focus_to(html, NULL);
+		res = get_mouse_action_node(html, x, y, &mas);
+		if (res != NSERROR_OK)
+			return res;
+		within = goes_within(&mas, mouse);
+	}
+
+	if (within == false && (mouse & (BROWSER_MOUSE_PRESS_1 |
+			BROWSER_MOUSE_PRESS_2 | BROWSER_MOUSE_CLICK_1 |
+			BROWSER_MOUSE_CLICK_2)))
+		browser_window_take_focus(bw);
+
+	/* Script in that page, and handlers here, may take the boxes away */
+	node = dom_node_ref(mas.node);
+	if (mas.link.url != NULL)
+		link_url = nsurl_ref(mas.link.url);
 
 	if (mouse & BROWSER_MOUSE_CLICK_4) {
 		mas.result.action = ACTION_BACK;
@@ -1391,6 +1427,9 @@ mouse_action_drag_none(html_content *html,
 
 	}
 	if (res != NSERROR_OK) {
+		dom_node_unref(node);
+		if (link_url != NULL)
+			nsurl_unref(link_url);
 		return res;
 	}
 
@@ -1406,14 +1445,11 @@ mouse_action_drag_none(html_content *html,
 	/* Tell the page. A handler that prevents the click of a link keeps it
 	 * from being followed. */
 	{
-		dom_node *node = dom_node_ref(mas.node);
 		nsurl *url;
 		bool go_on;
 
-		/* The boxes may go meanwhile */
-		if (mas.link.url != NULL)
-			link_url = nsurl_ref(mas.link.url);
-		html_pointer_events(html, mas.node, mouse, x, y, &go_on);
+		html_pointer_events(html, node, mouse, x, y, within,
+				&go_on);
 		if (go_on == false && (mas.result.action == ACTION_NAVIGATE ||
 				mas.result.action == ACTION_JS))
 			mas.result.action = ACTION_NONE;
@@ -1814,6 +1850,14 @@ void html_set_focus(html_content *html, html_focus_type focus_type,
 	} else if (focus_type != HTML_FOCUS_SELF && hide_caret) {
 		msg_data.caret.type = CONTENT_CARET_HIDE;
 	} else {
+		/* It is an upright line of the window: in a box that is turned
+		 * it is as high as the line there reaches */
+		struct box *in = focus_type == HTML_FOCUS_TEXTAREA ?
+				focus_owner.textarea : focus_type ==
+				HTML_FOCUS_CONTENT ? focus_owner.content : NULL;
+		struct rect line = { x + x_off, y + y_off,
+				x + x_off, y + y_off + height };
+
 		if (clip != NULL) {
 			cr = *clip;
 			cr.x0 += x_off;
@@ -1821,11 +1865,22 @@ void html_set_focus(html_content *html, html_focus_type focus_type,
 			cr.x1 += x_off;
 			cr.y1 += y_off;
 		}
+		if (in != NULL) {
+			box_transform_to_page(&html->unit_len_ctx, in, NULL, 0,
+					&line);
+			if (clip != NULL)
+				box_transform_to_page(&html->unit_len_ctx, in,
+						NULL, 0, &cr);
+		}
 
 		msg_data.caret.type = CONTENT_CARET_SET_POS;
-		msg_data.caret.pos.x = x + x_off;
-		msg_data.caret.pos.y = y + y_off;
-		msg_data.caret.pos.height = height;
+		if (line.y1 - line.y0 < height) {	/* it lies there */
+			line.y0 = (line.y0 + line.y1 - height) / 2;
+			line.y1 = line.y0 + height;
+		}
+		msg_data.caret.pos.x = (line.x0 + line.x1) / 2;
+		msg_data.caret.pos.y = line.y0;
+		msg_data.caret.pos.height = line.y1 - line.y0;
 		msg_data.caret.pos.clip = (clip == NULL) ? NULL : &cr;
 	}
 
