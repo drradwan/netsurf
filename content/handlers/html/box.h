@@ -107,7 +107,10 @@ typedef enum {
 				 * paints: see box_float_painter() */
 	PAINTS_FLOATS = 1 << 24,	/* and that box */
 	BAR_RIGHT   = 1 << 25,	/* its contents need a scrollbar on that side, */
-	BAR_BOTTOM  = 1 << 26	/* so layout leaves room: box_bar_room() */
+	BAR_BOTTOM  = 1 << 26,	/* so layout leaves room: box_bar_room() */
+	GENERATED   = 1 << 27	/* of ::before or ::after: its style is its
+				 * own, not one that a text or an anonymous
+				 * box has of the element it is in */
 } box_flags;
 
 

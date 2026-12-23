@@ -352,6 +352,7 @@ construct_generate(dom_node *n,
 			false, NULL, NULL, NULL, NULL, content->bctx);
 	if (gen == NULL)
 		return;
+	gen->flags |= GENERATED;
 	gen->type = box_map[computed_display];
 	if (gen->type == BOX_TABLE)
 		gen->type = BOX_BLOCK;	/* \todo a table without rows */

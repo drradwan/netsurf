@@ -88,6 +88,20 @@ enum redraw_phase {
 static enum redraw_phase redraw_phase = PHASE_ALL;
 
 static bool redraw_positioned(const struct box *box);
+static bool redraw_inline_group(const html_content *html, struct box *box,
+		css_fixed opacity, int x, int y,
+		const struct rect *clip, float scale,
+		colour current_background_color,
+		const struct redraw_context *ctx);
+
+/** Whether the opacity in a box's style is its own: text, marker and anonymous
+ * boxes borrow a style */
+static bool owns_opacity(const struct box *box)
+{
+	return box->style != NULL && box->type != BOX_TEXT &&
+			box->type != BOX_INLINE_END &&
+			(box->node != NULL || (box->flags & GENERATED) != 0);
+}
 
 /** Whether a box is painted in both phases: a block in flow */
 static bool redraw_split(const struct box *box)
@@ -303,6 +317,108 @@ static bool redraw_floats(const html_content *html, const struct box *container,
 	return true;
 }
 
+/** Where an inline ends in the container it begins in, or NULL if a block in
+ * it ended that
+ * \todo what comes after such a block is painted without its opacity */
+static struct box *line_end(const struct box *box)
+{
+	return box->inline_end->parent == box->parent ? box->inline_end : NULL;
+}
+
+/**
+ * Paint what is on lines, in the order it comes, each box whole
+ *
+ * What an inline contains is not in its box but comes after it, up to its
+ * inline_end: its opacity is that of all these.
+ *
+ * \param first  In the container
+ * \param end    The last one, or NULL for all from there on
+ * \param x, y   Where the container's contents begin
+ */
+static bool redraw_line(const html_content *html, struct box *first,
+		const struct box *end, int x, int y,
+		const struct rect *clip, float scale,
+		colour current_background_color,
+		const struct redraw_context *ctx)
+{
+	/* An object's fallback, between an inline replaced box and its
+	 * inline_end, is not shown. */
+	const struct box *replaced_inline_end = NULL;
+	struct box *c;
+
+	for (c = first; c != NULL; c = c == end ? NULL : c->next) {
+		enum redraw_phase outer = redraw_phase;
+		bool ok;
+
+		if (replaced_inline_end != NULL) {
+			if (c == replaced_inline_end)
+				replaced_inline_end = NULL;
+			else
+				continue;
+		}
+		if (c->type == BOX_INLINE && c->inline_end != NULL &&
+				c != opacity_group_box && owns_opacity(c)) {
+			css_fixed opacity;
+
+			css_computed_opacity(c->style, &opacity);
+			if (opacity < INTTOFIX(1)) {
+				ok = redraw_inline_group(html, c, opacity,
+						x, y, clip, scale,
+						current_background_color, ctx);
+				if (!ok || line_end(c) == NULL)
+					return ok;
+				c = c->inline_end;
+				continue;
+			}
+		}
+		if (c->type == BOX_INLINE && (c->flags & IS_REPLACED) &&
+				c->object != NULL && c->inline_end != NULL)
+			replaced_inline_end = c->inline_end;
+		if (c->type == BOX_FLOAT_LEFT || c->type == BOX_FLOAT_RIGHT)
+			continue;  /* their container paints them */
+		if (redraw_later(c, x, y, clip, current_background_color))
+			continue;
+		redraw_phase = PHASE_ALL;
+		ok = html_redraw_box(html, c, x, y, clip, scale,
+				current_background_color, ctx);
+		redraw_phase = outer;
+		if (!ok)
+			return false;
+	}
+	return true;
+}
+
+/** Paint an inline, up to its end, as a whole with an opacity below 1 */
+static bool redraw_inline_group(const html_content *html, struct box *box,
+		css_fixed opacity, int x, int y,
+		const struct rect *clip, float scale,
+		colour current_background_color,
+		const struct redraw_context *ctx)
+{
+	struct box *enclosing_group = opacity_group_box;
+	bool ok, group;
+
+	if (opacity <= 0)
+		return true;
+
+	/* the box before this one left its own */
+	if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+		return false;
+	/* a plotter that cannot do it paints it opaque */
+	group = ctx->plot->group_opacity_start != NULL &&
+			ctx->plot->group_opacity_end != NULL &&
+			ctx->plot->group_opacity_start(ctx, clip,
+				FIXTOINT(opacity * 255 + INTTOFIX(1) / 2)) ==
+				NSERROR_OK;
+	opacity_group_box = box;
+	ok = redraw_line(html, box, line_end(box), x, y, clip, scale,
+			current_background_color, ctx);
+	opacity_group_box = enclosing_group;
+	if (group && ctx->plot->group_opacity_end(ctx) != NSERROR_OK)
+		ok = false;
+	return ok;
+}
+
 bool html_redraw_box_children(const html_content *html, struct box *box,
 		int x_parent, int y_parent,
 		const struct rect *clip, float scale,
@@ -314,46 +430,11 @@ bool html_redraw_box_children(const html_content *html, struct box *box,
 	if (box->type == BOX_INLINE_CONTAINER || box->type == BOX_INLINE ||
 			box->type == BOX_FLOAT_LEFT ||
 			box->type == BOX_FLOAT_RIGHT) {
-		/* inline content, or a float's box: in the order they
-		 * come, each whole. An object's fallback, between an
-		 * inline replaced box and its inline_end, is not shown. */
-		struct box *replaced_inline_end = NULL;
-		enum redraw_phase outer = redraw_phase;
-
-		for (c = box->children; c; c = c->next) {
-			bool ok;
-
-			if (replaced_inline_end != NULL) {
-				if (c == replaced_inline_end)
-					replaced_inline_end = NULL;
-				else
-					continue;
-			}
-			if (c->type == BOX_INLINE &&
-					(c->flags & IS_REPLACED) &&
-					c->object != NULL &&
-					c->inline_end != NULL)
-				replaced_inline_end = c->inline_end;
-			if (c->type == BOX_FLOAT_LEFT ||
-					c->type == BOX_FLOAT_RIGHT)
-				continue;  /* their container paints them */
-			if (redraw_later(c, x_parent + box->x -
-					box_scrolled_x(box),
-					y_parent + box->y -
-					box_scrolled_y(box),
-					clip, current_background_color))
-				continue;
-			redraw_phase = PHASE_ALL;
-			ok = html_redraw_box(html, c,
-					x_parent + box->x - box_scrolled_x(box),
-					y_parent + box->y - box_scrolled_y(box),
-					clip, scale, current_background_color,
-					ctx);
-			redraw_phase = outer;
-			if (!ok)
-				return false;
-		}
-		return true;
+		/* inline content, or a float's box */
+		return redraw_line(html, box->children, NULL,
+				x_parent + box->x - box_scrolled_x(box),
+				y_parent + box->y - box_scrolled_y(box),
+				clip, scale, current_background_color, ctx);
 	}
 
 	/* a box painted whole paints the blocks in it, its floats, then the
@@ -673,10 +754,9 @@ static bool redraw_box(const html_content *html, struct box *box,
 	/* CSS opacity: the box and everything in it is painted as a whole
 	 * with the computed opacity. Opacity 0 paints nothing, not even
 	 * borders. A plotter that cannot paint such a group (printing,
-	 * export) paints the box opaque. Only elements have an opacity of
-	 * their own: text, marker and anonymous boxes borrow a style. */
-	if (box->style != NULL && box->node != NULL &&
-	    box != opacity_group_box) {
+	 * export) paints the box opaque. An inline's is that of all up to
+	 * its end: see redraw_line(). */
+	if (owns_opacity(box) && box != opacity_group_box) {
 		css_fixed opacity;
 		struct rect area;
 		struct box *enclosing_group;
