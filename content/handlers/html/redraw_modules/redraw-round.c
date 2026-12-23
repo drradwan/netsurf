@@ -3,8 +3,12 @@
  *
  * What fills a box is plotted square, and the plotter takes its corners out
  * (round_start() in netsurf/plotters.h). A border is plotted here, as it has a
- * curve on both sides.
+ * curve on both sides, and so are shadows: a blurred one is the shape seen
+ * through a Gaussian filter (CSS Backgrounds 3, 6.1.1), whose deviation is half
+ * the blur.
  */
+
+#include <stdlib.h>
 
 #include "utils/config.h"
 #include "utils/utils.h"
@@ -216,4 +220,292 @@ void html_round_end(bool started, const struct redraw_context *ctx)
 {
 	if (started)
 		ctx->plot->round_end(ctx);
+}
+
+/* ── Shadows ───────────────────────────────────────────────────────────── */
+
+/* Confidence, in deviations; beyond, 0.15 percent of a shadow is left out;
+ * larger: more is worked out for nothing, smaller: its end is seen */
+#define DEVIATIONS 3.0f
+
+/** How much of a Gaussian filter is before a place, in deviations */
+static float before(float at)
+{
+	enum { STEPS = 512 };
+	static float table[STEPS + 1];
+	int i;
+
+	if (table[STEPS] == 0) {
+		for (i = 0; i <= STEPS; i++)
+			table[i] = 0.5f + 0.5f * erff((i * 2.0f / STEPS - 1) *
+					DEVIATIONS / (float) M_SQRT2);
+		table[0] = 0;
+		table[STEPS] = 1;
+	}
+	if (at <= -DEVIATIONS)
+		return 0;
+	if (at >= DEVIATIONS)
+		return 1;
+	return table[(int) ((at / DEVIATIONS + 1) * STEPS / 2 + 0.5f)];
+}
+
+/* Confidence; larger: corners take long, smaller: they have steps */
+#define FILTER_ROWS 12
+
+/** What the filter shows at a row: some rows of the shape, and how much of each */
+struct filter {
+	float deviation;
+	int n;
+	float weight[FILTER_ROWS], left[FILTER_ROWS], right[FILTER_ROWS];
+};
+
+/** How far in the shape is at the height y, for one of its sides */
+static float side_at(const struct round_rect *s, float y, bool left)
+{
+	const float *top = s->radius[left ? 0 : 1];
+	const float *bottom = s->radius[left ? 3 : 2];
+	const float *radius = top;
+	float down = s->edge.y0 + top[1] - y;	/* above the curve's end */
+
+	if (down <= 0) {
+		radius = bottom;
+		down = y - (s->edge.y1 - bottom[1]);
+	}
+	if (down <= 0 || radius[1] <= 0)
+		return 0;
+	down = fminf(down / radius[1], 1);
+	return radius[0] * (1 - sqrtf(1 - down * down));
+}
+
+static void set_filter(struct filter *f, const struct round_rect *s, bool round,
+		float y)
+{
+	const float reach = DEVIATIONS * f->deviation;
+	const float from = fmaxf(s->edge.y0, y - reach);
+	const float to = fminf(s->edge.y1, y + reach);
+	int i;
+
+	f->n = 0;
+	if (from >= to)
+		return;
+	f->n = round ? FILTER_ROWS : 1;
+	for (i = 0; i < f->n; i++) {
+		const float a = from + (to - from) * i / f->n;
+		const float b = from + (to - from) * (i + 1) / f->n;
+
+		f->weight[i] = before((b - y) / f->deviation) -
+				before((a - y) / f->deviation);
+		f->left[i] = s->edge.x0 + (round ?
+				side_at(s, (a + b) / 2, true) : 0);
+		f->right[i] = s->edge.x1 - (round ?
+				side_at(s, (a + b) / 2, false) : 0);
+	}
+}
+
+static float filtered(const struct filter *f, float x)
+{
+	float sum = 0;
+	int i;
+
+	for (i = 0; i < f->n; i++)
+		sum += f->weight[i] * (before((x - f->left[i]) / f->deviation) -
+				before((x - f->right[i]) / f->deviation));
+	return sum;
+}
+
+/** Plot a row of colours, as one or as rectangles */
+static bool plot_row(const struct redraw_context *ctx, const struct rect *clip,
+		const colour *row, int x0, int x1, int y)
+{
+	int from = x0, x = x0;
+
+	if (ctx->plot->pixels != NULL && ctx->plot->pixels(ctx, x0, y, row,
+			x1 - x0) == NSERROR_OK)
+		return true;
+	while (x < x1) {
+		const colour had = row[x - x0];
+
+		if (++x < x1 && row[x - x0] == had)
+			continue;
+		if (!plot(ctx, clip, had, from, y, x, y + 1))
+			return false;
+		from = x;
+	}
+	return true;
+}
+
+/**
+ * Plot one shadow
+ *
+ * \param box     What it is outside of, or in if it is an inner one
+ * \param shadow  Its shape before it is blurred: of an inner one, its hole
+ */
+static bool plot_shadow(const struct round_rect *box,
+		const struct round_rect *shadow, bool inset, float blur,
+		colour c, const struct rect *clip,
+		const struct redraw_context *ctx)
+{
+	const int reach = ceilf(blur / 2 * DEVIATIONS);
+	const struct rect *s = &shadow->edge, *b = &box->edge;
+	struct rect to = inset ? *b : (struct rect) { s->x0 - reach,
+			s->y0 - reach, s->x1 + reach, s->y1 + reach };
+	struct filter f = { .deviation = blur / 2 };
+	bool round = false, box_round = false, ok = true;
+	/* Between these a row, or a pixel in it, is as the one before */
+	int same_y0 = s->y0, same_y1 = s->y1, same_x0 = s->x0, same_x1 = s->x1;
+	int i, x, y, width;
+	uint16_t *part;		/* of the shadow, 0 to 256 */
+	colour *row;
+
+	to.x0 = max(to.x0, clip->x0);
+	to.y0 = max(to.y0, clip->y0);
+	to.x1 = min(to.x1, clip->x1);
+	to.y1 = min(to.y1, clip->y1);
+	width = to.x1 - to.x0;
+	if (width <= 0 || to.y0 >= to.y1 || c == NS_TRANSPARENT)
+		return true;
+	for (i = 0; i < 4; i++) {
+		const struct rect k = round_rect_corner(shadow, i);
+
+		if (shadow->radius[i][0] > 0) {
+			round = true;
+			if (i == 0 || i == 3)
+				same_x0 = max(same_x0, k.x1);
+			else
+				same_x1 = min(same_x1, k.x0);
+			if (i < 2)
+				same_y0 = max(same_y0, k.y1);
+			else
+				same_y1 = min(same_y1, k.y0);
+		}
+		box_round |= box->radius[i][0] > 0;
+	}
+	same_x0 += reach;
+	same_y0 += reach;
+	same_x1 -= reach;
+	same_y1 -= reach;
+
+	part = malloc(width * sizeof(*part));
+	row = malloc(width * sizeof(*row));
+	for (y = to.y0; part != NULL && row != NULL && ok && y < to.y1; y++) {
+		if (y == to.y0 || y <= same_y0 || y >= same_y1) {
+			if (reach > 0)
+				set_filter(&f, shadow, round, y + 0.5f);
+			for (x = to.x0; x < to.x1; x++) {
+				int in;
+
+				if (x > to.x0 && x > same_x0 && x < same_x1) {
+					part[x - to.x0] = part[x - to.x0 - 1];
+					continue;
+				}
+				in = reach > 0 ? (int) (filtered(&f, x + 0.5f) *
+						256 + 0.5f) :
+						round_rect_coverage(shadow, x,
+							y);
+				part[x - to.x0] = inset ? 256 - in : in;
+			}
+		}
+		for (x = to.x0; x < to.x1; x++) {
+			const bool within = x >= b->x0 && x < b->x1 &&
+					y >= b->y0 && y < b->y1;
+			int shown = part[x - to.x0];
+
+			if (within && box_round) {
+				const int in = round_rect_coverage(box, x, y);
+
+				shown = shown * (inset ? in : 256 - in) / 256;
+			} else if (within && !inset) {
+				/* nothing till the box ends */
+				for (; x < to.x1 && x < b->x1; x++)
+					row[x - to.x0] = NS_TRANSPARENT;
+				x--;
+				continue;
+			}
+			row[x - to.x0] = x > to.x0 && shown == 0 ?
+					NS_TRANSPARENT : faded(c, shown);
+		}
+		ok = plot_row(ctx, clip, row, to.x0, to.x1, y);
+	}
+	free(part);
+	free(row);
+	return ok;
+}
+
+/* exported interface documented in redraw-round.h */
+int html_shadow_reach(const css_computed_style *style,
+		const css_unit_ctx *unit_len_ctx)
+{
+	lwc_string *shadows = NULL;
+	css_box_shadow s;
+	size_t pos = 0;
+	float reach = 0;
+
+	if (style == NULL || css_computed_box_shadow(style, &shadows) == false)
+		return 0;
+	while (css_box_shadow_next(style, unit_len_ctx, shadows, &pos, &s))
+		if (s.inset == false)
+			reach = fmaxf(reach, fmaxf(fabsf(s.x), fabsf(s.y)) +
+					s.spread + s.blur / 2 * DEVIATIONS);
+	return ceilf(reach);
+}
+
+/** Plot those from pos on, from the last to the one there */
+static bool plot_shadows(const css_computed_style *style,
+		const css_unit_ctx *unit_len_ctx, lwc_string *shadows,
+		size_t pos, const struct round_rect *shape, bool inside,
+		const struct rect *clip, float scale,
+		const struct redraw_context *ctx)
+{
+	struct round_rect to = *shape;
+	css_box_shadow s;
+	int i, x, y, spread;
+
+	if (css_box_shadow_next(style, unit_len_ctx, shadows, &pos, &s) ==
+			false)
+		return true;
+	if (plot_shadows(style, unit_len_ctx, shadows, pos, shape, inside, clip,
+			scale, ctx) == false)
+		return false;
+	if (s.inset != inside || nscss_color_is_transparent(s.color))
+		return true;
+
+	x = lroundf(s.x * scale);
+	y = lroundf(s.y * scale);
+	spread = lroundf(s.spread * scale) * (inside ? -1 : 1);
+	to.edge.x0 += x - spread;
+	to.edge.y0 += y - spread;
+	to.edge.x1 += x + spread;
+	to.edge.y1 += y + spread;
+	if (to.edge.x0 >= to.edge.x1 || to.edge.y0 >= to.edge.y1) {
+		if (inside == false)
+			return true;
+		/* no hole is left */
+		to.edge.x1 = to.edge.x0;
+		to.edge.y1 = to.edge.y0;
+	}
+	for (i = 0; i < 4; i++) {
+		const bool any = shape->radius[i][0] > 0 &&
+				to.edge.x1 > to.edge.x0;
+		const float rx = shape->radius[i][0] + spread;
+		const float ry = shape->radius[i][1] + spread;
+
+		to.radius[i][0] = any && rx > 0 && ry > 0 ? rx : 0;
+		to.radius[i][1] = any && rx > 0 && ry > 0 ? ry : 0;
+	}
+	return plot_shadow(shape, &to, inside, s.blur * scale,
+			nscss_color_to_ns(s.color), clip, ctx);
+}
+
+/* exported interface documented in redraw-round.h */
+bool html_redraw_shadows(const css_computed_style *style,
+		const css_unit_ctx *unit_len_ctx,
+		const struct round_rect *shape, bool inside,
+		const struct rect *clip, float scale,
+		const struct redraw_context *ctx)
+{
+	lwc_string *shadows = NULL;
+
+	return css_computed_box_shadow(style, &shadows) == false ||
+			plot_shadows(style, unit_len_ctx, shadows, 0, shape,
+				inside, clip, scale, ctx);
 }

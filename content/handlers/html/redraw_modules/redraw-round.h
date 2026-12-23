@@ -51,4 +51,21 @@ bool html_round_start(const struct round_rect *shape, const struct rect *clip,
 		const struct redraw_context *ctx);
 void html_round_end(bool started, const struct redraw_context *ctx);
 
+/** How far the shadows of a style reach out of its box at most, in px */
+int html_shadow_reach(const css_computed_style *style,
+		const css_unit_ctx *unit_len_ctx);
+
+/**
+ * Plot the shadows of a box, the first of them last
+ *
+ * \param shape   For those outside its border box, for others its padding box
+ * \param inside  Which of the two
+ * \param clip    The plotter's, which these reach out of the box to
+ */
+bool html_redraw_shadows(const css_computed_style *style,
+		const css_unit_ctx *unit_len_ctx,
+		const struct round_rect *shape, bool inside,
+		const struct rect *clip, float scale,
+		const struct redraw_context *ctx);
+
 #endif

@@ -74,6 +74,7 @@
 #include "html/transform.h"
 #include "html/object.h"
 #include "html/table.h"
+#include "html/redraw_modules/redraw-round.h"
 
 /** Array of per-side access functions for computed style margins. */
 const css_len_func margin_funcs[4] = {
@@ -6378,6 +6379,8 @@ static void layout_calculate_descendant_bboxes(
 	assert(box->height != AUTO);
 	/* assert((box->width >= 0) && (box->height >= 0)); */
 
+	box->ink = html_shadow_reach(box->style, unit_len_ctx);
+
 	/* Initialise box's descendant box to border edge box */
 	layout_get_box_bbox(unit_len_ctx, box,
 			&box->descendant_x0, &box->descendant_y0,
@@ -6435,6 +6438,7 @@ static void layout_calculate_descendant_bboxes(
 			continue;
 
 		layout_calculate_descendant_bboxes(unit_len_ctx, child, bars);
+		box->ink = max(box->ink, child->ink);
 
 		if (!(box->style && box_overflow_x(box) ==
 				CSS_OVERFLOW_HIDDEN &&
@@ -6454,6 +6458,7 @@ static void layout_calculate_descendant_bboxes(
 				child->type == BOX_FLOAT_RIGHT);
 
 		layout_calculate_descendant_bboxes(unit_len_ctx, child, bars);
+		box->ink = max(box->ink, child->ink);
 
 		layout_update_descendant_bbox(unit_len_ctx, box, child, 0, 0);
 		if (child->flags & FLOAT_WITHIN)
@@ -6463,6 +6468,7 @@ static void layout_calculate_descendant_bboxes(
 	if (box->list_marker) {
 		child = box->list_marker;
 		layout_calculate_descendant_bboxes(unit_len_ctx, child, bars);
+		box->ink = max(box->ink, child->ink);
 
 		layout_update_descendant_bbox(unit_len_ctx, box, child, 0, 0);
 	}

@@ -373,7 +373,7 @@ static bool line_area(const html_content *html, const struct box *box,
 	struct rect r = { INT_MAX, INT_MAX, INT_MIN, INT_MIN };
 
 	for (c = box; c != NULL; c = c == end ? NULL : c->next) {
-		int beyond = 0;
+		int beyond = c->ink;
 
 		if (c->type == BOX_TEXT && c->style != NULL) {
 			plot_font_style_t fstyle;
@@ -382,7 +382,7 @@ static bool line_area(const html_content *html, const struct box *box,
 			 * than two sizes, which are in points */
 			font_plot_style_from_css(&html->unit_len_ctx, c->style,
 					&fstyle);
-			beyond = 2 * max(c->height, fstyle.size /
+			beyond += 2 * max(c->height, fstyle.size /
 					PLOT_STYLE_SCALE) +
 					max(abs(fstyle.shadow_x),
 					abs(fstyle.shadow_y)) /
@@ -618,7 +618,8 @@ static bool redraw_inline_part(const html_content *html, struct box *box,
 		[BOTTOM] = box->border[BOTTOM].width * scale,
 		[LEFT] = first ? box->border[LEFT].width * scale : 0
 	};
-	struct round_rect shape;
+	struct round_rect shape = { .edge = *b };
+	struct round_rect inside;
 	const bool round = html_round_box(box->style, &html->unit_len_ctx, b,
 			scale, first, last, &shape);
 	struct round_rect back;
@@ -628,7 +629,12 @@ static bool redraw_inline_part(const html_content *html, struct box *box,
 	if (round) {
 		html_round_background(&shape, box->border, width, &back);
 		intersect(&shown, &back.edge);
+	} else {
+		memset(shape.radius, 0, sizeof(shape.radius));
 	}
+	if (html_redraw_shadows(box->style, &html->unit_len_ctx, &shape, false,
+			clip, scale, ctx) == false)
+		return false;
 	cut = html_round_start(round ? &back : NULL, clip, ctx);
 	ok = html_redraw_inline_background(x, y, box, scale, &shown, *b,
 			first, last, background_colour, &html->unit_len_ctx,
@@ -636,6 +642,10 @@ static bool redraw_inline_part(const html_content *html, struct box *box,
 
 	html_round_end(cut, ctx);
 	if (ok == false || ctx->plot->clip(ctx, clip) != NSERROR_OK)
+		return false;
+	html_round_inside(&shape, width, &inside);
+	if (html_redraw_shadows(box->style, &html->unit_len_ctx, &inside, true,
+			clip, scale, ctx) == false)
 		return false;
 	return round ? html_redraw_round_border(&shape, box->border, width,
 				clip, ctx) :
@@ -668,6 +678,8 @@ static bool redraw_box(const html_content *html, struct box *box,
 {
 	struct round_rect outside, inside;	/* of the border box and in it */
 	const struct round_rect *round = NULL;
+	struct rect inked;
+	bool shaped = false;
 	int border_width[4];
 	const struct plotter_table *plot = ctx->plot;
 	int x, y;
@@ -805,18 +817,24 @@ static bool redraw_box(const html_content *html, struct box *box,
 		}
 	}
 
+	/* with shadows, which hang out of it too */
+	inked.x0 = r.x0 - ceilf(box->ink * scale);
+	inked.y0 = r.y0 - ceilf(box->ink * scale);
+	inked.x1 = r.x1 + ceilf(box->ink * scale);
+	inked.y1 = r.y1 + ceilf(box->ink * scale);
+
 	if (box != transformed_box && box_is_transformed(box)) {
 		if (box_transform_is_flat(&html->unit_len_ctx, box))
 			return true;
-		if (redraw_transformed(html, box, x, y, &r, x_parent, y_parent,
+		if (redraw_transformed(html, box, x, y, &inked, x_parent, y_parent,
 				clip, scale, current_background_color, ctx,
 				&plotted))
 			return plotted;
 	}
 
 	/* return if the rectangle is completely outside the clip rectangle */
-	if (clip->y1 < r.y0 || r.y1 < clip->y0 ||
-			clip->x1 < r.x0 || r.x1 < clip->x0)
+	if (clip->y1 < inked.y0 || inked.y1 < clip->y0 ||
+			clip->x1 < inked.x0 || inked.x1 < clip->x0)
 		return true;
 
 	/*if the rectangle is under the page bottom but it can fit in a page,
@@ -862,7 +880,7 @@ static bool redraw_box(const html_content *html, struct box *box,
 			if (box->type == BOX_BLOCK ||
 			    box->type == BOX_INLINE_BLOCK ||
 			    box->type == BOX_TABLE_CELL || box->object) {
-				area = r;
+				area = inked;
 				if (area.x0 < clip->x0) area.x0 = clip->x0;
 				if (area.y0 < clip->y0) area.y0 = clip->y0;
 				if (clip->x1 < area.x1) area.x1 = clip->x1;
@@ -951,6 +969,48 @@ static bool redraw_box(const html_content *html, struct box *box,
 		return false;
 	}
 
+	/* the shape of what is not an inline over several lines */
+	border_width[TOP] = border_top;
+	border_width[RIGHT] = border_right;
+	border_width[BOTTOM] = border_bottom;
+	border_width[LEFT] = border_left;
+	if (box->style != NULL && box->parent != NULL &&
+			box->type != BOX_TEXT && box->type != BOX_INLINE_END &&
+			box->type != BOX_BR && (box->type != BOX_INLINE ||
+			lh_is_replaced(box))) {
+		const struct rect edge = { x - border_left,
+				y - border_top + cap_above_px,
+				x + padding_width + border_right,
+				y + padding_height + border_bottom -
+				cap_below_px };
+
+		if (is_of_collapsed(box) == false && html_round_box(box->style,
+				&html->unit_len_ctx, &edge, scale, true, true,
+				&outside)) {
+			round = &outside;
+		} else {
+			memset(&outside, 0, sizeof(outside));
+			outside.edge = edge;
+		}
+		html_round_inside(&outside, border_width, &inside);
+		shaped = redraw_phase != PHASE_INLINE && owns_opacity(box) &&
+				(box->type == BOX_TABLE ||
+				is_of_collapsed(box) == false);
+	}
+	if (shaped && (ctx->plot->clip(ctx, clip) != NSERROR_OK ||
+			html_redraw_shadows(box->style, &html->unit_len_ctx,
+				&outside, false, clip, scale, ctx) == false))
+		return false;
+	/* what is in it may have some that hang out of it */
+	if (overflow_x == CSS_OVERFLOW_VISIBLE) {
+		r.x0 = inked.x0;
+		r.x1 = inked.x1;
+	}
+	if (overflow_y == CSS_OVERFLOW_VISIBLE) {
+		r.y0 = inked.y0;
+		r.y1 = inked.y1;
+	}
+
 	if (box->style != NULL &&
 			css_computed_position(box->style) ==
 					CSS_POSITION_ABSOLUTE &&
@@ -999,7 +1059,7 @@ static bool redraw_box(const html_content *html, struct box *box,
 		if (clip->x1 < r.x1) r.x1 = clip->x1;
 		if (clip->y1 < r.y1) r.y1 = clip->y1;
 		/* no point trying to draw 0-width/height boxes */
-		if (r.x0 == r.x1 || r.y0 == r.y1)
+		if (r.x0 >= r.x1 || r.y0 >= r.y1)
 			/* not an error */
 			return ((!ctx->plot->group_end) ||
 				(ctx->plot->group_end(ctx) == NSERROR_OK));
@@ -1011,28 +1071,6 @@ static bool redraw_box(const html_content *html, struct box *box,
 		r = *clip;
 		if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
 			return false;
-	}
-
-	/* the shape of what is not an inline over several lines */
-	border_width[TOP] = border_top;
-	border_width[RIGHT] = border_right;
-	border_width[BOTTOM] = border_bottom;
-	border_width[LEFT] = border_left;
-	if (box->style != NULL && box->parent != NULL &&
-			box->type != BOX_TEXT && box->type != BOX_INLINE_END &&
-			box->type != BOX_BR && (box->type != BOX_INLINE ||
-			lh_is_replaced(box)) && is_of_collapsed(box) == false) {
-		const struct rect edge = { x - border_left,
-				y - border_top + cap_above_px,
-				x + padding_width + border_right,
-				y + padding_height + border_bottom -
-				cap_below_px };
-
-		if (html_round_box(box->style, &html->unit_len_ctx, &edge,
-				scale, true, true, &outside)) {
-			round = &outside;
-			html_round_inside(round, border_width, &inside);
-		}
 	}
 
 	/* background colour and image for block level content and replaced
@@ -1109,6 +1147,10 @@ static bool redraw_box(const html_content *html, struct box *box,
 		}
 	}
 
+	if (shaped && html_redraw_shadows(box->style, &html->unit_len_ctx,
+			&inside, true, &r, scale, ctx) == false)
+		return false;
+
 	/* borders for block level content and replaced inlines */
 	if (redraw_phase != PHASE_INLINE && box->style &&
 	    box->type != BOX_TEXT &&
@@ -1133,7 +1175,7 @@ static bool redraw_box(const html_content *html, struct box *box,
 
 	/* backgrounds and borders for non-replaced inlines */
 	if (box->style && box->type == BOX_INLINE && box->inline_end &&
-			(html_redraw_box_has_background(box) ||
+			(html_redraw_box_has_background(box) || box->ink > 0 ||
 			border_top || border_right ||
 			border_bottom || border_left)) {
 		/* inline backgrounds and borders span other boxes and may

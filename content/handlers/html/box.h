@@ -334,6 +334,8 @@ struct box {
 	 *		scrollable area.
 	 * auto		As "scroll".
 	 */
+	int ink;	/**< how far shadows of it or in it reach out of a
+			 * box at most, which does not make it scroll */
 	int descendant_x0;  /**< left edge of descendants */
 	int descendant_y0;  /**< top edge of descendants */
 	int descendant_x1;  /**< right edge of descendants */
